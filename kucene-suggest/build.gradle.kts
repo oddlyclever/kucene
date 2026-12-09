@@ -51,7 +51,7 @@ kotlin {
             dependencies {
                 api(projects.kuceneStore)
                 api(projects.kuceneCore)
-                api(projects.kuceneApache)
+                api(projects.kuceneCompatLucene)
             }
         }
         commonTest {
@@ -62,7 +62,7 @@ kotlin {
         }
         jvmTest {
             dependencies {
-                implementation(projects.kuceneApacheLucene10)
+                implementation(projects.kuceneCompatLucene10)
                 implementation(libs.lucene.core)
                 implementation(libs.lucene.suggest)
                 implementation(libs.lucene.analysis.common)

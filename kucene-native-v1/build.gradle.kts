@@ -50,7 +50,7 @@ kotlin {
         commonMain {
             dependencies {
                 api(projects.kuceneNative)
-                implementation(projects.kuceneApacheLucene10)
+                implementation(projects.kuceneCompatLucene10)
             }
         }
         commonTest {

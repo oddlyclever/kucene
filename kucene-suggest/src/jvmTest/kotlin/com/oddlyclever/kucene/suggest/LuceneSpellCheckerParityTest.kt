@@ -1,7 +1,7 @@
 package com.oddlyclever.kucene.suggest
 
-import com.oddlyclever.kucene.apache.lucene10.Lucene10IndexReader
-import com.oddlyclever.kucene.apache.lucene10.asStoreReader
+import com.oddlyclever.kucene.compat.lucene10.Lucene10IndexReader
+import com.oddlyclever.kucene.compat.lucene10.asStoreReader
 import com.oddlyclever.kucene.store.MMapDirectory
 import org.apache.lucene.analysis.standard.StandardAnalyzer
 import org.apache.lucene.document.Document

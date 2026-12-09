@@ -18,9 +18,9 @@ enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 // Shared random-access storage I/O and read/write index/codec contracts
 include(":kucene-store")
-include(":kucene-apache")   // Lucene 9/10 formats shared by the per-version storage modules
-include(":kucene-apache-lucene10") // Lucene 10 codec: reads and writes Lucene104Codec indexes
-include(":kucene-apache-lucene9") // Lucene 9 codec: reads and writes Lucene912Codec indexes + earlier 9.x read
+include(":kucene-compat-lucene")   // Lucene 9/10 formats shared by the per-version storage modules
+include(":kucene-compat-lucene10") // Lucene 10 codec: reads and writes Lucene104Codec indexes
+include(":kucene-compat-lucene9") // Lucene 9 codec: reads and writes Lucene912Codec indexes + earlier 9.x read
 include(":kucene-native") // Native storage base: single-file .kseg container, IndexWriter, merge, reader
 include(":kucene-native-v1") // Native storage format v1 codec (KuceneNative1)
 

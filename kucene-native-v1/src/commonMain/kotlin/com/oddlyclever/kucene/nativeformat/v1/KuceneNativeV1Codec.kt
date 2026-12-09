@@ -2,34 +2,34 @@ package com.oddlyclever.kucene.nativeformat.v1
 
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.StandardAnalyzer
-import com.oddlyclever.kucene.apache.DocValuesSkipIndexType
-import com.oddlyclever.kucene.apache.DocValuesType as ApacheDocValuesType
-import com.oddlyclever.kucene.apache.FieldInfo as ApacheFieldInfo
-import com.oddlyclever.kucene.apache.FieldInfos as ApacheFieldInfos
-import com.oddlyclever.kucene.apache.FieldNorms
-import com.oddlyclever.kucene.apache.IndexFileNames
-import com.oddlyclever.kucene.apache.IndexOptions as ApacheIndexOptions
-import com.oddlyclever.kucene.apache.Lucene90NormsFormat
-import com.oddlyclever.kucene.apache.Lucene90StoredFieldsFormat
-import com.oddlyclever.kucene.apache.Lucene94FieldInfosFormat
-import com.oddlyclever.kucene.apache.Lucene99SegmentInfoFormat
-import com.oddlyclever.kucene.apache.LuceneVersion
-import com.oddlyclever.kucene.apache.SegmentCommitInfo
-import com.oddlyclever.kucene.apache.SegmentInfo as ApacheSegmentInfo
-import com.oddlyclever.kucene.apache.StoredFieldValue
-import com.oddlyclever.kucene.apache.StoredFieldsReader
-import com.oddlyclever.kucene.apache.StoredValue as ApacheStoredValue
-import com.oddlyclever.kucene.apache.TrieWriter
-import com.oddlyclever.kucene.apache.VectorEncoding as ApacheVectorEncoding
-import com.oddlyclever.kucene.apache.VectorSimilarityFunction as ApacheVectorSimilarity
-import com.oddlyclever.kucene.apache.lucene10.FieldTerms
-import com.oddlyclever.kucene.apache.lucene10.Lucene103BlockTreeTermsReader
-import com.oddlyclever.kucene.apache.lucene10.Lucene103BlockTreeTermsWriter
-import com.oddlyclever.kucene.apache.lucene10.Lucene104PostingsReader
-import com.oddlyclever.kucene.apache.lucene10.Lucene104PostingsWriter
-import com.oddlyclever.kucene.apache.lucene10.PostingsLayout
-import com.oddlyclever.kucene.apache.lucene10.TermEntry
-import com.oddlyclever.kucene.apache.lucene10.TermPostings
+import com.oddlyclever.kucene.compat.lucene.DocValuesSkipIndexType
+import com.oddlyclever.kucene.compat.lucene.DocValuesType as ApacheDocValuesType
+import com.oddlyclever.kucene.compat.lucene.FieldInfo as ApacheFieldInfo
+import com.oddlyclever.kucene.compat.lucene.FieldInfos as ApacheFieldInfos
+import com.oddlyclever.kucene.compat.lucene.FieldNorms
+import com.oddlyclever.kucene.compat.lucene.IndexFileNames
+import com.oddlyclever.kucene.compat.lucene.IndexOptions as ApacheIndexOptions
+import com.oddlyclever.kucene.compat.lucene.Lucene90NormsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene90StoredFieldsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene94FieldInfosFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene99SegmentInfoFormat
+import com.oddlyclever.kucene.compat.lucene.LuceneVersion
+import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
+import com.oddlyclever.kucene.compat.lucene.SegmentInfo as ApacheSegmentInfo
+import com.oddlyclever.kucene.compat.lucene.StoredFieldValue
+import com.oddlyclever.kucene.compat.lucene.StoredFieldsReader
+import com.oddlyclever.kucene.compat.lucene.StoredValue as ApacheStoredValue
+import com.oddlyclever.kucene.compat.lucene.TrieWriter
+import com.oddlyclever.kucene.compat.lucene.VectorEncoding as ApacheVectorEncoding
+import com.oddlyclever.kucene.compat.lucene.VectorSimilarityFunction as ApacheVectorSimilarity
+import com.oddlyclever.kucene.compat.lucene10.FieldTerms
+import com.oddlyclever.kucene.compat.lucene10.Lucene103BlockTreeTermsReader
+import com.oddlyclever.kucene.compat.lucene10.Lucene103BlockTreeTermsWriter
+import com.oddlyclever.kucene.compat.lucene10.Lucene104PostingsReader
+import com.oddlyclever.kucene.compat.lucene10.Lucene104PostingsWriter
+import com.oddlyclever.kucene.compat.lucene10.PostingsLayout
+import com.oddlyclever.kucene.compat.lucene10.TermEntry
+import com.oddlyclever.kucene.compat.lucene10.TermPostings
 import com.oddlyclever.kucene.nativeformat.KsegFormat
 import com.oddlyclever.kucene.nativeformat.KsegReader
 import com.oddlyclever.kucene.nativeformat.KsegWriter
@@ -67,7 +67,7 @@ import com.oddlyclever.kucene.store.index.VectorSimilarityKind
  * Version 1 native segment codec (`KuceneNative1`).
  *
  * Packs an immutable segment directly into a single 64-byte-aligned `.kseg` container with
- * per-section and TOC CRC-32 checksums, reusing `:kucene-apache` and Lucene 10.3/10.4 building
+ * per-section and TOC CRC-32 checksums, reusing `:kucene-compat-lucene` and Lucene 10.3/10.4 building
  * blocks (`SegmentInfos`, `Lucene94FieldInfosFormat`, `Lucene90StoredFieldsFormat`,
  * `Lucene90NormsFormat`, `Lucene103BlockTreeTerms*`, `Lucene104Postings*`) plus an optional
  * pluggable [NativeVectorSectionCodec].

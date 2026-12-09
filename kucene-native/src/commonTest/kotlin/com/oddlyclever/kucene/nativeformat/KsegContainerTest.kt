@@ -1,9 +1,9 @@
 package com.oddlyclever.kucene.nativeformat
 
-import com.oddlyclever.kucene.apache.IndexFileNames
-import com.oddlyclever.kucene.apache.LuceneVersion
-import com.oddlyclever.kucene.apache.SegmentCommitInfo
-import com.oddlyclever.kucene.apache.SegmentInfo
+import com.oddlyclever.kucene.compat.lucene.IndexFileNames
+import com.oddlyclever.kucene.compat.lucene.LuceneVersion
+import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
+import com.oddlyclever.kucene.compat.lucene.SegmentInfo
 import com.oddlyclever.kucene.store.ByteArrayDirectory
 import com.oddlyclever.kucene.store.CorruptIndexException
 import kotlin.test.Test

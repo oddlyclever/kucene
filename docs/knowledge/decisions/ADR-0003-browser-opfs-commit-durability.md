@@ -49,7 +49,7 @@ We implement durable synchronous browser storage via **`SyncFileContainerDirecto
 **Easier:**
 - Every `Directory` operation (`openInput`, `createOutput`, `rename`, `sync`, `syncMetaData`, `obtainLock`) stays strictly synchronous inside Web Workers while preserving `segments_N` commit atomicity across browser tab crashes.
 - All container logic lives in pure Kotlin `commonMain` (`SyncFileContainerDirectory` over `SyncFileHandle`), so full commit and crash-recovery behavior runs identically under `commonTest` on JVM and native targets via `ByteArraySyncFileHandle`.
-- Works identically for both `kucene-apache` Lucene-format files and future `kucene-native` single-file segments without format-specific OPFS shims.
+- Works identically for both `kucene-compat-lucene` Lucene-format files and future `kucene-native` single-file segments without format-specific OPFS shims.
 
 **Harder:**
 - Append-only extents and superseded directory tables accumulate dead bytes across deletes until an offline compaction pass rewrites the container.

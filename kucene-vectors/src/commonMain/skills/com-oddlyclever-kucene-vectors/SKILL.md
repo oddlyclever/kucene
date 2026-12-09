@@ -9,7 +9,7 @@ description: >-
   calling an external vector database for an on-device or in-process index.
   Also provides vector math utilities (dot product, L2 normalization), scalar
   and int4 quantization to shrink embeddings, and k-means clustering, ported
-  from Apache Lucene.
+  from Apache Lucene®.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"

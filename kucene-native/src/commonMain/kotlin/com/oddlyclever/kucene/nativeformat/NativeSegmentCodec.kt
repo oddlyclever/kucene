@@ -1,8 +1,8 @@
 package com.oddlyclever.kucene.nativeformat
 
-import com.oddlyclever.kucene.apache.SegmentCommitInfo
-import com.oddlyclever.kucene.apache.SegmentInfo as ApacheSegmentInfo
-import com.oddlyclever.kucene.apache.SegmentInfoReader
+import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
+import com.oddlyclever.kucene.compat.lucene.SegmentInfo as ApacheSegmentInfo
+import com.oddlyclever.kucene.compat.lucene.SegmentInfoReader
 import com.oddlyclever.kucene.store.CorruptIndexException
 import com.oddlyclever.kucene.store.Directory
 import com.oddlyclever.kucene.store.index.Bits

@@ -14,8 +14,8 @@ import com.oddlyclever.kucene.TermQuery
 import com.oddlyclever.kucene.TermRangeQuery
 import com.oddlyclever.kucene.TextField
 import com.oddlyclever.kucene.WildcardQuery
-import com.oddlyclever.kucene.apache.FieldInfos as ApacheFieldInfos
-import com.oddlyclever.kucene.apache.SegmentInfo as ApacheSegmentInfo
+import com.oddlyclever.kucene.compat.lucene.FieldInfos as ApacheFieldInfos
+import com.oddlyclever.kucene.compat.lucene.SegmentInfo as ApacheSegmentInfo
 import com.oddlyclever.kucene.nativeformat.KsegReader
 import com.oddlyclever.kucene.nativeformat.KsegSectionSink
 import com.oddlyclever.kucene.nativeformat.NativeVectorSectionCodec

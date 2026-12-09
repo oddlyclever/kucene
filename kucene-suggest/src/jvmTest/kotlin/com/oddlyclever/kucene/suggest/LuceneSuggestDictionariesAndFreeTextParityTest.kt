@@ -1,15 +1,15 @@
 package com.oddlyclever.kucene.suggest
 
 import com.oddlyclever.kucene.StandardAnalyzer
-import com.oddlyclever.kucene.apache.StoredValue
-import com.oddlyclever.kucene.apache.lucene10.IndexableField
-import com.oddlyclever.kucene.apache.lucene10.Lucene10Document
-import com.oddlyclever.kucene.apache.lucene10.Lucene10IndexReader
-import com.oddlyclever.kucene.apache.lucene10.Lucene10IndexWriter
-import com.oddlyclever.kucene.apache.lucene10.Lucene10IndexWriterConfig
-import com.oddlyclever.kucene.apache.lucene10.Term
-import com.oddlyclever.kucene.apache.lucene10.TokenOccurrence
-import com.oddlyclever.kucene.apache.lucene10.asStoreReader
+import com.oddlyclever.kucene.compat.lucene.StoredValue
+import com.oddlyclever.kucene.compat.lucene10.IndexableField
+import com.oddlyclever.kucene.compat.lucene10.Lucene10Document
+import com.oddlyclever.kucene.compat.lucene10.Lucene10IndexReader
+import com.oddlyclever.kucene.compat.lucene10.Lucene10IndexWriter
+import com.oddlyclever.kucene.compat.lucene10.Lucene10IndexWriterConfig
+import com.oddlyclever.kucene.compat.lucene10.Term
+import com.oddlyclever.kucene.compat.lucene10.TokenOccurrence
+import com.oddlyclever.kucene.compat.lucene10.asStoreReader
 import com.oddlyclever.kucene.store.ByteArrayDirectory
 import org.apache.lucene.analysis.CharArraySet
 import org.apache.lucene.analysis.standard.StandardAnalyzer as LuceneStandardAnalyzer

@@ -9,8 +9,8 @@ import com.oddlyclever.kucene.PrefixQuery
 import com.oddlyclever.kucene.StandardAnalyzer
 import com.oddlyclever.kucene.TermQuery
 import com.oddlyclever.kucene.TextField
-import com.oddlyclever.kucene.apache.lucene10.Lucene10IndexReader
-import com.oddlyclever.kucene.apache.lucene10.asStoreReader
+import com.oddlyclever.kucene.compat.lucene10.Lucene10IndexReader
+import com.oddlyclever.kucene.compat.lucene10.asStoreReader
 import com.oddlyclever.kucene.store.MMapDirectory
 import com.oddlyclever.kucene.store.index.FilterLeafReader
 import com.oddlyclever.kucene.store.index.TermVectors

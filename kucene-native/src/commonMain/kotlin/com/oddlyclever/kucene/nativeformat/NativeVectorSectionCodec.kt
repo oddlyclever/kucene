@@ -1,14 +1,14 @@
 package com.oddlyclever.kucene.nativeformat
 
-import com.oddlyclever.kucene.apache.FieldInfos as ApacheFieldInfos
-import com.oddlyclever.kucene.apache.FieldVectors
-import com.oddlyclever.kucene.apache.HnswGraphData
-import com.oddlyclever.kucene.apache.IndexFileNames
-import com.oddlyclever.kucene.apache.Lucene99FlatVectorsFormat
-import com.oddlyclever.kucene.apache.Lucene99HnswVectorsFormat
-import com.oddlyclever.kucene.apache.SegmentInfo as ApacheSegmentInfo
-import com.oddlyclever.kucene.apache.VectorEncoding as ApacheVectorEncoding
-import com.oddlyclever.kucene.apache.VectorSimilarityFunction as ApacheVectorSimilarity
+import com.oddlyclever.kucene.compat.lucene.FieldInfos as ApacheFieldInfos
+import com.oddlyclever.kucene.compat.lucene.FieldVectors
+import com.oddlyclever.kucene.compat.lucene.HnswGraphData
+import com.oddlyclever.kucene.compat.lucene.IndexFileNames
+import com.oddlyclever.kucene.compat.lucene.Lucene99FlatVectorsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene99HnswVectorsFormat
+import com.oddlyclever.kucene.compat.lucene.SegmentInfo as ApacheSegmentInfo
+import com.oddlyclever.kucene.compat.lucene.VectorEncoding as ApacheVectorEncoding
+import com.oddlyclever.kucene.compat.lucene.VectorSimilarityFunction as ApacheVectorSimilarity
 import com.oddlyclever.kucene.store.Float16
 import com.oddlyclever.kucene.store.index.FloatVectorValues
 import kotlin.math.sqrt
@@ -45,7 +45,7 @@ public interface NativeVectorSectionCodec {
 }
 
 /**
- * Default optional vector section codec using `:kucene-apache`'s `Lucene99FlatVectorsFormat` and
+ * Default optional vector section codec using `:kucene-compat-lucene`'s `Lucene99FlatVectorsFormat` and
  * `Lucene99HnswVectorsFormat` stored inside aligned `.kseg` sections.
  */
 public object Lucene99VectorSectionCodec : NativeVectorSectionCodec {

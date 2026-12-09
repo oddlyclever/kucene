@@ -3,13 +3,13 @@ name: com-oddlyclever-kucene-store
 description: >-
   Low-level storage for a Kotlin Multiplatform search index: read and write
   index files on the JVM, Android, iOS, macOS, Linux, Windows and in the
-  browser (OPFS), or entirely in memory. Use when you need a Lucene-style
-  Directory, IndexInput/IndexOutput, file locks, memory-mapped files,
-  checksums, VInt encoding, bit sets, priority queues, sorters, primitive
-  collections or finite-state automata (regular expressions, Levenshtein
-  automata) without pulling in a search engine. The dependency-free base the
-  other Kucene modules build on; most applications use com.oddlyclever:kucene-
-  core instead and only pick a Directory from here.
+  browser (OPFS), or entirely in memory. Use when you need an Apache
+  Lucene®-style Directory, IndexInput/IndexOutput, file locks, memory-mapped
+  files, checksums, VInt encoding, bit sets, priority queues, sorters,
+  primitive collections or finite-state automata (regular expressions,
+  Levenshtein automata) without pulling in a search engine. The
+  dependency-free base the other Kucene modules build on; most applications
+  use com.oddlyclever:kucene-core instead and only pick a Directory from here.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"
@@ -26,7 +26,7 @@ Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no Jav
 
 ## How it is meant to be used
 
-Pick a `Directory` and hand it to an index reader or writer, such as `Lucene10IndexWriter` in `com.oddlyclever:kucene-apache-lucene10`:
+Pick a `Directory` and hand it to an index reader or writer, such as `Lucene10IndexWriter` in `com.oddlyclever:kucene-compat-lucene10`:
 
 ```kotlin
 val onDisk: Directory = openFileSystemDirectory("/path/to/index")   // JVM, Android, native targets

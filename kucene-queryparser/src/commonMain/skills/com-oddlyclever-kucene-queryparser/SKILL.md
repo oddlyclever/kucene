@@ -4,9 +4,9 @@ description: >-
   Turn a search box string into a search query in Kotlin Multiplatform: parse
   what users type, such as brown fox, "exact phrase", title:kotlin, +must
   -exclude, AND/OR/NOT, wildcards (auth*), fuzzy (roam~), ranges ([10 TO 20]),
-  boosts (^2) and parentheses, into Kucene queries. Use instead of hand-
-  writing a query language parser or splitting the search string yourself.
-  Ports Apache Lucene's query parsers: classic QueryParser and
+  boosts (^2) and parentheses, into Kucene queries. Use instead of
+  hand-writing a query language parser or splitting the search string
+  yourself. Ports Apache Lucene®'s query parsers: classic QueryParser and
   MultiFieldQueryParser, simple, complex-phrase, surround, XML and the
   flexible StandardQueryParser.
 license: Apache-2.0

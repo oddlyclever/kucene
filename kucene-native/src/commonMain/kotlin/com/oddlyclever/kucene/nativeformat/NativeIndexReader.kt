@@ -1,8 +1,8 @@
 package com.oddlyclever.kucene.nativeformat
 
-import com.oddlyclever.kucene.apache.LiveDocs
-import com.oddlyclever.kucene.apache.Lucene90LiveDocsFormat
-import com.oddlyclever.kucene.apache.SegmentInfos
+import com.oddlyclever.kucene.compat.lucene.LiveDocs
+import com.oddlyclever.kucene.compat.lucene.Lucene90LiveDocsFormat
+import com.oddlyclever.kucene.compat.lucene.SegmentInfos
 import com.oddlyclever.kucene.store.Directory
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.IndexReader

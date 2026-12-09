@@ -8,11 +8,11 @@ description: >-
   matching, fuzzy or typo-tolerant search, phrase search, boolean AND/OR/NOT
   queries, prefix or wildcard search, numeric range filters, sorting search
   results, faceted counts, grouping or result highlighting offsets. A Kotlin
-  port of Apache Lucene's search API (queries, IndexSearcher, TopDocs,
+  port of Apache Lucene®'s search API (queries, IndexSearcher, TopDocs,
   similarities, collectors, facets, grouping, joins) with an in-memory index;
-  reading or writing Lucene index files on disk is com.oddlyclever:kucene-
-  apache-lucene10, and language-specific analyzers are com.oddlyclever:kucene-
-  analysis.
+  reading or writing Lucene index files on disk is
+  com.oddlyclever:kucene-compat-lucene10, and language-specific analyzers are
+  com.oddlyclever:kucene-analysis.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"
@@ -23,7 +23,7 @@ metadata:
 
 ## What it solves
 
-You have text (notes, products, logs, messages, documents) and want users to search it the way a search engine does: type words, get the most relevant results first, tolerate typos, match phrases, combine conditions with AND/OR/NOT, filter by numbers or dates, sort, and count results by category. This module is that search engine, in pure Kotlin, on every Kotlin Multiplatform target. It mirrors Apache Lucene's search model and scoring, and the behaviour that claims Lucene parity is checked against Lucene by differential tests.
+You have text (notes, products, logs, messages, documents) and want users to search it the way a search engine does: type words, get the most relevant results first, tolerate typos, match phrases, combine conditions with AND/OR/NOT, filter by numbers or dates, sort, and count results by category. This module is that search engine, in pure Kotlin, on every Kotlin Multiplatform target. It mirrors Apache Lucene®'s search model and scoring, and the behaviour that claims Lucene parity is checked against Lucene by differential tests.
 
 Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no JavaScript (`@JsExport`) or Swift/Objective-C framework surface, so call it from Kotlin code even on JS and Apple targets.
 
@@ -54,7 +54,7 @@ val query = BooleanQuery.of(
 val sorted = index.search(query, topN = 20, sort = Sort.of(SortField.Numeric("price"), SortField.Score()))
 ```
 
-**Search any index through `IndexSearcher`.** `IndexSearcher(reader)` searches an `IndexReader`: `index.asReader()` for the in-memory index, or a reader over Lucene index files from `com.oddlyclever:kucene-apache-lucene10`. It adds `count`, `explain`, `searchAfter` paging, collectors, a `similarity` parameter and query timeouts.
+**Search any index through `IndexSearcher`.** `IndexSearcher(reader)` searches an `IndexReader`: `index.asReader()` for the in-memory index, or a reader over Lucene index files from `com.oddlyclever:kucene-compat-lucene10`. It adds `count`, `explain`, `searchAfter` paging, collectors, a `similarity` parameter and query timeouts.
 
 For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryParser` from `com.oddlyclever:kucene-queryparser`.
 
@@ -81,7 +81,7 @@ This is the first release (`0.0.1-SNAPSHOT`), so nothing has moved within Kucene
 - Lucene `new TermQuery(new Term("body", "brown"))` is Kucene `TermQuery("body", "brown")`. Queries take plain strings, not `Term` or `BytesRef`.
 - Lucene `BooleanQuery.Builder().add(q, BooleanClause.Occur.MUST).build()` is Kucene `BooleanQuery.of(BooleanClause(q, Occur.Must))`. `Occur` members are `Must`, `Filter`, `Should` and `MustNot`, not upper case.
 - Lucene `ScoreDoc.doc` and a `float` score are Kucene `ScoreDoc.docId` and a `Double` score. `TopDocs.totalHits` is an `Int`, with `totalHitsRelation` beside it, not a `TotalHits` object.
-- Lucene `IndexWriter` with `IndexWriterConfig` and `searcher.storedFields().document(id)` become `InMemoryIndex.addDocument` and `InMemoryIndex.document(id)` here. On-disk Lucene indexes use `Lucene10IndexWriter` and `Lucene10IndexReader` from `com.oddlyclever:kucene-apache-lucene10`.
+- Lucene `IndexWriter` with `IndexWriterConfig` and `searcher.storedFields().document(id)` become `InMemoryIndex.addDocument` and `InMemoryIndex.document(id)` here. On-disk Lucene indexes use `Lucene10IndexWriter` and `Lucene10IndexReader` from `com.oddlyclever:kucene-compat-lucene10`.
 - `Sort(new SortField("price", SortField.Type.LONG))` is `Sort.of(SortField.Numeric("price"))`.
 
 ## What it is not for

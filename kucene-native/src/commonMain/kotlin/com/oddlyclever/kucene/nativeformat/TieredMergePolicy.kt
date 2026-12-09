@@ -1,6 +1,6 @@
 package com.oddlyclever.kucene.nativeformat
 
-import com.oddlyclever.kucene.apache.SegmentCommitInfo
+import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
 import kotlin.math.ln
 
 /**

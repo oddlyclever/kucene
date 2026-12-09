@@ -6,7 +6,7 @@ description: >-
   polygon (including very large polygons), or along a path or route, with
   accurate math on a sphere or the WGS84 ellipsoid, and sort results by
   distance. Use instead of hand-rolling great-circle (haversine) distance or
-  point-in-polygon tests over latitude and longitude. Ports Apache Lucene's
+  point-in-polygon tests over latitude and longitude. Ports Apache Lucene®'s
   spatial3d (Geo3D) module: Geo3DPoint, Geo3DDocValuesField, PlanetModel and
   the GeoShape family.
 license: Apache-2.0

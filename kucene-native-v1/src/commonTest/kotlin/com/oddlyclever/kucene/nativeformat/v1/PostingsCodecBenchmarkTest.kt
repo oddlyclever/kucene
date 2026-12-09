@@ -1,15 +1,15 @@
 package com.oddlyclever.kucene.nativeformat.v1
 
-import com.oddlyclever.kucene.apache.FieldInfo
-import com.oddlyclever.kucene.apache.IndexFileNames
-import com.oddlyclever.kucene.apache.IndexOptions
-import com.oddlyclever.kucene.apache.LuceneVersion
-import com.oddlyclever.kucene.apache.SegmentInfo
-import com.oddlyclever.kucene.apache.lucene10.Lucene103BlockTreeTermsReader
-import com.oddlyclever.kucene.apache.lucene10.Lucene103BlockTreeTermsWriter
-import com.oddlyclever.kucene.apache.lucene10.Lucene104PostingsReader
-import com.oddlyclever.kucene.apache.lucene10.Lucene104PostingsWriter
-import com.oddlyclever.kucene.apache.lucene10.TermPostings
+import com.oddlyclever.kucene.compat.lucene.FieldInfo
+import com.oddlyclever.kucene.compat.lucene.IndexFileNames
+import com.oddlyclever.kucene.compat.lucene.IndexOptions
+import com.oddlyclever.kucene.compat.lucene.LuceneVersion
+import com.oddlyclever.kucene.compat.lucene.SegmentInfo
+import com.oddlyclever.kucene.compat.lucene10.Lucene103BlockTreeTermsReader
+import com.oddlyclever.kucene.compat.lucene10.Lucene103BlockTreeTermsWriter
+import com.oddlyclever.kucene.compat.lucene10.Lucene104PostingsReader
+import com.oddlyclever.kucene.compat.lucene10.Lucene104PostingsWriter
+import com.oddlyclever.kucene.compat.lucene10.TermPostings
 import com.oddlyclever.kucene.store.ByteArrayDataInput
 import com.oddlyclever.kucene.store.ByteArrayDataOutput
 import com.oddlyclever.kucene.store.ByteArrayDirectory
@@ -70,7 +70,7 @@ class PostingsCodecBenchmarkTest {
             storePayloads = false,
             indexOptions = IndexOptions.DocsAndFreqs,
         )
-        val fieldInfos = com.oddlyclever.kucene.apache.FieldInfos(listOf(field))
+        val fieldInfos = com.oddlyclever.kucene.compat.lucene.FieldInfos(listOf(field))
         val dir104 = ByteArrayDirectory()
         val pw = Lucene104PostingsWriter(dir104, segInfo, "b", hasProx = false, hasPayloads = false, hasOffsets = false)
         Lucene103BlockTreeTermsWriter(dir104, segInfo, "b", pw).use { tw ->

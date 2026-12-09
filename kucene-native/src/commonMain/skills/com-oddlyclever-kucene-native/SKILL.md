@@ -5,9 +5,9 @@ description: >-
   store each index segment as one checksummed .kseg file that is easy to ship,
   download, memory-map or keep in browser storage, with pluggable codecs and
   vector sections. Use when you want a portable on-device search index file
-  that does not depend on any Apache Lucene version, instead of a directory of
-  many Lucene files. The container and codec framework; the actual v1 codec is
-  com.oddlyclever:kucene-native-v1.
+  that does not depend on any Apache Lucene® version, instead of a directory
+  of many Lucene files. The container and codec framework; the actual v1 codec
+  is com.oddlyclever:kucene-native-v1.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"
@@ -34,8 +34,8 @@ This module is the container (`KsegWriter`, `KsegReader`) and the codec framewor
 
 ## What moved, and what it used to be called
 
-This is the first release, and the `.kseg` format is new. It is not a Lucene format, and Apache Lucene cannot open it.
+This is the first release, and the `.kseg` format is new. It is not a Lucene format, and Apache Lucene® cannot open it.
 
 ## What it is not for
 
-It is not for exchanging indexes with Apache Lucene. Use `com.oddlyclever:kucene-apache-lucene10` for that.
+It is not for exchanging indexes with Apache Lucene. Use `com.oddlyclever:kucene-compat-lucene10` for that.

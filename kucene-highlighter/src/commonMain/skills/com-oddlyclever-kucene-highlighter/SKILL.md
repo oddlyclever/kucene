@@ -4,10 +4,11 @@ description: >-
   Show why a search result matched: highlight the matching words in a document
   (<b>brown</b> fox), find the matched spans with character offsets and line
   numbers, and pick the best snippets or excerpts to show under each search
-  result. Use instead of hand-rolling search-term highlighting, keyword-in-
-  context excerpts, text snippets or match markup in Kotlin Multiplatform.
-  Works with Kucene queries, including phrases, prefixes and boolean NOT, and
-  ports Apache Lucene's unified, classic, fast-vector and match highlighters.
+  result. Use instead of hand-rolling search-term highlighting,
+  keyword-in-context excerpts, text snippets or match markup in Kotlin
+  Multiplatform. Works with Kucene queries, including phrases, prefixes and
+  boolean NOT, and ports Apache Lucene®'s unified, classic, fast-vector and
+  match highlighters.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"

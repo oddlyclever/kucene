@@ -4,14 +4,15 @@ description: >-
   Turn text into search terms in Kotlin Multiplatform: tokenize, lowercase,
   remove stop words and stem words for dozens of languages (English, German,
   French, Spanish, Russian, Arabic, Hindi, Chinese, Japanese, Korean, Polish
-  and more), so a search for "running" finds "run". Use instead of hand-
-  rolling word splitting, stemming or lemmatization, stop-word lists, accent
-  or diacritic folding (ASCII folding), synonyms, n-grams and edge n-grams for
-  autocomplete, phonetic matching (Soundex, Metaphone, sounds-like search),
-  word decompounding, HTML stripping or Unicode (UAX#29) word boundaries.
-  Ports Apache Lucene's analysis modules (common, kuromoji, nori, smartcn,
-  stempel, morfologik, phonetic), including Lucene's real StandardAnalyzer as
-  UnicodeStandardAnalyzer and CustomAnalyzer pipelines built by factory name.
+  and more), so a search for "running" finds "run". Use instead of
+  hand-rolling word splitting, stemming or lemmatization, stop-word lists,
+  accent or diacritic folding (ASCII folding), synonyms, n-grams and edge
+  n-grams for autocomplete, phonetic matching (Soundex, Metaphone, sounds-like
+  search), word decompounding, HTML stripping or Unicode (UAX#29) word
+  boundaries. Ports Apache Lucene®'s analysis modules (common, kuromoji, nori,
+  smartcn, stempel, morfologik, phonetic), including Lucene's real
+  StandardAnalyzer as UnicodeStandardAnalyzer and CustomAnalyzer pipelines
+  built by factory name.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"
@@ -22,7 +23,7 @@ metadata:
 
 ## What it solves
 
-Search only works as well as the terms it indexes. This module turns raw text into those terms the way Apache Lucene does: language-aware tokenizing, lowercasing, stop words, stemming, accent folding, synonyms, n-grams for autocomplete, and phonetic codes for sounds-like search. Every analyzer implements `com.oddlyclever.kucene.Analyzer` from `com.oddlyclever:kucene-core`, so it plugs straight into `InMemoryIndex`, `QueryParser` and the highlighters.
+Search only works as well as the terms it indexes. This module turns raw text into those terms the way Apache Lucene® does: language-aware tokenizing, lowercasing, stop words, stemming, accent folding, synonyms, n-grams for autocomplete, and phonetic codes for sounds-like search. Every analyzer implements `com.oddlyclever.kucene.Analyzer` from `com.oddlyclever:kucene-core`, so it plugs straight into `InMemoryIndex`, `QueryParser` and the highlighters.
 
 Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no JavaScript (`@JsExport`) or Swift/Objective-C framework surface, so call it from Kotlin code even on JS and Apple targets.
 

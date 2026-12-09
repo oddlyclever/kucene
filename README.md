@@ -1,8 +1,12 @@
-# Kucene
+<h1 align="center">
+  <img src="docs/images/kucene-logo.png" alt="Kucene" width="320">
+</h1>
 
-Kucene is a full-text search library for **Kotlin Multiplatform**, modelled on Apache Lucene. It is split into modules so that a small, dependency-free core can run on mobile, desktop native, the JVM and the browser, and richer features are separate libraries you opt into.
+<p align="center"><strong>Full-text search and indexing for Kotlin Multiplatform</strong><br>JVM · Android · iOS · macOS · Linux · Windows · JavaScript · WebAssembly</p>
 
-Kucene can read and write real Apache Lucene indexes (Lucene 10.x and 9.12). Behaviour that mirrors Lucene is checked by differential tests that run the same input through Apache Lucene and Kucene and compare the results.
+Kucene is a full-text search library for **Kotlin Multiplatform**, modelled on Apache Lucene®. It is split into modules so that a small, dependency-free core can run on mobile, desktop native, the JVM and the browser, and richer features are separate libraries you opt into.
+
+Kucene is compatible with Apache Lucene® indexes: it can read and write Apache Lucene 10.x and 9.12 index files. Behaviour that mirrors Apache Lucene is checked by differential tests that run the same input through Apache Lucene and Kucene and compare the results.
 
 > **Status: pre-release.** The API is not yet stable and nothing is published to Maven Central yet. The version is `0.0.1-SNAPSHOT`.
 
@@ -39,9 +43,9 @@ All modules share the group `com.oddlyclever`. [docs/modules.md](docs/modules.md
 | `kucene-suggest` | Autocomplete and spelling suggestions. |
 | `kucene-vectors` | Vector similarity, quantization and HNSW nearest-neighbour search. |
 | `kucene-spatial3d` | 3D ellipsoidal geo shapes and queries. |
-| `kucene-apache` | The Lucene file formats shared by Lucene 9 and 10, read and written byte-compatibly, plus alternate codecs. |
-| `kucene-apache-lucene10` | Reading and writing Apache Lucene 10 indexes. |
-| `kucene-apache-lucene9` | Reading and writing Apache Lucene 9.12 indexes. |
+| `kucene-compat-lucene` | The Lucene file formats shared by Lucene 9 and 10, read and written byte-compatibly, plus alternate codecs. |
+| `kucene-compat-lucene10` | Reading and writing Apache Lucene 10 indexes. |
+| `kucene-compat-lucene9` | Reading and writing Apache Lucene 9.12 indexes. |
 | `kucene-native` | A version-independent single-file segment container (`.kseg`). |
 | `kucene-native-v1` | The v1 codec for the native `.kseg` format. |
 
@@ -53,9 +57,9 @@ The Japanese and Korean analyzers expect you to supply a dictionary, because Kuc
 
 File-system directories are available on the JVM, Android and native targets. In the browser, use `ByteArrayDirectory` or an OPFS worker directory.
 
-## Lucene compatibility
+## Apache Lucene® compatibility
 
-Kucene tracks Apache Lucene **10.6.0**, and **9.12.1** for `kucene-apache-lucene9`. Every exported public class of the Lucene modules Kucene covers has a Kotlin counterpart. The exceptions are `internal.tests` and `internal.vectorization`, which Lucene exports only to its own modules. The `uniformsplit` codec and `lucene-backward-codecs` are not ported yet.
+Kucene tracks Apache Lucene® **10.6.0**, and **9.12.1** for `kucene-compat-lucene9`. Every exported public class of the Lucene modules Kucene covers has a Kotlin counterpart. The exceptions are `internal.tests` and `internal.vectorization`, which Lucene exports only to its own modules. The `uniformsplit` codec and `lucene-backward-codecs` are not ported yet.
 
 ## Building
 
@@ -79,6 +83,6 @@ Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to se
 
 Kucene is licensed under the Apache License 2.0; see [LICENSE](LICENSE). It is an independent implementation modelled on Apache Lucene, and portions are derived from Apache Lucene, which is also Apache 2.0 licensed. [NOTICE](NOTICE) lists those portions and the third-party work they carry with them, and [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY) reproduces the corresponding license texts.
 
-Apache Lucene is a trademark of the Apache Software Foundation. Kucene is not affiliated with or endorsed by the Apache Software Foundation.
+Apache®, Apache Lucene® and Lucene® are registered trademarks or trademarks of the Apache Software Foundation in the United States and/or other countries. Kucene is an independent project and is not affiliated with, endorsed, or sponsored by the Apache Software Foundation.
 
 Maintained by [@bpappin](https://github.com/bpappin).

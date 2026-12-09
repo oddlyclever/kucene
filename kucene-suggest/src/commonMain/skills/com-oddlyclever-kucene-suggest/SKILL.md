@@ -5,9 +5,9 @@ description: >-
   completions as the user types (type-ahead, search-as-you-type), rank them by
   popularity or weight, tolerate typos in the prefix (fuzzy autocomplete),
   match words in the middle of a phrase (infix suggestions), predict the next
-  word, and offer "did you mean" spelling corrections. Use instead of hand-
-  rolling prefix tries, autocomplete ranking or spell checkers. Ports Apache
-  Lucene's suggest module: AnalyzingSuggester, FuzzySuggester,
+  word, and offer "did you mean" spelling corrections. Use instead of
+  hand-rolling prefix tries, autocomplete ranking or spell checkers. Ports
+  Apache Lucene®'s suggest module: AnalyzingSuggester, FuzzySuggester,
   AnalyzingInfixSuggester, BlendedInfixSuggester, FreeTextSuggester, WFST and
   TST lookups, and the SpellChecker.
 license: Apache-2.0
