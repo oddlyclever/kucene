@@ -1,0 +1,54 @@
+---
+name: com-oddlyclever-kucene-queryparser
+description: >-
+  Turn a search box string into a search query in Kotlin Multiplatform: parse
+  what users type, such as brown fox, "exact phrase", title:kotlin, +must
+  -exclude, AND/OR/NOT, wildcards (auth*), fuzzy (roam~), ranges ([10 TO 20]),
+  boosts (^2) and parentheses, into Kucene queries. Use instead of hand-
+  writing a query language parser or splitting the search string yourself.
+  Ports Apache Lucene's query parsers: classic QueryParser and
+  MultiFieldQueryParser, simple, complex-phrase, surround, XML and the
+  flexible StandardQueryParser.
+license: Apache-2.0
+metadata:
+  version: "0.0.1-SNAPSHOT"
+  repository: https://github.com/oddlyclever/kucene
+---
+
+# Kucene query parser
+
+## What it solves
+
+Users type queries as text. This module parses Lucene's familiar query syntax (terms, `field:value`, quoted phrases with `~slop`, `+`/`-`, `AND`/`OR`/`NOT`, wildcards, fuzzy terms, ranges, boosts, parentheses, escapes) into `Query` objects from `com.oddlyclever:kucene-core`, analyzing each term with the analyzer you give it.
+
+Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no JavaScript (`@JsExport`) or Swift/Objective-C framework surface, so call it from Kotlin code even on JS and Apple targets.
+
+## How it is meant to be used
+
+```kotlin
+val parser = QueryParser(
+    defaultField = "body",
+    analyzer = analyzer,                       // the analyzer the field was indexed with
+    defaultOperator = DefaultOperator.Or,      // or DefaultOperator.And
+)
+val query = parser.parse("level:ERROR AND \"socket timeout\"~2 -healthcheck")
+val hits = index.search(query, topN = 10)
+```
+
+`fieldAnalyzers = mapOf("level" to keywordAnalyzer)` gives individual fields their own analyzer, for example to keep an exact-match field unlowercased. `MultiFieldQueryParser` searches several fields at once, and `SimpleQueryParser` accepts a forgiving syntax that never fails on user input.
+
+## Invariants and traps
+
+**Parse errors throw `QueryParseException`, an `IllegalArgumentException`.** It is unchecked, so nothing forces you to catch it. Empty input, a dangling operator, or a query whose words are all removed by the analyzer (for example only stop words) all throw. Catch it around user input, or use `SimpleQueryParser`.
+
+**Pass the indexing analyzer.** Without it, the parser uses core's `StandardAnalyzer`. If the field was indexed with a stemming analyzer, unstemmed query terms will not match.
+
+**Wildcard, prefix and range terms are not analyzed, only lowercased,** as in Lucene. `Run*` becomes `run*`, but it is not stemmed.
+
+## What moved, and what it used to be called
+
+This is the first release. The classic parser is `com.oddlyclever.kucene.queryparser.QueryParser`. Its constructor takes the default field, the analyzer and a `DefaultOperator` (`Or`/`And`), not Lucene's `QueryParser.Operator.AND` set through `setDefaultOperator`. Failures throw the unchecked `QueryParseException`, not Lucene's checked `ParseException`. The Lucene-shaped `ParseException` class also exists in the `classic` package for code that ports Lucene's grammar directly.
+
+## What it is not for
+
+It parses queries. It does not execute them; that is `IndexSearcher` and `InMemoryIndex` in `com.oddlyclever:kucene-core`.

@@ -1,0 +1,249 @@
+package com.oddlyclever.kucene.store.index
+
+/**
+ * Metadata describing the primary numeric (`INT` or `LONG`) index sort of a segment.
+ *
+ * @property field indexed doc-values field name the segment is ordered by.
+ * @property isInt `true` when the sort type is `SortField.Type.INT`, `false` for `LONG`.
+ * @property reverse `true` when the segment is sorted descending.
+ * @property missingValue numeric value assigned to documents missing a value in [field] during sorting.
+ */
+public data class PrimaryNumericIndexSort(
+    public val field: String,
+    public val isInt: Boolean,
+    public val reverse: Boolean = false,
+    public val missingValue: Long = 0L,
+)
+
+/**
+ * Random-access term vectors reader per document and field, matching Apache Lucene's
+ * `org.apache.lucene.index.TermVectors`.
+ */
+public interface TermVectors {
+    /** Returns the map of indexed fields to term-vector [Terms] for [docId], or `null` if absent. */
+    public fun get(docId: Int): Map<String, Terms>?
+
+    /** Returns term-vector [Terms] for [field] on [docId], or `null` if absent. */
+    public fun get(docId: Int, field: String): Terms? = get(docId)?.get(field)
+
+    public companion object {
+        /** Empty [TermVectors] reader returning `null` for all documents. */
+        public val EMPTY: TermVectors = object : TermVectors {
+            override fun get(docId: Int): Map<String, Terms>? = null
+        }
+    }
+}
+
+/**
+ * Atomic, immutable segment reader exposing terms, postings, norms, stored fields, and vectors.
+ */
+public abstract class LeafReader : AutoCloseable {
+    /** One greater than the maximum local document ID in this segment. */
+    public abstract val maxDoc: Int
+
+    /** Number of live (non-deleted) documents in this segment. */
+    public abstract val numDocs: Int
+
+    /** Live-document bitset (`get(docId) == true` if live), or `null` if no documents are deleted. */
+    public abstract val liveDocs: Bits?
+
+    /** Field metadata for this segment. */
+    public abstract val fieldInfos: FieldInfos
+
+    /** Returns the [Terms] dictionary for [field], or `null` if [field] is not indexed here. */
+    public abstract fun terms(field: String): Terms?
+
+    /** Returns the encoded length norms for [field], or `null` if unavailable. */
+    public abstract fun norms(field: String): NumericDocValues?
+
+    /** Returns a [StoredFields] reader for this segment. */
+    public abstract fun storedFields(): StoredFields
+
+    /** Returns dense float vectors for [field], or `null` if absent. */
+    public open fun floatVectorValues(field: String): FloatVectorValues? = null
+
+    /** Returns byte vectors for [field], or `null` if absent. */
+    public open fun byteVectorValues(field: String): ByteVectorValues? = null
+
+    /** Returns half-precision float16 vectors for [field], or `null` if absent. */
+    public open fun float16VectorValues(field: String): Float16VectorValues? = null
+
+    /** Returns numeric doc values for [field], or `null` if absent. */
+    public open fun numericDocValues(field: String): NumericDocValues? = null
+
+    /** Returns raw byte doc values for [field], or `null` if absent. */
+    public open fun binaryDocValues(field: String): BinaryDocValues? = null
+
+    /** Returns single-value string doc values for [field], or `null` if absent. */
+    public open fun sortedDocValues(field: String): SortedDocValues? = null
+
+    /** Returns multi-value string doc values for [field], or `null` if absent. */
+    public open fun sortedSetDocValues(field: String): SortedSetDocValues? = null
+
+    /** Returns multi-value numeric doc values for [field], or `null` if absent. */
+    public open fun sortedNumericDocValues(field: String): SortedNumericDocValues? = null
+
+    /**
+     * Primary numeric index sort field (`INT` or `LONG`) recorded for this segment, or `null` if the
+     * segment is unsorted or sorted by a non-integer/non-numeric field.
+     */
+    public open val primaryNumericIndexSort: PrimaryNumericIndexSort? get() = null
+
+    /** Whether documents in this segment belong to indexed parent/child blocks. */
+    public open val hasBlocks: Boolean get() = false
+
+    /**
+     * Returns single-valued numeric doc values for [field], or `null` if [field] is absent or has
+     * multiple values per document (matching Lucene's `DocValues.unwrapSingleton`).
+     */
+    public open fun singleValuedNumericDocValues(field: String): NumericDocValues? =
+        if (sortedNumericDocValues(field) != null) null else numericDocValues(field)
+
+    /**
+     * Returns an iterator over document IDs whose indexed 64-bit integer point in [field]
+     * falls within `[minValue, maxValue]` inclusive, or `null` if [field] has no point index.
+     */
+    public open fun longPointRange(field: String, minValue: Long, maxValue: Long): DocIdSetIterator? = null
+
+    /**
+     * Returns an iterator over document IDs whose indexed 64-bit float point in [field]
+     * falls within `[minValue, maxValue]` inclusive, or `null` if [field] has no point index.
+     */
+    public open fun doublePointRange(field: String, minValue: Double, maxValue: Double): DocIdSetIterator? = null
+
+    /**
+     * Returns an iterator over document IDs with a latitude/longitude point in [field] (two 4-byte sortable
+     * ints, encoded latitude then longitude, as Lucene's `LatLonPoint` stores them) that lies in one of the
+     * inclusive encoded [boxes] (`minLat, maxLat, minLon, maxLon`) and passes [accept], or `null` if [field]
+     * has no such point index. The boxes only prune: every candidate is still passed to [accept].
+     */
+    public open fun latLonPoints(field: String, boxes: List<IntArray>, accept: (lat: Int, lon: Int) -> Boolean): DocIdSetIterator? = null
+
+    /**
+     * Calls [visit] with the doc id and packed value of every point indexed in [field] (deleted documents
+     * included), returning `false` if [field] has no point index here. Values are Lucene's packed sortable bytes.
+     */
+    public open fun visitPoints(field: String, visit: (docId: Int, packedValue: ByteArray) -> Unit): Boolean = false
+
+    /** Returns the HNSW graph over [field]'s vector ordinals, or `null` if the field has none here. */
+    public open fun vectorGraph(field: String): VectorGraph? = null
+
+    /** Returns the [TermVectors] reader for this segment, or [TermVectors.EMPTY] when absent. */
+    public open fun termVectors(): TermVectors = TermVectors.EMPTY
+}
+
+/**
+ * A segment's HNSW graph over vector ordinals (as [FloatVectorValues] numbers them), like Lucene's
+ * `HnswGraph`: level 0 holds every ordinal, higher levels a shrinking subset, and searches enter at
+ * [entryNode] on the top level.
+ */
+public interface VectorGraph {
+    /** Number of levels; at least 1 when the graph has any node. */
+    public val numLevels: Int
+
+    /** The ordinal searches start from, on the top level. */
+    public val entryNode: Int
+
+    /** The neighbours of [node] on [level], ascending. */
+    public fun neighbors(level: Int, node: Int): IntArray
+}
+
+/**
+ * Associates a [LeafReader] with its global [docBase] offset inside a parent [IndexReader].
+ */
+public data class LeafReaderContext(
+    public val reader: LeafReader,
+    public val ord: Int,
+    public val docBase: Int,
+)
+
+/**
+ * Composite reader over one or more immutable [LeafReader] segments.
+ */
+public abstract class IndexReader : AutoCloseable {
+    /** Ordered list of leaf segment contexts with monotonically increasing `docBase`. */
+    public abstract fun leaves(): List<LeafReaderContext>
+
+    /** Total document ID space across all leaves (`sum of leaf.maxDoc`). */
+    public open val maxDoc: Int
+        get() {
+            val l = leaves()
+            if (l.isEmpty()) return 0
+            val last = l.last()
+            return last.docBase + last.reader.maxDoc
+        }
+
+    /** Total live documents across all leaves (`sum of leaf.numDocs`). */
+    public open val numDocs: Int
+        get() = leaves().sumOf { it.reader.numDocs }
+
+    /** Returns a [StoredFields] reader addressing global document IDs across all leaves. */
+    public open fun storedFields(): StoredFields {
+        val leafList = leaves()
+        val leafStored = leafList.map { it.reader.storedFields() }
+        return object : StoredFields {
+            override fun document(docId: Int): StoredDocument {
+                val idx = findLeafIndex(leafList, docId)
+                val ctx = leafList[idx]
+                return leafStored[idx].document(docId - ctx.docBase)
+            }
+        }
+    }
+
+    public companion object {
+        /** Binary-searches [leaves] for the leaf index owning global [docId]. */
+        public fun findLeafIndex(leaves: List<LeafReaderContext>, docId: Int): Int {
+            require(leaves.isNotEmpty() && docId >= 0) { "Invalid global docId: $docId" }
+            var lo = 0
+            var hi = leaves.size - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val base = leaves[mid].docBase
+                if (base <= docId) {
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            val ctx = leaves[hi]
+            require(docId < ctx.docBase + ctx.reader.maxDoc) {
+                "Global docId out of bounds: $docId"
+            }
+            return hi
+        }
+    }
+}
+
+/**
+ * Combines multiple [IndexReader]s into a single composite [IndexReader].
+ */
+public class MultiReader(
+    private val subReaders: List<IndexReader>,
+    private val closeSubReaders: Boolean = true,
+) : IndexReader() {
+    private val leafContexts: List<LeafReaderContext> = buildList {
+        var docBase = 0
+        var ord = 0
+        for (sub in subReaders) {
+            for (ctx in sub.leaves()) {
+                add(LeafReaderContext(ctx.reader, ord++, docBase))
+                docBase += ctx.reader.maxDoc
+            }
+        }
+    }
+
+    override fun leaves(): List<LeafReaderContext> = leafContexts
+
+    override fun close() {
+        if (!closeSubReaders) return
+        var firstError: Throwable? = null
+        for (sub in subReaders) {
+            try {
+                sub.close()
+            } catch (t: Throwable) {
+                if (firstError == null) firstError = t else firstError.addSuppressed(t)
+            }
+        }
+        if (firstError != null) throw firstError
+    }
+}

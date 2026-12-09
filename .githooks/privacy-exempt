@@ -1,0 +1,27 @@
+# Paths the privacy check skips: third-party code vendored whole, whose author and contact lines are already public
+# upstream and cannot be edited without modifying the vendored source. One glob per line, matched against the
+# repo-relative path. First-party code never goes here; a single legitimate line carries `privacy-check: allow`.
+
+# Agent skills an installer copies from a public skills repository and overwrites on every refresh, so a line in them
+# cannot carry the allow marker. A project's own skill beside them is first-party and is checked.
+.agents/skills/story-workflow/*
+.agents/skills/story-reconcile/*
+.agents/skills/to-issues/*
+.agents/skills/triage/*
+.agents/skills/project-docs/*
+.agents/skills/to-prd/*
+.agents/skills/to-adr/*
+.agents/skills/to-rad/*
+.agents/skills/grill-with-docs/*
+.agents/skills/regulatory-compliance/*
+.agents/skills/handoff/*
+.agents/skills/housekeeping/*
+.agents/skills/zoom-out/*
+.agents/skills/tdd/*
+.agents/skills/improve-codebase-architecture/*
+.agents/skills/to-ux/*
+.agents/skills/write-a-skill/*
+
+# Third-party license texts reproduced verbatim from Apache Lucene; their author and contact lines are public upstream
+# and must not be edited.
+LICENSE-THIRD-PARTY

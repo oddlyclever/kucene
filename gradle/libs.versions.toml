@@ -1,0 +1,50 @@
+[versions]
+group = "com.oddlyclever"
+versionName = "0.0.1-SNAPSHOT"
+namespace = "com.oddlyclever"
+
+javaVersion = "21"
+kotlin = "2.5.0"
+agp = "9.5.3"
+
+android-compileSdk = "37"
+android-compileSdkMinor = "2"
+android-minSdk = "29"
+
+kotlinxIo = "0.9.2"
+lucene = "10.6.0"
+lucene9 = "9.12.1"
+
+[libraries]
+kotlinx-io-core = { module = "org.jetbrains.kotlinx:kotlinx-io-core", version.ref = "kotlinxIo" }
+kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+lucene-core = { module = "org.apache.lucene:lucene-core", version.ref = "lucene" }
+lucene-analysis-common = { module = "org.apache.lucene:lucene-analysis-common", version.ref = "lucene" }
+lucene-analysis-phonetic = { module = "org.apache.lucene:lucene-analysis-phonetic", version.ref = "lucene" }
+lucene-analysis-stempel = { module = "org.apache.lucene:lucene-analysis-stempel", version.ref = "lucene" }
+lucene-analysis-kuromoji = { module = "org.apache.lucene:lucene-analysis-kuromoji", version.ref = "lucene" }
+lucene-analysis-nori = { module = "org.apache.lucene:lucene-analysis-nori", version.ref = "lucene" }
+lucene-analysis-smartcn = { module = "org.apache.lucene:lucene-analysis-smartcn", version.ref = "lucene" }
+lucene-analysis-morfologik = { module = "org.apache.lucene:lucene-analysis-morfologik", version.ref = "lucene" }
+lucene-queryparser = { module = "org.apache.lucene:lucene-queryparser", version.ref = "lucene" }
+lucene-highlighter = { module = "org.apache.lucene:lucene-highlighter", version.ref = "lucene" }
+lucene-backward-codecs = { module = "org.apache.lucene:lucene-backward-codecs", version.ref = "lucene" }
+lucene-codecs = { module = "org.apache.lucene:lucene-codecs", version.ref = "lucene" }
+lucene-facet = { module = "org.apache.lucene:lucene-facet", version.ref = "lucene" }
+lucene-grouping = { module = "org.apache.lucene:lucene-grouping", version.ref = "lucene" }
+lucene-memory = { module = "org.apache.lucene:lucene-memory", version.ref = "lucene" }
+lucene-queries = { module = "org.apache.lucene:lucene-queries", version.ref = "lucene" }
+lucene-join = { module = "org.apache.lucene:lucene-join", version.ref = "lucene" }
+lucene-expressions = { module = "org.apache.lucene:lucene-expressions", version.ref = "lucene" }
+lucene-sandbox = { module = "org.apache.lucene:lucene-sandbox", version.ref = "lucene" }
+lucene-suggest = { module = "org.apache.lucene:lucene-suggest", version.ref = "lucene" }
+lucene-classification = { module = "org.apache.lucene:lucene-classification", version.ref = "lucene" }
+lucene-monitor = { module = "org.apache.lucene:lucene-monitor", version.ref = "lucene" }
+lucene-misc = { module = "org.apache.lucene:lucene-misc", version.ref = "lucene" }
+lucene-spatial3d = { module = "org.apache.lucene:lucene-spatial3d", version.ref = "lucene" }
+lucene9-core = { module = "org.apache.lucene:lucene-core", version.ref = "lucene9" }
+lucene9-backward-codecs = { module = "org.apache.lucene:lucene-backward-codecs", version.ref = "lucene9" }
+
+[plugins]
+kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+multiplatformLibrary = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }

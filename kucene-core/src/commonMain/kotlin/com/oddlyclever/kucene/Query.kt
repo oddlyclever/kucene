@@ -1,0 +1,494 @@
+package com.oddlyclever.kucene
+
+/**
+ * A query evaluated by [IndexSearcher] or [InMemoryIndex.search].
+ */
+public sealed interface Query
+
+/** Matches every indexed document with constant score `1.0`. */
+public data object MatchAllDocsQuery : Query
+
+/** Matches no documents, like Lucene's `MatchNoDocsQuery`. */
+public data object MatchNoDocsQuery : Query
+
+/** Matches documents containing any of [terms] in [field], with constant score `1.0`, like Lucene's `TermInSetQuery`. */
+public data class TermInSetQuery(public val field: String, public val terms: Set<String>) : Query
+
+/**
+ * Matches documents that have a value in [field], with constant score `1.0`, like Lucene's `FieldExistsQuery`:
+ * read from norms when the field has them, otherwise from its vectors or doc values. Searching throws
+ * [IllegalStateException] for a field with none of these, as Lucene does.
+ */
+public data class FieldExistsQuery(public val field: String) : Query
+
+/**
+ * Matches documents with a numeric or sorted-numeric doc value in [field] within `[minValue, maxValue]`, with
+ * constant score `1.0`, like Lucene's `NumericDocValuesField.newSlowRangeQuery` and
+ * `SortedNumericDocValuesField.newSlowRangeQuery` (any of a document's values may match).
+ */
+public data class DocValuesRangeQuery(public val field: String, public val minValue: Long, public val maxValue: Long) : Query
+
+/**
+ * Matches documents with a sorted or sorted-set doc value in [field] between [lowerValue] and [upperValue] in
+ * UTF-8 byte order (null bounds are open), with constant score `1.0`, like Lucene's
+ * `SortedDocValuesField.newSlowRangeQuery` and `SortedSetDocValuesField.newSlowRangeQuery`.
+ */
+public data class SortedDocValuesRangeQuery(
+    public val field: String,
+    public val lowerValue: String?,
+    public val upperValue: String?,
+    public val lowerInclusive: Boolean = true,
+    public val upperInclusive: Boolean = true,
+) : Query
+
+/** Matches documents containing the exact [term] in [field]. */
+public data class TermQuery(
+    public val field: String,
+    public val term: String,
+) : Query
+
+/** Matches documents containing any term in [field] starting with [prefix] (constant score `1.0`). */
+public data class PrefixQuery(
+    public val field: String,
+    public val prefix: String,
+) : Query
+
+/**
+ * Matches documents containing any term in [field] matching [pattern] (constant score `1.0`),
+ * where `*` matches zero or more characters, `?` matches one character, and `\` escapes literals.
+ */
+public data class WildcardQuery(
+    public val field: String,
+    public val pattern: String,
+) : Query
+
+/**
+ * Matches documents containing any term in [field] within the lexicographical bounds
+ * `[lowerTerm, upperTerm]` (constant score `1.0`), where `null` indicates an open bound.
+ */
+public data class TermRangeQuery(
+    public val field: String,
+    public val lowerTerm: String?,
+    public val upperTerm: String?,
+    public val includeLower: Boolean = true,
+    public val includeUpper: Boolean = true,
+) : Query
+
+/** Wraps [query] and multiplies its document scores by [boost]. */
+public data class BoostQuery(
+    public val query: Query,
+    public val boost: Float,
+) : Query {
+    init {
+        require(boost.isFinite() && boost >= 0.0f) {
+            "boost must be finite and non-negative, got $boost"
+        }
+    }
+}
+
+/** Wraps [query] and assigns a constant score of `1.0` to every matching document, stripping inner scores. */
+public data class ConstantScoreQuery(
+    public val query: Query,
+) : Query
+
+/**
+ * Matches documents where [terms] appear in [field] at relative [positions] within [slop] edit
+ * distance (`0` requires exact relative positions).
+ *
+ * By default [positions] assigns sequential `0 until terms.size`. Passing explicit non-decreasing
+ * [positions] preserves position gaps produced by filters such as stop-word removal.
+ */
+public data class PhraseQuery(
+    public val field: String,
+    public val terms: List<String>,
+    public val slop: Int = 0,
+    public val positions: List<Int> = List(terms.size) { it },
+) : Query {
+    init {
+        require(slop >= 0) { "slop must be non-negative" }
+        require(positions.size == terms.size) {
+            "positions size (${positions.size}) must match terms size (${terms.size})"
+        }
+        for (i in 1 until positions.size) {
+            require(positions[i] >= positions[i - 1]) {
+                "positions must be non-decreasing: ${positions[i - 1]} > ${positions[i]} at index $i"
+            }
+        }
+    }
+}
+
+/**
+ * Generalized [PhraseQuery] allowing multiple alternative terms at each position slot in
+ * [termArrays] (logical OR of terms within each slot, matching Apache Lucene's `MultiPhraseQuery`).
+ *
+ * When [termArrays] is empty or contains an empty slot, no documents match. When [termArrays] has a
+ * single slot, it evaluates as a disjunction (`Should`) of [TermQuery] clauses.
+ */
+public data class MultiPhraseQuery(
+    public val field: String,
+    public val termArrays: List<List<String>>,
+    public val slop: Int = 0,
+    public val positions: List<Int> = List(termArrays.size) { it },
+) : Query {
+    init {
+        require(slop >= 0) { "slop must be non-negative" }
+        require(positions.size == termArrays.size) {
+            "positions size (${positions.size}) must match termArrays size (${termArrays.size})"
+        }
+        for (i in 1 until positions.size) {
+            require(positions[i] >= positions[i - 1]) {
+                "positions must be non-decreasing: ${positions[i - 1]} > ${positions[i]} at index $i"
+            }
+        }
+    }
+}
+
+/**
+ * Optimized [PhraseQuery] for fixed-size [n]-grams that keeps every `n`-th term plus the final
+ * term when `slop == 0`, `n >= 2`, `terms.size >= 3`, and positions are consecutive, matching
+ * Apache Lucene's `NGramPhraseQuery`.
+ */
+public data class NGramPhraseQuery(
+    public val n: Int,
+    public val phraseQuery: PhraseQuery,
+) : Query {
+    /** Terms from the underlying [phraseQuery]. */
+    public val terms: List<String> get() = phraseQuery.terms
+
+    /** Relative term positions from the underlying [phraseQuery]. */
+    public val positions: List<Int> get() = phraseQuery.positions
+
+    /**
+     * Rewrites to a pruned [PhraseQuery] keeping `i % n == 0 || i == lastIndex` when optimizable,
+     * otherwise returning [phraseQuery] unchanged.
+     */
+    public fun rewrite(): PhraseQuery {
+        val ts = phraseQuery.terms
+        val ps = phraseQuery.positions
+        var isOptimizable = phraseQuery.slop == 0 && n >= 2 && ts.size >= 3
+        if (isOptimizable) {
+            for (i in 1 until ps.size) {
+                if (ps[i] != ps[i - 1] + 1) {
+                    isOptimizable = false
+                    break
+                }
+            }
+        }
+        if (!isOptimizable) return phraseQuery
+        val keptTerms = ArrayList<String>()
+        val keptPositions = ArrayList<Int>()
+        for (i in ts.indices) {
+            if (i % n == 0 || i == ts.lastIndex) {
+                keptTerms.add(ts[i])
+                keptPositions.add(i)
+            }
+        }
+        return PhraseQuery(phraseQuery.field, keptTerms, slop = 0, positions = keptPositions)
+    }
+}
+
+/** How a clause participates in a [BooleanQuery]. */
+public enum class Occur {
+    /** Must match; contributes to score. */
+    Must,
+
+    /** Must match, like [Must], without contributing to score. */
+    Filter,
+
+    /** Optional; boosts score when present, and at least one [Should] must match if there are no [Must] or [Filter] clauses. */
+    Should,
+
+    /** Must not match; excludes matching documents. */
+    MustNot,
+}
+
+/** One clause inside a [BooleanQuery]. */
+public data class BooleanClause(
+    public val query: Query,
+    public val occur: Occur,
+)
+
+/**
+ * Combines multiple [clauses] using boolean logic and sums scores across matching positive clauses. With
+ * [minimumNumberShouldMatch] above zero, at least that many [Occur.Should] clauses must match, as in Lucene's
+ * `BooleanQuery.Builder.setMinimumNumberShouldMatch`.
+ */
+public data class BooleanQuery(
+    public val clauses: List<BooleanClause>,
+    public val minimumNumberShouldMatch: Int = 0,
+) : Query {
+    init {
+        require(minimumNumberShouldMatch >= 0) { "minimumNumberShouldMatch must be >= 0, got $minimumNumberShouldMatch" }
+    }
+
+    public companion object {
+        /** Builds a [BooleanQuery] from the given [clauses]. */
+        public fun of(vararg clauses: BooleanClause): BooleanQuery = BooleanQuery(clauses.toList())
+    }
+}
+
+/**
+ * Matches terms within [maxEdits] edits (Damerau-Levenshtein when [transpositions] is `true`,
+ * classic Levenshtein otherwise) of [term] in [field], matching Lucene's `FuzzyQuery`.
+ *
+ * Uses Lucene's default `TopTermsBlendedFreqScoringRewrite` (`BlendedTermQuery.BOOLEAN_REWRITE`:
+ * max DF across expanded terms, summing per-term weighted BM25 scores, keeping up to [maxExpansions]
+ * top terms sorted by boost descending then term ascending).
+ */
+public data class FuzzyQuery(
+    public val field: String,
+    public val term: String,
+    public val maxEdits: Int = DEFAULT_MAX_EDITS,
+    public val prefixLength: Int = DEFAULT_PREFIX_LENGTH,
+    public val maxExpansions: Int = DEFAULT_MAX_EXPANSIONS,
+    public val transpositions: Boolean = DEFAULT_TRANSPOSITIONS,
+) : Query {
+    init {
+        require(maxEdits in 0..DEFAULT_MAX_EDITS) { "maxEdits must be in 0..$DEFAULT_MAX_EDITS, got $maxEdits" }
+        require(prefixLength >= 0) { "prefixLength must be >= 0, got $prefixLength" }
+        require(maxExpansions > 0) { "maxExpansions must be > 0, got $maxExpansions" }
+    }
+
+    /**
+     * Returns `true` if [candidate] falls within [maxEdits] of [term] respecting [prefixLength],
+     * [transpositions], and Lucene's similarity threshold (`ed < min(len(term), len(candidate))` when `ed > 0`).
+     */
+    public fun matches(candidate: String): Boolean {
+        val qcp = term.toCodePoints()
+        val ed = fuzzyEditDistance(qcp, candidate, maxEdits, prefixLength, transpositions)
+        return !fuzzySimilarityBoost(qcp.size, candidate.toCodePoints().size, ed).isNaN()
+    }
+
+    public companion object {
+        /** Maximum edit distance supported by [FuzzyQuery] (`2`). */
+        public const val DEFAULT_MAX_EDITS: Int = 2
+
+        /** Default non-fuzzy prefix length (`0`). */
+        public const val DEFAULT_PREFIX_LENGTH: Int = 0
+
+        /** Default maximum number of expanded terms (`50`). */
+        public const val DEFAULT_MAX_EXPANSIONS: Int = 50
+
+        /** Whether adjacent transpositions count as a single edit by default (`true`). */
+        public const val DEFAULT_TRANSPOSITIONS: Boolean = true
+
+        /**
+         * Converts a similarity float threshold `[0.0, 1.0)` or explicit integer edit count `>= 1.0`
+         * into an edit distance in `0..2`, matching Lucene's `FuzzyQuery.floatToEdits`.
+         */
+        public fun floatToEdits(minimumSimilarity: Float, termLen: Int): Int =
+            when {
+                minimumSimilarity >= 1.0f -> minOf(minimumSimilarity.toInt(), DEFAULT_MAX_EDITS)
+                minimumSimilarity == 0.0f -> 0
+                else -> minOf(((1.0 - minimumSimilarity) * termLen).toInt(), DEFAULT_MAX_EDITS)
+            }
+    }
+}
+
+/**
+ * Matches documents matching any of [disjuncts], scoring as:
+ * `(scoreMax + otherScoreSum * tieBreakerMultiplier).toFloat().toDouble()`.
+ */
+public data class DisjunctionMaxQuery(
+    public val disjuncts: List<Query>,
+    public val tieBreakerMultiplier: Float = 0.0f,
+) : Query {
+    init {
+        require(!tieBreakerMultiplier.isNaN() && tieBreakerMultiplier >= 0.0f) {
+            "tieBreakerMultiplier must be non-negative, got $tieBreakerMultiplier"
+        }
+    }
+}
+
+/**
+ * Matches documents whose indexed integer point (`IntPointField` or `LongPointField`) in [field]
+ * lies within `[minValue, maxValue]` inclusive, scoring `1.0`.
+ */
+public data class LongRangeQuery(
+    public val field: String,
+    public val minValue: Long,
+    public val maxValue: Long,
+) : Query {
+    public companion object {
+        /** Exact-value 64-bit integer point query matching `point == value`. */
+        public fun newExactQuery(field: String, value: Long): LongRangeQuery =
+            LongRangeQuery(field, value, value)
+
+        /** 32-bit integer inclusive range query backed by 64-bit integer point storage. */
+        public fun intRange(field: String, minValue: Int, maxValue: Int): LongRangeQuery =
+            LongRangeQuery(field, minValue.toLong(), maxValue.toLong())
+
+        /** Exact-value 32-bit integer point query matching `point == value`. */
+        public fun newExactIntQuery(field: String, value: Int): LongRangeQuery =
+            LongRangeQuery(field, value.toLong(), value.toLong())
+    }
+}
+
+/**
+ * Matches documents whose indexed floating-point value ([DoublePointField]) in [field] lies
+ * within `[minValue, maxValue]` inclusive, scoring `1.0`.
+ */
+public data class DoubleRangeQuery(
+    public val field: String,
+    public val minValue: Double,
+    public val maxValue: Double,
+) : Query {
+    public companion object {
+        /** Exact-value double point query matching `point == value`. */
+        public fun newExactQuery(field: String, value: Double): DoubleRangeQuery =
+            DoubleRangeQuery(field, value, value)
+    }
+}
+
+/**
+ * Matches indexed terms in [field] whose full text matches the regular expression [pattern],
+ * scoring matching documents with a constant score of `1.0` (boosted via [BoostQuery]).
+ */
+public data class RegexpQuery(
+    public val field: String,
+    public val pattern: String,
+    public val caseInsensitive: Boolean = false,
+) : Query {
+    private val compiled: Regex = compileLuceneRegex(pattern, caseInsensitive)
+
+    /** Returns `true` if the entire [candidate] term matches [pattern]. */
+    public fun matches(candidate: String): Boolean = compiled.matches(candidate)
+}
+
+/**
+ * BM25F: scores [terms] as if [fields] were one field, like Lucene's sandbox `CombinedFieldQuery`. Each field's
+ * term frequency and length count [fields]' weight times over (weights must be at least `1`), and document
+ * frequency is the highest of any field's. The fields must all have norms, or all omit them.
+ */
+public data class CombinedFieldQuery(public val terms: Set<String>, public val fields: Map<String, Float>) : Query {
+    init {
+        for ((field, weight) in fields) require(weight >= 1) { "weight must be greater or equal to 1, got $weight for $field" }
+    }
+}
+
+/**
+ * Matches documents containing any of [terms] in [field] and scores them as one term, like Lucene's
+ * `SynonymQuery`: the document frequency is the largest of the terms', the total term frequency
+ * their sum, and a document's frequency the sum of each matching term's frequency times its boost.
+ * Each boost must lie in `(0, 1]`. Terms are kept sorted, so equality does not depend on their order.
+ */
+public class SynonymQuery(
+    public val field: String,
+    terms: Map<String, Float>,
+) : Query {
+    /** The terms and their boosts, sorted by term. */
+    public val terms: Map<String, Float>
+
+    init {
+        for ((term, boost) in terms) {
+            require(!boost.isNaN() && boost > 0f && boost <= 1f) { "boost must be a positive float between 0 (exclusive) and 1 (inclusive), got $boost for $term" }
+        }
+        this.terms = LinkedHashMap<String, Float>().apply { for (t in terms.keys.sorted()) put(t, terms.getValue(t)) }
+    }
+
+    /** A synonym query over [terms], each with boost `1`. */
+    public constructor(field: String, terms: Collection<String>) : this(field, terms.associateWith { 1f })
+
+    override fun equals(other: Any?): Boolean = other is SynonymQuery && field == other.field && terms == other.terms
+
+    override fun hashCode(): Int = field.hashCode() * 31 + terms.hashCode()
+
+    override fun toString(): String = terms.entries.joinToString(" ", "Synonym(", ")") { (t, b) -> if (b != 1f) "$field:$t^$b" else "$field:$t" }
+}
+
+/** How a [BlendedTermQuery] combines its per-term queries, like Lucene's `BlendedTermQuery.RewriteMethod`. */
+public sealed interface BlendedRewrite {
+    /** A [BooleanQuery] of SHOULD clauses: scores add up. */
+    public data object Boolean : BlendedRewrite
+
+    /** A [DisjunctionMaxQuery] with [tieBreakerMultiplier]. Lucene's default uses `0.01`. */
+    public data class DisjunctionMax(public val tieBreakerMultiplier: Float = 0.01f) : BlendedRewrite
+}
+
+/**
+ * Scores each of [terms] (each a field and term, with a boost) as a [TermQuery] whose statistics are
+ * blended, like Lucene's `BlendedTermQuery`: every term takes the largest document frequency and the
+ * summed total term frequency of all of them, and its own field's norms. The per-term queries are then
+ * combined by [rewrite]. Terms are sorted by field and term, as Lucene sorts them.
+ */
+public class BlendedTermQuery(
+    terms: List<Pair<TermQuery, Float>>,
+    public val rewrite: BlendedRewrite = BlendedRewrite.DisjunctionMax(),
+) : Query {
+    /** The terms and their boosts, sorted by field then term. */
+    public val terms: List<Pair<TermQuery, Float>> = terms.sortedWith(compareBy<Pair<TermQuery, Float>> { it.first.field }.thenBy { it.first.term })
+
+    override fun equals(other: Any?): Boolean = other is BlendedTermQuery && terms == other.terms && rewrite == other.rewrite
+
+    override fun hashCode(): Int = terms.hashCode() * 31 + rewrite.hashCode()
+
+    override fun toString(): String = terms.joinToString(" ", "Blended(", ")") { (q, b) -> if (b != 1f) "(${q.field}:${q.term})^$b" else "${q.field}:${q.term}" }
+}
+
+/** How a [MultiTermScoringQuery] turns its matching terms into a scored query, like Lucene's `MultiTermQuery.RewriteMethod`. */
+public sealed interface MultiTermRewrite {
+    /** Lucene's `SCORING_BOOLEAN_REWRITE`: a SHOULD [TermQuery] per matching term, scores summed. */
+    public data object ScoringBoolean : MultiTermRewrite
+
+    /** Lucene's `TopTermsScoringBooleanQueryRewrite`: like [ScoringBoolean] over at most [size] terms, the first in term order. */
+    public data class TopTermsScoringBoolean(public val size: Int) : MultiTermRewrite {
+        init {
+            require(size >= 1) { "size must be at least 1, got $size" }
+        }
+    }
+
+    /**
+     * Lucene's `TopTermsBlendedFreqScoringRewrite`: at most [size] terms, the first in term order, scored as a
+     * [BlendedTermQuery] with the boolean rewrite (shared document frequency and total term frequency).
+     */
+    public data class TopTermsBlendedFreqScoring(public val size: Int) : MultiTermRewrite {
+        init {
+            require(size >= 1) { "size must be at least 1, got $size" }
+        }
+    }
+}
+
+/**
+ * Scores a [PrefixQuery], [WildcardQuery], [RegexpQuery], [AutomatonQuery] or [TermRangeQuery] by its
+ * matching terms instead of with a constant score, like setting a scoring rewrite method on Lucene's
+ * `MultiTermQuery`. The terms are the field's indexed terms (with live postings) that [query] accepts,
+ * in UTF-8 byte order.
+ */
+public data class MultiTermScoringQuery(public val query: Query, public val rewrite: MultiTermRewrite) : Query {
+    init {
+        require(
+            query is PrefixQuery ||
+                query is WildcardQuery ||
+                query is RegexpQuery ||
+                query is AutomatonQuery ||
+                query is TermRangeQuery,
+        ) {
+            "MultiTermScoringQuery needs a prefix, wildcard, regexp, automaton or term-range query, got $query"
+        }
+    }
+
+    /** The field [query] searches. */
+    public val field: String
+        get() = when (query) {
+            is PrefixQuery -> query.field
+            is WildcardQuery -> query.field
+            is RegexpQuery -> query.field
+            is AutomatonQuery -> query.field
+            is TermRangeQuery -> query.field
+            else -> error("unreachable: $query")
+        }
+}
+
+/**
+ * Matches documents with a point in [field] whose packed value passes [test], with a constant score of 1.
+ * An extension hook: modules outside kucene-core (spatial queries, say) build their point queries from it,
+ * since [Query] is sealed. Every indexed point of the field is visited, so the cost is linear in the field's
+ * point count; deleted documents never match. [description] names the query in `toString` and explanations.
+ */
+public open class PointPredicateQuery(
+    public val field: String,
+    public val description: String,
+    public val test: (packedValue: ByteArray) -> Boolean,
+) : Query {
+    override fun toString(): String = "PointPredicateQuery($field, $description)"
+}

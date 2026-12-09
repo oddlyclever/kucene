@@ -1,0 +1,582 @@
+package com.oddlyclever.kucene.store.index
+
+/**
+ * Forward cursor over sorted non-negative document IDs, ending with [NO_MORE_DOCS].
+ */
+public abstract class DocIdSetIterator {
+    /** Current document ID, `-1` before the first call to [nextDoc]/[advance], or [NO_MORE_DOCS]. */
+    public abstract fun docID(): Int
+
+    /** Advances to the next document ID, returning [NO_MORE_DOCS] when exhausted. */
+    public abstract fun nextDoc(): Int
+
+    /** Advances to the first document ID `>= target`, returning [NO_MORE_DOCS] when exhausted. */
+    public abstract fun advance(target: Int): Int
+
+    /** Estimated number of documents remaining or in this iterator. */
+    public abstract fun cost(): Long
+
+    /**
+     * Linear fallback for [advance] that repeatedly calls [nextDoc] until reaching `target` or
+     * [NO_MORE_DOCS], matching Lucene's `DocIdSetIterator.slowAdvance`.
+     */
+    protected fun slowAdvance(target: Int): Int {
+        var doc: Int
+        do {
+            doc = nextDoc()
+        } while (doc < target)
+        return doc
+    }
+
+    /**
+     * Loads matching document IDs from [docID] up to (excluding) [upTo] into [bitSet] at bit index
+     * `doc - offset`, leaving this iterator positioned at the first doc `>= upTo`, matching
+     * Lucene's `DocIdSetIterator.intoBitSet`.
+     */
+    public open fun intoBitSet(upTo: Int, bitSet: FixedBitSet, offset: Int) {
+        var doc = docID()
+        while (doc < upTo) {
+            bitSet.set(doc - offset)
+            doc = nextDoc()
+        }
+    }
+
+    /**
+     * Copies up to `docs.size` matching document IDs strictly below [upTo] into [docs], starting at
+     * [docID], and returns the count written, matching Lucene's `DocIdSetIterator.intoArray`.
+     */
+    public open fun intoArray(upTo: Int, docs: IntArray): Int {
+        var size = 0
+        var doc = docID()
+        while (doc < upTo && size < docs.size) {
+            docs[size++] = doc
+            doc = nextDoc()
+        }
+        return size
+    }
+
+    /**
+     * Returns an upper bound `> docID()` whose entire range `[docID(), docIDRunEnd())` matches this
+     * iterator, matching Lucene's `DocIdSetIterator.docIDRunEnd`.
+     */
+    public open fun docIDRunEnd(): Int = docID() + 1
+
+    public companion object {
+        /** Sentinel returned once an iterator is exhausted. */
+        public const val NO_MORE_DOCS: Int = Int.MAX_VALUE
+
+        /** Returns a [DocIdSetIterator] containing no documents, matching Lucene's `DocIdSetIterator.empty()`. */
+        public fun empty(): DocIdSetIterator = object : DocIdSetIterator() {
+            private var exhausted: Boolean = false
+            override fun docID(): Int = if (exhausted) NO_MORE_DOCS else -1
+            override fun nextDoc(): Int {
+                exhausted = true
+                return NO_MORE_DOCS
+            }
+            override fun advance(target: Int): Int {
+                exhausted = true
+                return NO_MORE_DOCS
+            }
+            override fun cost(): Long = 0L
+        }
+
+        /**
+         * Returns a [DocIdSetIterator] iterating all document IDs in `0 until maxDoc`, matching
+         * Lucene's `DocIdSetIterator.all(int maxDoc)`.
+         */
+        public fun all(maxDoc: Int): DocIdSetIterator {
+            require(maxDoc >= 0) { "maxDoc must be >= 0 (got: $maxDoc)" }
+            return rangeImpl(0, maxDoc)
+        }
+
+        /**
+         * Returns a [DocIdSetIterator] iterating `[minDoc, maxDoc)`, matching Lucene's
+         * `DocIdSetIterator.range(int minDoc, int maxDoc)`.
+         */
+        public fun range(minDoc: Int, maxDoc: Int): DocIdSetIterator {
+            require(minDoc >= 0) { "minDoc must be >= 0 (got: $minDoc)" }
+            require(minDoc < maxDoc) { "minDoc must be < maxDoc (got: minDoc=$minDoc, maxDoc=$maxDoc)" }
+            return rangeImpl(minDoc, maxDoc)
+        }
+
+        private fun rangeImpl(minDoc: Int, maxDoc: Int): DocIdSetIterator =
+            object : DocIdSetIterator() {
+                private var doc: Int = -1
+
+                override fun docID(): Int = doc
+
+                override fun nextDoc(): Int = advance(if (doc == -1) minDoc else doc + 1)
+
+                override fun advance(target: Int): Int {
+                    if (doc == NO_MORE_DOCS) return NO_MORE_DOCS
+                    val candidate = if (target < minDoc) minDoc else target
+                    doc = if (candidate >= maxDoc) NO_MORE_DOCS else candidate
+                    return doc
+                }
+
+                override fun cost(): Long = (maxDoc - minDoc).toLong()
+
+                override fun docIDRunEnd(): Int = if (doc in minDoc until maxDoc) maxDoc else doc + 1
+            }
+    }
+}
+
+/**
+ * Convenience base class for [DocIdSetIterator] implementations tracking the current [doc] field
+ * initialized to `-1`, matching Apache Lucene's `org.apache.lucene.search.AbstractDocIdSetIterator`.
+ */
+public abstract class AbstractDocIdSetIterator protected constructor() : DocIdSetIterator() {
+    /** Current document ID (`-1` before positioning or [NO_MORE_DOCS] once exhausted). */
+    protected var doc: Int = -1
+
+    final override fun docID(): Int = doc
+}
+
+/**
+ * Cursor over postings for a term, exposing document frequencies, positions, and optional offsets.
+ */
+public abstract class PostingsEnum : DocIdSetIterator() {
+    /** Term frequency in the current document (`>= 1` when frequencies are indexed). */
+    public abstract fun freq(): Int
+
+    /** Advances to and returns the next position in the current document, or `-1` if unavailable. */
+    public abstract fun nextPosition(): Int
+
+    /** Start character offset for the current position, or `-1` if offsets are not indexed. */
+    public abstract fun startOffset(): Int
+
+    /** End character offset for the current position, or `-1` if offsets are not indexed. */
+    public abstract fun endOffset(): Int
+
+    /**
+     * Payload of the position last returned by [nextPosition], or `null` when it has none or the field
+     * stores no payloads. Readers that do not decode payloads return `null`.
+     */
+    public open fun payload(): ByteArray? = null
+
+    public companion object {
+        /** Only document IDs are required. */
+        public const val NONE: Int = 0
+
+        /** Document IDs and term frequencies are required. */
+        public const val FREQS: Int = 1 shl 3
+
+        /** Document IDs, frequencies, and token positions are required. */
+        public const val POSITIONS: Int = FREQS or (1 shl 4)
+
+        /** Document IDs, frequencies, positions, and character offsets are required. */
+        public const val OFFSETS: Int = POSITIONS or (1 shl 5)
+
+        /** All available postings data is requested. */
+        public const val ALL: Int = OFFSETS
+    }
+}
+
+/**
+ * Competitive `(freq, norm)` upper-bound pair for a block of postings, matching Lucene's `Impact`.
+ * Within a block, no document has both higher [freq] and shorter field length (smaller unsigned
+ * [norm] byte) than every pair listed.
+ */
+public data class Impact(
+    public val freq: Int,
+    public val norm: Long,
+)
+
+/**
+ * Per-block score impact bounds ending at inclusive document ID [docIdUpTo].
+ */
+public data class BlockImpacts(
+    public val docIdUpTo: Int,
+    public val impacts: List<Impact>,
+)
+
+/**
+ * [PostingsEnum] extended with shallow block advancing and per-block competitive `(freq, norm)`
+ * impacts for dynamic top-k pruning (Block-Max WAND / MaxScore).
+ */
+public abstract class ImpactsEnum : PostingsEnum(), ImpactsSource {
+    /**
+     * Shallow-advances to the block containing [target] without decoding the block's postings,
+     * returning the inclusive upper document ID bound (`>= target`, or [NO_MORE_DOCS]) for which
+     * [blockImpacts] applies. Calls must pass non-decreasing [target] values.
+     */
+    abstract override fun advanceShallow(target: Int): Int
+
+    /**
+     * Returns competitive `(freq, norm)` pairs valid for documents up to the bound returned by the
+     * most recent [advanceShallow] call.
+     */
+    public abstract fun blockImpacts(): List<Impact>
+
+    override fun getImpacts(): Impacts = object : Impacts() {
+        override fun numLevels(): Int = 1
+        override fun getDocIdUpTo(level: Int): Int = NO_MORE_DOCS
+        override fun getImpacts(level: Int): List<Impact> = blockImpacts()
+    }
+}
+
+/** Result of [TermsEnum.seekCeil]. */
+public enum class SeekStatus {
+    /** Exact term was found. */
+    FOUND,
+
+    /** Exact term was not found; positioned on the next lexicographically greater term. */
+    NOT_FOUND,
+
+    /** Target is greater than all terms in this field. */
+    END,
+}
+
+/**
+ * Lexicographical cursor over indexed terms for a single field.
+ */
+public abstract class TermsEnum {
+    /** Advances to the next term, or `null` when exhausted. */
+    public abstract fun next(): String?
+
+    /** Seeks to [term], returning `true` if an exact match exists. */
+    public open fun seekExact(term: String): Boolean = seekCeil(term) == SeekStatus.FOUND
+
+    /** Seeks to [term] or the closest greater term, returning [SeekStatus]. */
+    public abstract fun seekCeil(term: String): SeekStatus
+
+    /** Current term text (valid only when positioned). */
+    public abstract fun term(): String
+
+    /**
+     * Current term as its raw indexed bytes (valid only when positioned). Terms need not be valid UTF-8
+     * (numeric and binary terms are not), so code that copies terms, such as a merge, reads them here.
+     * The default encodes [term], which is exact only for UTF-8 terms.
+     */
+    public open fun termBytes(): ByteArray = term().encodeToByteArray()
+
+    /** Number of documents containing the current term. */
+    public abstract fun docFreq(): Int
+
+    /** Total occurrences of the current term across the segment, or `-1` if unknown. */
+    public abstract fun totalTermFreq(): Long
+
+    /** Opens a [PostingsEnum] over documents matching the current term with the requested [flags]. */
+    public abstract fun postings(flags: Int = PostingsEnum.FREQS): PostingsEnum
+
+    /**
+     * Opens an [ImpactsEnum] exposing per-block competitive impacts for the current term.
+     *
+     * The default implementation wraps [postings] with a single unbounded block covering up to
+     * [DocIdSetIterator.NO_MORE_DOCS].
+     */
+    public open fun impacts(flags: Int = PostingsEnum.FREQS): ImpactsEnum = DefaultImpactsEnum(postings(flags))
+}
+
+private class DefaultImpactsEnum(private val delegate: PostingsEnum) : ImpactsEnum() {
+    override fun docID(): Int = delegate.docID()
+    override fun nextDoc(): Int = delegate.nextDoc()
+    override fun advance(target: Int): Int = delegate.advance(target)
+    override fun cost(): Long = delegate.cost()
+    override fun freq(): Int = delegate.freq()
+    override fun nextPosition(): Int = delegate.nextPosition()
+    override fun startOffset(): Int = delegate.startOffset()
+    override fun endOffset(): Int = delegate.endOffset()
+    override fun advanceShallow(target: Int): Int = NO_MORE_DOCS
+    override fun blockImpacts(): List<Impact> = DEFAULT_IMPACTS
+
+    companion object {
+        private val DEFAULT_IMPACTS = listOf(Impact(Int.MAX_VALUE, 1L))
+    }
+}
+
+/**
+ * Term dictionary for a single indexed field in a [LeafReader].
+ */
+public abstract class Terms {
+    /** Number of unique terms in this field, or `-1` if unknown. */
+    public abstract fun size(): Long
+
+    /** Number of documents containing at least one term in this field, or `-1` if unknown. */
+    public abstract fun docCount(): Int
+
+    /** Sum of term frequencies across all documents for this field, or `-1` if unknown. */
+    public abstract fun sumTotalTermFreq(): Long
+
+    /** Returns a fresh [TermsEnum] positioned before the first term. */
+    public abstract fun iterator(): TermsEnum
+
+    /** Returns `true` if documents in this field store per-document term frequencies. */
+    public open fun hasFreqs(): Boolean = true
+
+    /** Returns `true` if documents in this field store token positions. */
+    public open fun hasPositions(): Boolean = false
+
+    /** Returns `true` if documents in this field store token character offsets. */
+    public open fun hasOffsets(): Boolean = false
+
+    /** Returns `true` if documents in this field store per-position payloads. */
+    public open fun hasPayloads(): Boolean = false
+}
+
+/**
+ * Per-document 64-bit integer values (including encoded BM25 length norms).
+ */
+public abstract class NumericDocValues : DocIdSetIterator() {
+    /**
+     * Advances to [target], returning `true` if [target] has a value (`docID() == target`).
+     */
+    public abstract fun advanceExact(target: Int): Boolean
+
+    /** Numeric value at the current [docID]. */
+    public abstract fun longValue(): Long
+}
+
+/**
+ * Per-document single string value ordered by document ID.
+ */
+public abstract class SortedDocValues : DocIdSetIterator() {
+    /**
+     * Advances to [target], returning `true` if [target] has a value (`docID() == target`).
+     */
+    public abstract fun advanceExact(target: Int): Boolean
+
+    /** String value at the current [docID]. */
+    public abstract fun stringValue(): String
+}
+
+/**
+ * Per-document opaque byte array ordered by document ID, matching Lucene's `BinaryDocValues`.
+ */
+public abstract class BinaryDocValues : DocIdSetIterator() {
+    /**
+     * Advances to [target], returning `true` if [target] has a value (`docID() == target`).
+     */
+    public abstract fun advanceExact(target: Int): Boolean
+
+    /** Byte array value at the current [docID]. */
+    public abstract fun binaryValue(): ByteArray
+}
+
+/**
+ * Per-document sorted sets of 64-bit values ordered by document ID, like Lucene's `SortedNumericDocValues`.
+ */
+public abstract class SortedNumericDocValues : DocIdSetIterator() {
+    /**
+     * Advances to [target], returning `true` if [target] has values (`docID() == target`).
+     */
+    public abstract fun advanceExact(target: Int): Boolean
+
+    /** The values at the current [docID], in ascending order. */
+    public abstract fun longValues(): LongArray
+}
+
+/**
+ * Per-document string sets ordered by document ID, like Lucene's `SortedSetDocValues`.
+ */
+public abstract class SortedSetDocValues : DocIdSetIterator() {
+    /**
+     * Advances to [target], returning `true` if [target] has values (`docID() == target`).
+     */
+    public abstract fun advanceExact(target: Int): Boolean
+
+    /** The distinct values at the current [docID], in unsigned UTF-8 byte order. */
+    public abstract fun stringValues(): List<String>
+}
+
+/**
+ * Base abstraction for dense or sparse per-segment document vector values addressed by ordinal
+ * (`0 until size()`), matching Apache Lucene's `org.apache.lucene.index.KnnVectorValues`.
+ */
+public abstract class KnnVectorValues {
+    /** Vector dimensionality. */
+    public abstract fun dimension(): Int
+
+    /** Number of vectors stored in this leaf for the field. */
+    public abstract fun size(): Int
+
+    /** Returns the document ID indexed with vector ordinal [ord]. */
+    public open fun ordToDoc(ord: Int): Int = ord
+
+    /**
+     * Hints that [count] consecutive vectors starting at [ord] will be read soon.
+     *
+     * @return `true` if a prefetch was actually scheduled, `false` otherwise.
+     */
+    public open fun prefetch(ord: Int, count: Int): Boolean = false
+
+    /** Prefetches [numOrds] ordinals from [ordsToPrefetch], coalescing contiguous runs. */
+    public open fun prefetch(ordsToPrefetch: IntArray?, numOrds: Int) {
+        if (ordsToPrefetch == null) return
+        val count = minOf(numOrds, ordsToPrefetch.size)
+        if (count <= 1) return
+        var i = 0
+        while (i < count) {
+            val runStart = i++
+            while (i < count && ordsToPrefetch[i] == ordsToPrefetch[i - 1] + 1) {
+                i++
+            }
+            prefetch(ordsToPrefetch[runStart], i - runStart)
+        }
+    }
+
+    /** Creates an independent cursor/copy of these vector values. */
+    public open fun copy(): KnnVectorValues = this
+
+    /** Returns the byte length of one encoded vector. */
+    public open fun getVectorByteLength(): Int =
+        dimension() * when (getEncoding()) {
+            VectorEncoding.BYTE -> 1
+            VectorEncoding.FLOAT16 -> 2
+            VectorEncoding.FLOAT32 -> 4
+        }
+
+    /** Returns the [VectorEncoding] used for vectors in this instance. */
+    public open fun getEncoding(): VectorEncoding = VectorEncoding.FLOAT32
+
+    /** Returns a [Bits] over vector ordinals filtering to documents accepted by [acceptDocs]. */
+    public open fun getAcceptOrds(acceptDocs: Bits?): Bits? {
+        if (acceptDocs == null) return null
+        return object : Bits {
+            override val length: Int get() = size()
+            override fun get(index: Int): Boolean = acceptDocs.get(ordToDoc(index))
+        }
+    }
+
+    /** Returns a [DocIndexIterator] over documents that have vector values. */
+    public open fun iterator(): DocIndexIterator =
+        throw UnsupportedOperationException("${this::class.simpleName} does not support iterator()")
+
+    /** Creates a dense iterator where `ord == docID` for `0 until size()`. */
+    protected fun createDenseIterator(): DocIndexIterator = object : DocIndexIterator() {
+        private var doc = -1
+
+        override fun docID(): Int = doc
+
+        override fun index(): Int = doc
+
+        override fun nextDoc(): Int {
+            doc = if (doc >= size() - 1) NO_MORE_DOCS else doc + 1
+            return doc
+        }
+
+        override fun advance(target: Int): Int {
+            doc = if (target >= size()) NO_MORE_DOCS else target
+            return doc
+        }
+
+        override fun cost(): Long = size().toLong()
+    }
+
+    /** Creates a sparse iterator backed by [ordToDoc]. */
+    protected fun createSparseIterator(): DocIndexIterator = object : DocIndexIterator() {
+        private var ord = -1
+
+        override fun docID(): Int = when (ord) {
+            -1 -> -1
+            NO_MORE_DOCS -> NO_MORE_DOCS
+            else -> ordToDoc(ord)
+        }
+
+        override fun index(): Int = ord
+
+        override fun nextDoc(): Int {
+            ord = if (ord >= size() - 1) NO_MORE_DOCS else ord + 1
+            return docID()
+        }
+
+        override fun advance(target: Int): Int = slowAdvance(target)
+
+        override fun cost(): Long = size().toLong()
+    }
+
+    /**
+     * [DocIdSetIterator] also exposing [index] as the dense vector ordinal for the current doc,
+     * matching `KnnVectorValues.DocIndexIterator`.
+     */
+    public abstract class DocIndexIterator : DocIdSetIterator() {
+        /** Returns the ordinal corresponding to the current document. */
+        public abstract fun index(): Int
+    }
+
+    public companion object {
+        /** Adapts a monotonically ordered [docsWithField] iterator into a [DocIndexIterator]. */
+        public fun fromDISI(docsWithField: DocIdSetIterator): DocIndexIterator =
+            object : DocIndexIterator() {
+                private var ord = -1
+
+                override fun docID(): Int = docsWithField.docID()
+
+                override fun index(): Int = ord
+
+                override fun nextDoc(): Int {
+                    if (docID() == NO_MORE_DOCS) return NO_MORE_DOCS
+                    ord++
+                    return docsWithField.nextDoc()
+                }
+
+                override fun advance(target: Int): Int = docsWithField.advance(target)
+
+                override fun cost(): Long = docsWithField.cost()
+            }
+    }
+}
+
+/**
+ * Per-segment dense `FloatArray` vector values ordered by ordinal (`0 until size()`).
+ */
+public abstract class FloatVectorValues : KnnVectorValues() {
+    /** Vector dimensionality. */
+    abstract override fun dimension(): Int
+
+    /** Number of vectors stored in this leaf for the field. */
+    abstract override fun size(): Int
+
+    /** Vector at ordinal [ord]. */
+    public abstract fun vectorValue(ord: Int): FloatArray
+
+    /** Document ID corresponding to ordinal [ord]. */
+    abstract override fun ordToDoc(ord: Int): Int
+
+    override fun getEncoding(): VectorEncoding = VectorEncoding.FLOAT32
+
+    override fun copy(): FloatVectorValues = this
+}
+
+/**
+ * Per-segment byte vector values ordered by ordinal (`0 until size()`), like Lucene's `ByteVectorValues`.
+ */
+public abstract class ByteVectorValues : KnnVectorValues() {
+    /** Vector dimensionality. */
+    abstract override fun dimension(): Int
+
+    /** Number of vectors stored in this leaf for the field. */
+    abstract override fun size(): Int
+
+    /** Vector at ordinal [ord]. */
+    public abstract fun vectorValue(ord: Int): ByteArray
+
+    /** Document ID corresponding to ordinal [ord]. */
+    abstract override fun ordToDoc(ord: Int): Int
+
+    override fun getEncoding(): VectorEncoding = VectorEncoding.BYTE
+
+    override fun copy(): ByteVectorValues = this
+}
+
+/**
+ * Per-segment IEEE-754 half-precision vector values ordered by ordinal (`0 until size()`),
+ * matching Lucene's `Float16VectorValues`.
+ */
+public abstract class Float16VectorValues : KnnVectorValues() {
+    /** Vector dimensionality. */
+    abstract override fun dimension(): Int
+
+    /** Number of vectors stored in this leaf for the field. */
+    abstract override fun size(): Int
+
+    /** Vector at ordinal [ord], with each element encoded as IEEE-754 binary16 bits in a `Short`. */
+    public abstract fun vectorValue(ord: Int): ShortArray
+
+    /** Document ID corresponding to ordinal [ord]. */
+    abstract override fun ordToDoc(ord: Int): Int
+
+    override fun getEncoding(): VectorEncoding = VectorEncoding.FLOAT16
+
+    override fun copy(): Float16VectorValues = this
+}

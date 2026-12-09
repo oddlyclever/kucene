@@ -1,0 +1,37 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "kucene"
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+
+// Shared random-access storage I/O and read/write index/codec contracts
+include(":kucene-store")
+include(":kucene-apache")   // Lucene 9/10 formats shared by the per-version storage modules
+include(":kucene-apache-lucene10") // Lucene 10 codec: reads and writes Lucene104Codec indexes
+include(":kucene-apache-lucene9") // Lucene 9 codec: reads and writes Lucene912Codec indexes + earlier 9.x read
+include(":kucene-native") // Native storage base: single-file .kseg container, IndexWriter, merge, reader
+include(":kucene-native-v1") // Native storage format v1 codec (KuceneNative1)
+
+// Minimal, zero-bloat full-text search core (BM25, postings, basic queries, StandardAnalyzer)
+// suitable for constrained devices, mobile, web, and native desktop targets.
+include(":kucene-core")
+
+// Opt-in feature modules:
+include(":kucene-analysis")    // stemmers, stop words, code/log tokenisers
+include(":kucene-queryparser") // human/agent query syntax
+include(":kucene-highlighter") // snippet extraction with matched spans
+include(":kucene-vectors")     // HNSW vector search for hybrid BM25 + embeddings
+include(":kucene-suggest")     // prefix, fuzzy, and infix autocomplete suggesters
+include(":kucene-spatial3d")   // 3D ellipsoidal Geo3D geometry and point search

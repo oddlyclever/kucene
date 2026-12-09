@@ -1,0 +1,84 @@
+# Kucene
+
+Kucene is a full-text search library for **Kotlin Multiplatform**, modelled on Apache Lucene. It is split into modules so that a small, dependency-free core can run on mobile, desktop native, the JVM and the browser, and richer features are separate libraries you opt into.
+
+Kucene can read and write real Apache Lucene indexes (Lucene 10.x and 9.12). Behaviour that mirrors Lucene is checked by differential tests that run the same input through Apache Lucene and Kucene and compare the results.
+
+> **Status: pre-release.** The API is not yet stable and nothing is published to Maven Central yet. The version is `0.0.1-SNAPSHOT`.
+
+## Quick start
+
+```kotlin
+import com.oddlyclever.kucene.Document
+import com.oddlyclever.kucene.InMemoryIndex
+import com.oddlyclever.kucene.StringField
+import com.oddlyclever.kucene.TermQuery
+import com.oddlyclever.kucene.TextField
+
+val index = InMemoryIndex()
+index.addDocument(Document.of(StringField("id", "1"), TextField("body", "The quick brown fox")))
+index.addDocument(Document.of(StringField("id", "2"), TextField("body", "A lazy brown dog")))
+
+val hits = index.search(TermQuery("body", "brown"), topN = 10)
+for (hit in hits.scoreDocs) {
+    println("${index.document(hit.docId).get("id")} scored ${hit.score}")
+}
+```
+
+## Modules
+
+All modules share the group `com.oddlyclever`. [docs/modules.md](docs/modules.md) lists what each one contains in detail.
+
+| Module | What it is for |
+| --- | --- |
+| `kucene-store` | Storage I/O with no dependencies: directories, inputs and outputs, file-system and browser (OPFS) backends, and core index utilities. |
+| `kucene-core` | Documents, fields, analysis basics, queries, BM25 and other similarities, sorting, facets, grouping, joins and the in-memory index. |
+| `kucene-analysis` | Language analysis: Lucene's common analyzers, plus Japanese, Korean, Chinese, Polish, phonetic and Morfologik support. |
+| `kucene-queryparser` | Query parsers: classic, complex-phrase, simple, surround, XML and the flexible parser. |
+| `kucene-highlighter` | Snippets and highlighting: unified, classic and fast-vector highlighters. |
+| `kucene-suggest` | Autocomplete and spelling suggestions. |
+| `kucene-vectors` | Vector similarity, quantization and HNSW nearest-neighbour search. |
+| `kucene-spatial3d` | 3D ellipsoidal geo shapes and queries. |
+| `kucene-apache` | The Lucene file formats shared by Lucene 9 and 10, read and written byte-compatibly, plus alternate codecs. |
+| `kucene-apache-lucene10` | Reading and writing Apache Lucene 10 indexes. |
+| `kucene-apache-lucene9` | Reading and writing Apache Lucene 9.12 indexes. |
+| `kucene-native` | A version-independent single-file segment container (`.kseg`). |
+| `kucene-native-v1` | The v1 codec for the native `.kseg` format. |
+
+The Japanese and Korean analyzers expect you to supply a dictionary, because Kucene does not bundle the IPADIC or mecab-ko-dic data.
+
+## Platforms
+
+`jvm`, `android`, `macosArm64`, `linuxX64`, `linuxArm64`, `mingwX64`, `iosArm64`, `iosSimulatorArm64`, `js` and `wasmJs`.
+
+File-system directories are available on the JVM, Android and native targets. In the browser, use `ByteArrayDirectory` or an OPFS worker directory.
+
+## Lucene compatibility
+
+Kucene tracks Apache Lucene **10.6.0**, and **9.12.1** for `kucene-apache-lucene9`. Every exported public class of the Lucene modules Kucene covers has a Kotlin counterpart. The exceptions are `internal.tests` and `internal.vectorization`, which Lucene exports only to its own modules. The `uniformsplit` codec and `lucene-backward-codecs` are not ported yet.
+
+## Building
+
+You need JDK 21. The Gradle wrapper fetches everything else: Kotlin 2.5.0, Gradle 9.9.3 and the Android Gradle Plugin 9.5.3, with Android compile SDK 37.2 and min SDK 29.
+
+```bash
+./gradlew build
+```
+
+To run only the JVM tests:
+
+```bash
+./gradlew jvmTest
+```
+
+## Contributing
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set up the privacy hooks, how parity tests work and what a commit message should look like. Design decisions and research are recorded in [docs/knowledge](docs/README.md). To report a security problem, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+
+## License
+
+Kucene is licensed under the Apache License 2.0; see [LICENSE](LICENSE). It is an independent implementation modelled on Apache Lucene, and portions are derived from Apache Lucene, which is also Apache 2.0 licensed. [NOTICE](NOTICE) lists those portions and the third-party work they carry with them, and [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY) reproduces the corresponding license texts.
+
+Apache Lucene is a trademark of the Apache Software Foundation. Kucene is not affiliated with or endorsed by the Apache Software Foundation.
+
+Maintained by [@bpappin](https://github.com/bpappin).
