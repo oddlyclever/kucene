@@ -50,6 +50,8 @@ Lucene10IndexWriter(directory).use { writer ->
 
 `deleteDocuments(Term("id", "doc-1"))` and `updateDocument(Term("id", "doc-1"), document)` delete and replace by an exact term.
 
+The module also has Lucene's UniformSplit postings formats, `UniformSplitPostingsFormat` and `STUniformSplitPostingsFormat` in package `com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit`. They write and read the same `.ustb`/`.ustd` files as Lucene, and Kucene registers the Lucene 10.4 postings they build on when you construct one.
+
 ## Invariants and traps
 
 **Nothing is visible until `commit`.** Readers see only the last commit. `close()` without a commit discards everything since the previous commit, just as `rollback()` does. The symptom is an index that is empty, or missing recent documents, when it is reopened.

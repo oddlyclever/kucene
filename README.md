@@ -59,7 +59,7 @@ File-system directories are available on the JVM, Android and native targets. In
 
 ## Apache Lucene® compatibility
 
-Kucene tracks Apache Lucene® **10.6.0**, and **9.12.1** for `kucene-compat-lucene9`. Every exported public class of the Lucene modules Kucene covers has a Kotlin counterpart. The exceptions are `internal.tests` and `internal.vectorization`, which Lucene exports only to its own modules. The `uniformsplit` codec and `lucene-backward-codecs` are not ported yet.
+Kucene tracks Apache Lucene® **10.6.0**, and **9.12.1** for `kucene-compat-lucene9`. Every exported public class of the Lucene modules Kucene covers has a Kotlin counterpart. The exceptions are `internal.tests` and `internal.vectorization`, which Lucene exports only to its own modules. `lucene-backward-codecs` is not ported yet.
 
 ## Building
 

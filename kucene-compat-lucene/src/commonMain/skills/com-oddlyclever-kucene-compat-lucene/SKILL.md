@@ -39,7 +39,7 @@ Use this module when you write or select a format. The alternate postings format
 
 ## What moved, and what it used to be called
 
-This is the first release. Packages are `com.oddlyclever.kucene.compat.lucene` and `com.oddlyclever.kucene.compat.lucene.codecs.*`, not `org.apache.lucene.codecs`. Lucene's `uniformsplit` codec and `lucene-backward-codecs` (formats older than Lucene 9) are not ported in this release.
+This is the first release. Packages are `com.oddlyclever.kucene.compat.lucene` and `com.oddlyclever.kucene.compat.lucene.codecs.*`, not `org.apache.lucene.codecs`. The UniformSplit postings formats (`UniformSplitPostingsFormat` and the shared-terms `STUniformSplitPostingsFormat`) live in `com.oddlyclever:kucene-compat-lucene10`, package `com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit`, because they are built on the Lucene 10.4 postings. `lucene-backward-codecs` (formats older than Lucene 9) is not ported in this release.
 
 ## What it is not for
 

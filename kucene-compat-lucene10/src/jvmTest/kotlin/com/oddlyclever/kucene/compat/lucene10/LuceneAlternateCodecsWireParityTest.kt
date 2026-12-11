@@ -16,6 +16,11 @@ import com.oddlyclever.kucene.compat.lucene.codecs.blockterms.VariableGapTermsIn
 import com.oddlyclever.kucene.compat.lucene.codecs.blocktreeords.BlockTreeOrdsPostingsFormat
 import com.oddlyclever.kucene.compat.lucene.codecs.blocktreeords.OrdsSegmentTermsEnum
 import com.oddlyclever.kucene.compat.lucene.codecs.bloom.BloomFilteringPostingsFormat
+import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.UniformSplitPostingsFormat
+import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.UniformSplitTerms
+import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.sharedterms.STUniformSplitPostingsFormat
+import com.oddlyclever.kucene.store.automaton.CompiledAutomaton as KCompiledAutomaton
+import com.oddlyclever.kucene.store.automaton.RegExp as KRegExp
 import com.oddlyclever.kucene.compat.lucene.codecs.memory.DirectPostingsFormat
 import com.oddlyclever.kucene.compat.lucene.codecs.memory.FSTPostingsFormat
 import com.oddlyclever.kucene.store.ByteArrayDirectory
@@ -36,6 +41,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -60,6 +66,11 @@ import org.apache.lucene.codecs.blockterms.VariableGapTermsIndexReader as Lucene
 import org.apache.lucene.codecs.blockterms.VariableGapTermsIndexWriter as LuceneVariableGapTermsIndexWriter
 import org.apache.lucene.codecs.blocktreeords.BlockTreeOrdsPostingsFormat as LuceneBlockTreeOrdsPostingsFormat
 import org.apache.lucene.codecs.bloom.BloomFilteringPostingsFormat as LuceneBloomFilteringPostingsFormat
+import org.apache.lucene.codecs.uniformsplit.UniformSplitPostingsFormat as LuceneUniformSplitPostingsFormat
+import org.apache.lucene.codecs.uniformsplit.sharedterms.STUniformSplitPostingsFormat as LuceneSTUniformSplitPostingsFormat
+import org.apache.lucene.util.automaton.CompiledAutomaton as LuceneCompiledAutomaton
+import org.apache.lucene.util.automaton.Operations as LuceneOperations
+import org.apache.lucene.util.automaton.RegExp as LuceneRegExp
 import org.apache.lucene.codecs.lucene104.Lucene104Codec as ApacheLucene104Codec
 import org.apache.lucene.codecs.lucene104.Lucene104PostingsReader as ApacheLucene104PostingsReader
 import org.apache.lucene.codecs.lucene104.Lucene104PostingsWriter as ApacheLucene104PostingsWriter
@@ -595,6 +606,7 @@ class LuceneAlternateCodecsWireParityTest {
         lDir: LuceneDirectory,
         lucenePostingsFormat: LucenePostingsFormat,
         segmentSuffixOverride: String? = null,
+        withBothProducers: ((LuceneFieldsProducer, FieldsProducer) -> Unit)? = null,
         openKuceneProducer: (ByteArrayDirectory, StoreSegmentReadState) -> FieldsProducer,
     ) {
         val kDir = luceneToKucene(lDir)
@@ -686,6 +698,7 @@ class LuceneAlternateCodecsWireParityTest {
             lProducer.checkIntegrity()
             openKuceneProducer(kDir, kReadState).use { kProducer ->
                 kProducer.checkIntegrity()
+                withBothProducers?.invoke(lProducer, kProducer)
 
                 for (fi in storeInfos) {
                     if (fi.indexOptions == StoreIndexOptions.NONE) continue
@@ -1218,5 +1231,152 @@ class LuceneAlternateCodecsWireParityTest {
                 },
             )
         }
+    }
+
+    /** Replaces the field-name token in every term so that several fields share the same terms. */
+    private fun shareTerms(specs: List<FieldSpec>): List<FieldSpec> = specs.map { fs ->
+        val renamed = fs.terms.map { ts -> ts.copy(term = ts.term.replace(Regex("(^|_)(df|id|pos|rich)(_|$)"), "$1x$3")) }
+        check(renamed.map { it.term }.toSet().size == renamed.size)
+        fs.copy(terms = renamed.sortedBy { it.term })
+    }
+
+    private val intersectPatterns = listOf(".*_0[0-4].", "(id|pos)_.*7", "heavy_.*_0[12]", ".*x_00.*", "[a-p].*[5-9]")
+
+    /** Lucene and Kucene `Terms.intersect` return the same terms for each pattern and field. */
+    private fun assertIntersectParity(lProducer: LuceneFieldsProducer, kProducer: FieldsProducer) {
+        var checked = 0
+        for (field in kProducer) {
+            val kTerms = kProducer.terms(field) as UniformSplitTerms
+            // Like Lucene, intersect accepts only NORMAL automata; ".*" compiles to ALL.
+            assertFailsWith<IllegalArgumentException> { kTerms.intersect(KCompiledAutomaton(KRegExp(".*").toAutomaton())) }
+            val lTerms = assertNotNull(lProducer.terms(field))
+            for (pattern in intersectPatterns) {
+                val lCompiled = LuceneCompiledAutomaton(
+                    LuceneOperations.determinize(LuceneRegExp(pattern).toAutomaton(), LuceneOperations.DEFAULT_DETERMINIZE_WORK_LIMIT),
+                )
+                val expected = ArrayList<String>()
+                val lte = lTerms.intersect(lCompiled, null)
+                while (true) expected.add((lte.next() ?: break).utf8ToString())
+                val kte = kTerms.intersect(KCompiledAutomaton(KRegExp(pattern).toAutomaton()))
+                assertEquals(expected, generateSequence { kte.next() }.toList(), "intersect $pattern on $field")
+                if (expected.size > 2) {
+                    val start = expected[expected.size / 2]
+                    val lStart = lTerms.intersect(lCompiled, LuceneBytesRef(start))
+                    val expectedAfter = ArrayList<String>()
+                    while (true) expectedAfter.add((lStart.next() ?: break).utf8ToString())
+                    val kStart = kTerms.intersect(KCompiledAutomaton(KRegExp(pattern).toAutomaton()), com.oddlyclever.kucene.compat.lucene.fst.BytesRef(start.encodeToByteArray()))
+                    assertEquals(expectedAfter, generateSequence { kStart.next() }.toList(), "intersect $pattern on $field after $start")
+                }
+                checked++
+            }
+        }
+        assertTrue(checked > 0)
+    }
+
+    private fun uniformSplitTwoWay(
+        luceneFormat: () -> LucenePostingsFormat,
+        kuceneFormat: () -> com.oddlyclever.kucene.compat.lucene.codecs.PostingsFormat,
+        suffix: String,
+        datasets: List<Pair<List<FieldSpec>, Int>>,
+    ) {
+        ensureRegistered()
+        for ((specs, docs) in datasets) {
+            val lFormat = luceneFormat()
+            val lDir = indexWithLucene(lFormat, specs, numDocs = docs)
+            verifyKuceneReadsMatchLucene(lDir, lFormat, withBothProducers = ::assertIntersectParity) { _, state ->
+                kuceneFormat().fieldsProducer(state)
+            }
+            lDir.close()
+
+            verifyKuceneWritesLuceneReads(
+                fieldSpecs = specs,
+                numDocs = docs,
+                suffix = suffix,
+                openKuceneConsumer = { _, state -> kuceneFormat().fieldsConsumer(state) },
+                openLuceneProducer = { state -> luceneFormat().fieldsProducer(state) },
+            )
+        }
+    }
+
+    private fun uniformSplitDatasets(): List<Pair<List<FieldSpec>, Int>> {
+        val (rich, _) = buildRichTokenDataset()
+        val (multi, multiDocs) = buildMultiBlockDataset()
+        return listOf(rich to 8, shareTerms(rich) to 8, multi to multiDocs, shareTerms(multi) to multiDocs)
+    }
+
+    @Test
+    fun uniformSplitPostingsFormatTwoWayWireParity() {
+        uniformSplitTwoWay({ LuceneUniformSplitPostingsFormat() }, { UniformSplitPostingsFormat() }, "UniformSplit_0", uniformSplitDatasets())
+    }
+
+    @Test
+    fun uniformSplitCustomBlockSizesTwoWayWireParity() {
+        uniformSplitTwoWay(
+            { LuceneUniformSplitPostingsFormat(8, 2, null, null, true) },
+            { UniformSplitPostingsFormat(8, 2, null, null, true) },
+            "UniformSplit_0",
+            uniformSplitDatasets(),
+        )
+    }
+
+    @Test
+    fun sharedTermsUniformSplitPostingsFormatTwoWayWireParity() {
+        uniformSplitTwoWay({ LuceneSTUniformSplitPostingsFormat() }, { STUniformSplitPostingsFormat() }, "SharedTermsUniformSplit_0", uniformSplitDatasets())
+    }
+
+    @Test
+    fun uniformSplitRejectsInvalidSettingsLikeLucene() {
+        for ((target, delta) in listOf(0 to 0, 10 to -1, 10 to 10, 999 to 2)) {
+            val lMsg = runCatching { LuceneUniformSplitPostingsFormat(target, delta, null, null, false) }.exceptionOrNull()
+            val kMsg = runCatching { UniformSplitPostingsFormat(target, delta, null, null, false) }.exceptionOrNull()
+            assertTrue(lMsg is IllegalArgumentException && kMsg is IllegalArgumentException, "$target/$delta")
+            assertEquals(lMsg.message, kMsg.message)
+        }
+    }
+
+    private fun xor(bytes: ByteArray): ByteArray = ByteArray(bytes.size) { (bytes[it].toInt() xor 0x5A).toByte() }
+
+    private val luceneXorEncoder = org.apache.lucene.codecs.uniformsplit.BlockEncoder { input, length ->
+        val raw = ByteArray(length.toInt()).also { input.readBytes(it, 0, it.size) }
+        val encoded = xor(raw)
+        object : org.apache.lucene.codecs.uniformsplit.BlockEncoder.WritableBytes {
+            override fun size(): Long = encoded.size.toLong()
+            override fun writeTo(dataOutput: org.apache.lucene.store.DataOutput) = dataOutput.writeBytes(encoded, 0, encoded.size)
+        }
+    }
+
+    private val luceneXorDecoder = org.apache.lucene.codecs.uniformsplit.BlockDecoder { input, length ->
+        val raw = ByteArray(length.toInt()).also { input.readBytes(it, 0, it.size) }
+        LuceneBytesRef(xor(raw))
+    }
+
+    private val kuceneXorEncoder = com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.BlockEncoder { input, length ->
+        val raw = ByteArray(length.toInt()).also { input.readBytes(it, 0, it.size) }
+        val encoded = xor(raw)
+        object : com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.BlockEncoder.WritableBytes {
+            override fun size(): Long = encoded.size.toLong()
+            override fun writeTo(dataOutput: com.oddlyclever.kucene.store.DataOutput) = dataOutput.writeBytes(encoded, 0, encoded.size)
+        }
+    }
+
+    private val kuceneXorDecoder = com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.BlockDecoder { input, length ->
+        val raw = ByteArray(length.toInt()).also { input.readBytes(it, 0, it.size) }
+        com.oddlyclever.kucene.compat.lucene.fst.BytesRef(xor(raw))
+    }
+
+    @Test
+    fun uniformSplitWithBlockEncodingTwoWayWireParity() {
+        uniformSplitTwoWay(
+            { LuceneUniformSplitPostingsFormat(32, 3, luceneXorEncoder, luceneXorDecoder, false) },
+            { UniformSplitPostingsFormat(32, 3, kuceneXorEncoder, kuceneXorDecoder, false) },
+            "UniformSplit_0",
+            uniformSplitDatasets(),
+        )
+        uniformSplitTwoWay(
+            { LuceneSTUniformSplitPostingsFormat(32, 3, luceneXorEncoder, luceneXorDecoder, false) },
+            { STUniformSplitPostingsFormat(32, 3, kuceneXorEncoder, kuceneXorDecoder, false) },
+            "SharedTermsUniformSplit_0",
+            uniformSplitDatasets(),
+        )
     }
 }
