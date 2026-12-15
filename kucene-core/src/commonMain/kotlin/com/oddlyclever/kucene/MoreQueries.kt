@@ -115,7 +115,11 @@ public sealed class LongValuesSource {
  * sandbox `CoveringQuery`; a document without a value matches nothing, and values below `1` count as `1`.
  * A match scores the sum of its matching queries' scores.
  */
-public data class CoveringQuery(public val queries: List<Query>, public val minimumNumberMatch: LongValuesSource) : Query
+public data class CoveringQuery(public val queries: List<Query>, public val minimumNumberMatch: LongValuesSource) : Query {
+    /** Sums the matching clauses' scores, the boost folded into each clause's similarity weight. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, searcher.withFoldedBoost(boost) { searcher.scoreCovering(this) })
+}
 
 /** A closed range of 64-bit integers for [LongMultiRangeQuery]. */
 public data class LongPointRange(public val min: Long, public val max: Long) {
@@ -194,6 +198,11 @@ public data class PhraseWildcardQuery(
     public val maxMultiTermExpansions: Int,
     public val segmentOptimizationEnabled: Boolean = true,
 ) : Query {
+    /** Scores the expanded phrase with the boost folded into its similarity weight. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, searcher.withFoldedBoost(boost) { searcher.scorePhraseWildcard(this) })
+
+
     init {
         require(slop >= 0) { "slop value cannot be negative" }
     }

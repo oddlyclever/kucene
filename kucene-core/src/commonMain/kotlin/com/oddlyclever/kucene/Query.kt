@@ -18,12 +18,8 @@ public interface Query {
     /**
      * Creates the [Weight] that scores this query in [searcher], matching Lucene's `Query.createWeight`.
      * [scoreMode] says whether scores are needed, and [boost] multiplies every score.
-     *
-     * Applications' queries must override this. The default exists only while Kucene's own query types move
-     * onto this contract, and it throws [UnsupportedOperationException] for any other query.
      */
-    public fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
-        LegacyQueryWeight(this, searcher, boost)
+    public fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight
 
     /**
      * Returns a simpler query equivalent to this one, or this query when it is already primitive, matching
@@ -98,8 +94,9 @@ public data class TermQuery(
     public val field: String,
     public val term: String,
 ) : Query {
+    /** Lucene's term weight; inside the evaluator's folded-boost scope, that boost folds in too. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
-        TermWeight(this, searcher, boost)
+        TermWeight(this, searcher, boost * searcher.foldBoost, scoreMode)
 }
 
 /** Matches documents containing any term in [field] starting with [prefix] (constant score `1.0`). */
@@ -432,6 +429,11 @@ public data class DisjunctionMaxQuery(
     public val disjuncts: List<Query>,
     public val tieBreakerMultiplier: Float = 0.0f,
 ) : Query {
+    /** Scores the best disjunct plus the others times the tie-breaker, the boost passed to each disjunct as in Lucene. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        disjunctionMaxWeight(searcher, this, scoreMode, boost)
+
+
     init {
         require(!tieBreakerMultiplier.isNaN() && tieBreakerMultiplier >= 0.0f) {
             "tieBreakerMultiplier must be non-negative, got $tieBreakerMultiplier"
@@ -511,6 +513,11 @@ public data class RegexpQuery(
  * frequency is the highest of any field's. The fields must all have norms, or all omit them.
  */
 public data class CombinedFieldQuery(public val terms: Set<String>, public val fields: Map<String, Float>) : Query {
+    /** Scores BM25F with the boost folded into the similarity weight. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, searcher.withFoldedBoost(boost) { searcher.scoreCombinedField(this) })
+
+
     init {
         for ((field, weight) in fields) require(weight >= 1) { "weight must be greater or equal to 1, got $weight for $field" }
     }
@@ -617,6 +624,11 @@ public sealed interface MultiTermRewrite {
  * in UTF-8 byte order.
  */
 public data class MultiTermScoringQuery(public val query: Query, public val rewrite: MultiTermRewrite) : Query {
+    /** Scores as the term query its rewrite method expands it to. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(searcher.multiTermRewrite(this), scoreMode, boost)
+
+
     init {
         require(
             query is PrefixQuery ||

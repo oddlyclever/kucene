@@ -12,6 +12,7 @@ internal class TermWeight(
     private val query: TermQuery,
     private val searcher: IndexSearcher,
     private val boost: Float,
+    private val scoreMode: ScoreMode = ScoreMode.COMPLETE,
 ) : Weight(query) {
     private val scoring: ((Float, Byte) -> Float)? = searcher.termScoring(query.field, query.term, boost)
 
@@ -25,6 +26,11 @@ internal class TermWeight(
         val docFreq = te.docFreq()
         return object : ScorerSupplier() {
             override fun get(leadCost: Long): Scorer {
+                if (scoreMode == ScoreMode.TOP_SCORES) {
+                    // Block impacts give each block's best possible score, so a top-scores search can skip blocks.
+                    val simScorer = SimScorer { freq, norm -> score(freq, norm.toByte()) }
+                    return TermScorer(te.impacts(PostingsEnum.FREQS), simScorer, context.reader.norms(query.field), topScores = true)
+                }
                 val postings = te.postings(PostingsEnum.FREQS)
                 val norms = context.reader.norms(query.field)
                 return object : Scorer() {
@@ -226,8 +232,63 @@ private class BooleanScorer(
             if (required.isNotEmpty()) required.minOf { it.iterator().cost() } else optional.sumOf { it.iterator().cost() }
     }
 
+    /** The collector's minimum competitive score, used to prune a pure disjunction; `0` disables pruning. */
+    private var minCompetitive = 0f
+
+    /** Pure disjunctions prune with Lucene's MaxScore: clauses whose block maxima cannot reach [minScore] alone stop leading. */
+    override fun setMinCompetitiveScoreValue(minScore: Float) {
+        if (required.isEmpty() && minShould == 0) minCompetitive = minScore
+    }
+
+    override fun advanceShallow(target: Int): Int =
+        if (optional.isEmpty() || required.isNotEmpty()) DocIdSetIterator.NO_MORE_DOCS else optional.minOf { it.advanceShallow(target) }
+
+    override fun getMaxScore(upTo: Int): Float {
+        if (required.isNotEmpty() || optional.isEmpty()) return Float.POSITIVE_INFINITY
+        var sum = 0.0
+        for (s in optional) sum += s.getMaxScore(upTo)
+        return sum.toFloat()
+    }
+
+    /** The next candidate of a pure disjunction under [minCompetitive], skipping windows no document can win. */
+    private fun nextPrunedCandidate(target: Int): Int {
+        var t = target
+        while (true) {
+            if (t == DocIdSetIterator.NO_MORE_DOCS) return t
+            var windowEnd = DocIdSetIterator.NO_MORE_DOCS
+            val maxima = DoubleArray(optional.size)
+            for ((i, s) in optional.withIndex()) {
+                val upTo = s.advanceShallow(t)
+                if (upTo < windowEnd) windowEnd = upTo
+            }
+            for ((i, s) in optional.withIndex()) maxima[i] = s.getMaxScore(windowEnd).toDouble()
+            val order = optional.indices.sortedBy { maxima[it] }
+            var sum = 0.0
+            val essential = ArrayList<Scorer>()
+            for (i in order) {
+                sum += maxima[i]
+                // A small slack keeps float rounding from pruning a document that ties the threshold.
+                if (sum * (1 + 1e-6) >= minCompetitive) essential.add(optional[i])
+            }
+            if (essential.isEmpty()) {
+                if (windowEnd == DocIdSetIterator.NO_MORE_DOCS) return windowEnd
+                t = windowEnd + 1
+                continue
+            }
+            var min = DocIdSetIterator.NO_MORE_DOCS
+            for (s in essential) {
+                val it = s.iterator()
+                val d = if (it.docID() < t) it.advance(t) else it.docID()
+                if (d < min) min = d
+            }
+            if (min <= windowEnd || min == DocIdSetIterator.NO_MORE_DOCS) return min
+            t = min
+        }
+    }
+
     /** The smallest document at or after [target] that the leading clauses may match. */
     private fun nextCandidate(target: Int): Int {
+        if (minCompetitive > 0f && required.isEmpty() && minShould == 0) return nextPrunedCandidate(target)
         if (required.isNotEmpty()) {
             var t = target
             while (true) {
@@ -437,5 +498,41 @@ internal fun boostedLeafWeight(
     } else {
         val value = leafScores(ctx)[doc]?.toDouble() ?: e.value * boost
         Explanation.match(value, "product of:", e, Explanation.match(boost.toDouble(), "boost"))
+    }
+}
+
+/**
+ * A weight over [scores] computed for the whole index when the weight was created, as Lucene computes a top-N
+ * query's hits in `createWeight`, each segment serving its share; [boost] multiplies each score in float.
+ */
+internal fun precomputedWeight(searcher: IndexSearcher, query: Query, boost: Float, scores: Map<Int, Double>): Weight =
+    boostedLeafWeight(searcher, query, boost) { ctx ->
+        val out = HashMap<Int, Float>()
+        val end = ctx.docBase + ctx.reader.maxDoc
+        for ((doc, score) in scores) {
+            if (doc >= ctx.docBase && doc < end) out[doc - ctx.docBase] = if (boost == 1f) score.toFloat() else score.toFloat() * boost
+        }
+        out
+    }
+
+/** Every match of [weight] in [ctx]'s segment and its score, keyed by segment-local doc id. */
+internal fun leafScoresOf(weight: Weight, ctx: LeafReaderContext): Map<Int, Double> {
+    val scorer = weight.scorer(ctx) ?: return emptyMap()
+    val out = LinkedHashMap<Int, Double>()
+    val it = scorer.iterator()
+    val twoPhase = scorer.twoPhaseIterator()
+    while (true) {
+        val d = it.nextDoc()
+        if (d == DocIdSetIterator.NO_MORE_DOCS) break
+        if (twoPhase == null || twoPhase.matches()) out[d] = scorer.score().toDouble()
+    }
+    return out
+}
+
+/** Lucene's `DisjunctionMaxQuery` weight: the best disjunct's score plus the others' times the tie-breaker, per segment. */
+internal fun disjunctionMaxWeight(searcher: IndexSearcher, query: DisjunctionMaxQuery, scoreMode: ScoreMode, boost: Float): Weight {
+    val disjuncts = query.disjuncts.map { searcher.createWeight(it, scoreMode, boost) }
+    return boostedLeafWeight(searcher, query, boost) { ctx ->
+        disjunctionMaxScores(disjuncts.map { leafScoresOf(it, ctx) }, query.tieBreakerMultiplier).mapValues { it.value.toFloat() }
     }
 }

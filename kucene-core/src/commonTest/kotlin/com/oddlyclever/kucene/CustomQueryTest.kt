@@ -90,12 +90,6 @@ class CustomQueryTest {
         }
     }
 
-    @Test
-    fun queryWithoutAWeightIsRefused() {
-        val error = assertFailsWith<UnsupportedOperationException> { searcher.search(NoWeightQuery, 10) }
-        assertTrue(error.message!!.contains("createWeight"))
-    }
-
     /** Matches the global doc ids in [docs] with constant [score]. */
     private data class DocListQuery(val docs: Set<Int>, val score: Float) : Query {
         override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
@@ -202,5 +196,4 @@ class CustomQueryTest {
         override fun rewrite(searcher: IndexSearcher): Query = TermQuery("body", word)
     }
 
-    private data object NoWeightQuery : Query
 }

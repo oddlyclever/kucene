@@ -39,6 +39,11 @@ public data class BayesianScoreQuery(
     public val beta: Float,
     public val baseRate: Float = 0f,
 ) : Query {
+    /** Fuses the scores when the weight is created, with the boost where Lucene applies it. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, searcher.scoreBayesian(this, boost))
+
+
     init {
         require(alpha.isFinite() && alpha > 0f) {
             "alpha must be a positive finite value, got $alpha"
@@ -250,6 +255,11 @@ public class LogOddsFusionQuery(
     logitMin: FloatArray? = null,
     logitMax: FloatArray? = null,
 ) : Query {
+    /** Fuses the scores when the weight is created, with the boost where Lucene applies it. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, searcher.scoreLogOddsFusion(this, boost))
+
+
     private val signalWeights: FloatArray?
     private val signalLogitMin: FloatArray?
     private val signalLogitMax: FloatArray?

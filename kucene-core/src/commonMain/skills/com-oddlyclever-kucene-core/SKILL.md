@@ -76,8 +76,6 @@ For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryP
 
 **Sorting and range queries need the right field type.** `SortField.Numeric("price")` reads `NumericDocValuesField("price", ...)`, and `LongRangeQuery` reads `LongPointField` or `IntPointField` values. Sorting on a field indexed only as text does not sort by its value.
 
-**A custom query must override `createWeight`.** Searching one that does not throws `UnsupportedOperationException` naming the class. The interface has a default only while Kucene's own query types move onto the contract.
-
 **Queries have a clause limit.** `IndexSearcher.maxClauseCount` (global, 1024 by default) caps clauses as in Lucene. Building a `BooleanQuery` with more clauses throws `IndexSearcher.TooManyClauses`, and searching a query whose nested clauses add up to more throws `IndexSearcher.TooManyNestedClauses`. Raise the limit deliberately rather than catching the exception, because a query that large is slow.
 
 ## What moved, and what it used to be called

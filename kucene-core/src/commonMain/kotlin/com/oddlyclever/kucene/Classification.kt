@@ -1121,6 +1121,11 @@ public class FuzzyLikeThisQuery(
     /** Analyzer used to tokenize added query strings. */
     public val analyzer: Analyzer = StandardAnalyzer,
 ) : Query {
+    /** Scores as the boolean query it rewrites to. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(rewrite(searcher), scoreMode, boost)
+
+
     init {
         require(maxNumTerms >= 0) { "maxNumTerms must be >= 0 (got: $maxNumTerms)" }
     }

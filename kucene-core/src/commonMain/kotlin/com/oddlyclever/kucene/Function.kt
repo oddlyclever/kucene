@@ -978,6 +978,9 @@ internal fun DoubleValuesSource.needsScores(): Boolean = when (this) {
 public data class FunctionQuery(public val source: DoubleValuesSource) : Query {
     /** Creates a [FunctionQuery] backed by [source]. */
     public constructor(source: ValueSource) : this(source.asDoubleValuesSource())
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost) { searcher.functionValues.functionQueryLeaf(this, boost, it) }
 }
 
 /**
@@ -995,6 +998,11 @@ public data class FunctionScoreQuery(public val query: Query, public val source:
         public fun boostByQuery(query: Query, boostMatch: Query, boostValue: Float): FunctionScoreQuery =
             FunctionScoreQuery(query, DoubleValuesSource.MultiplicativeBoost(DoubleValuesSource.QueryBoost(boostMatch, boostValue)))
     }
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val inner = searcher.createWeight(query, ScoreMode.COMPLETE, 1f)
+        return boostedLeafWeight(searcher, this, boost) { searcher.functionValues.functionScoresLeaf(this, boost, it, inner) }
+    }
 }
 
 /**
@@ -1003,6 +1011,9 @@ public data class FunctionScoreQuery(public val query: Query, public val source:
  */
 public class FunctionMatchQuery(public val source: DoubleValuesSource, public val filter: (Double) -> Boolean) : Query {
     override fun toString(): String = "FunctionMatchQuery($source)"
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { searcher.functionValues.functionMatchLeaf(this, it) }
 }
 
 /**
@@ -1020,6 +1031,9 @@ public data class FunctionRangeQuery(
     public val includeLower: Boolean = true,
     public val includeUpper: Boolean = true,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost) { searcher.functionValues.functionRangeLeaf(this, boost, it) }
+
     /** Creates a [FunctionRangeQuery] backed by [source]. */
     public constructor(
         source: ValueSource,
@@ -1781,6 +1795,60 @@ internal class FunctionEvaluator(
             }
         }
         return result
+    }
+
+    /** Every global doc id of [ctx]'s segment, ascending. */
+    private fun segmentDocIds(ctx: LeafReaderContext): List<Int> = (ctx.docBase until ctx.docBase + ctx.reader.maxDoc).toList()
+
+    /** [FunctionQuery] scores for one segment, keyed by segment-local doc id; see [functionQuery]. */
+    fun functionQueryLeaf(query: FunctionQuery, boost: Float, ctx: LeafReaderContext): Map<Int, Float> {
+        val docs = segmentDocIds(ctx)
+        if (docs.isEmpty()) return emptyMap()
+        val evaluated = values(query.source, docs, null, defaultMissingZero = true)
+        val out = HashMap<Int, Float>(docs.size * 2)
+        for (doc in docs) {
+            val f = evaluated[doc]?.let { f32(it) } ?: 0.0f
+            out[doc - ctx.docBase] = if (f >= 0.0f) f32(boost * f) else 0.0f
+        }
+        return out
+    }
+
+    /** [FunctionScoreQuery] scores for one segment over [inner]'s matches and scores there; see [functionScores]. */
+    fun functionScoresLeaf(query: FunctionScoreQuery, boost: Float, ctx: LeafReaderContext, inner: Weight): Map<Int, Float> {
+        val scorer = inner.scorer(ctx) ?: return emptyMap()
+        val innerScores = LinkedHashMap<Int, Double>()
+        val it = scorer.iterator()
+        val twoPhase = scorer.twoPhaseIterator()
+        while (true) {
+            val d = it.nextDoc()
+            if (d == com.oddlyclever.kucene.store.index.DocIdSetIterator.NO_MORE_DOCS) break
+            if (twoPhase == null || twoPhase.matches()) innerScores[ctx.docBase + d] = scorer.score().toDouble()
+        }
+        if (innerScores.isEmpty()) return emptyMap()
+        val values = values(query.source, innerScores.keys.toList(), innerScores)
+        val out = HashMap<Int, Float>(innerScores.size * 2)
+        for (doc in innerScores.keys) {
+            val v = values[doc]
+            out[doc - ctx.docBase] = if (v != null && v >= 0) (v * boost).toFloat() else 0.0f
+        }
+        return out
+    }
+
+    /** [FunctionMatchQuery] matches for one segment, as segment-local doc ids. */
+    fun functionMatchLeaf(query: FunctionMatchQuery, ctx: LeafReaderContext): Sequence<Int> =
+        values(query.source, segmentDocIds(ctx), null).filterValues { query.filter(it) }.keys.map { it - ctx.docBase }.asSequence()
+
+    /** [FunctionRangeQuery] scores for one segment, keyed by segment-local doc id; see [functionRange]. */
+    fun functionRangeLeaf(query: FunctionRangeQuery, boost: Float, ctx: LeafReaderContext): Map<Int, Float> {
+        val lower = query.lowerVal ?: Double.NEGATIVE_INFINITY
+        val upper = query.upperVal ?: Double.POSITIVE_INFINITY
+        val out = HashMap<Int, Float>()
+        for ((doc, value) in values(query.source, segmentDocIds(ctx), null)) {
+            val passLower = if (query.includeLower) value >= lower else value > lower
+            val passUpper = if (query.includeUpper) value <= upper else value < upper
+            if (passLower && passUpper) out[doc - ctx.docBase] = if (boost == 1f) value.toFloat() else (value.toFloat().toDouble() * boost).toFloat()
+        }
+        return out
     }
 
     private fun liveDocIds(): List<Int> {

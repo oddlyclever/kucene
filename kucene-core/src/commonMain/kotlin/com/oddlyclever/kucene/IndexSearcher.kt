@@ -80,8 +80,8 @@ public class IndexSearcher(
                 if (flattenedSize(query) > maxClauseCount) throw TooManyClauses()
             }
             is BoostQuery -> checkFlattenedDisjunctions(query.query)
-            is ConstantScoreQuery -> checkFlattenedDisjunctions(query.query)
-            is DisjunctionMaxQuery -> query.disjuncts.forEach(::checkFlattenedDisjunctions)
+            is ConstantScoreQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+            is DisjunctionMaxQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
             else -> Unit
         }
     }
@@ -184,9 +184,9 @@ public class IndexSearcher(
      * Searches [reader] for [query] and returns up to [topN] hits ranked by BM25 score.
      *
      * Once at least [topN] hits have been collected and more than [totalHitsThreshold] matching
-     * documents have been visited, eligible BM25 queries (`TermQuery`, boosted `TermQuery`, and
-     * pure `Occur.Should` boolean disjunctions) use Block-Max WAND to skip non-competitive blocks
-     * and documents; when pruning skips candidates, [TopDocs.totalHitsRelation] is
+     * documents have been visited, BM25 term queries, boosted term queries and pure `Occur.Should`
+     * disjunctions of them pass the lowest competitive score to their scorers, which skip
+     * non-competitive blocks by their impacts (Block-Max WAND); [TopDocs.totalHitsRelation] is then
      * [TotalHitsRelation.GreaterThanOrEqualTo].
      */
     public fun search(
@@ -202,9 +202,7 @@ public class IndexSearcher(
             lastTimedOut = true
             return TopDocs(totalHits = 0, scoreDocs = emptyList())
         }
-        if (topN > 0 && generic == null) {
-            searchBlockMaxWand(leaves, query, topN, totalHitsThreshold, k1, b)?.let { return it }
-        }
+        if (topN > 0 && generic == null && prunes(query)) return searchTopScores(rewrite(query), topN, totalHitsThreshold)
         val scores = executeScores(query)
         val ranked = scores.entries
             .sortedWith(compareByDescending<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
@@ -465,6 +463,59 @@ public class IndexSearcher(
         return createWeight(rewrite(query), ScoreMode.COMPLETE, 1f).explain(ctx, localDoc)
     }
 
+    /** Whether [query] is a BM25 term, boosted term or pure disjunction of them, whose scorers prune by block impacts. */
+    private fun prunes(query: Query): Boolean = when (query) {
+        is TermQuery -> true
+        is BoostQuery -> prunes(query.query) && query.query !is BooleanQuery
+        is BooleanQuery -> query.minimumNumberShouldMatch == 0 && query.clauses.isNotEmpty() &&
+            query.clauses.all { it.occur == Occur.Should && (it.query is TermQuery || (it.query is BoostQuery && prunes(it.query))) }
+        else -> false
+    }
+
+    /**
+     * Collects the top [topN] hits of [query] with Lucene's top-scores collection: once [topN] hits are held and
+     * more than [totalHitsThreshold] documents have matched, the lowest held score becomes the scorer's minimum
+     * competitive score, and the term and disjunction scorers skip blocks that cannot beat it (Block-Max WAND /
+     * MaxScore). The hit count is then a lower bound, reported as [TotalHitsRelation.GreaterThanOrEqualTo].
+     */
+    private fun searchTopScores(query: Query, topN: Int, totalHitsThreshold: Int): TopDocs {
+        val weight = createWeight(query, ScoreMode.TOP_SCORES, 1f)
+        // Lucene's HitQueue: the weakest hit held (lowest score, then highest doc id) sits at the top.
+        val heap = HitQueue(topN)
+        var totalHits = 0
+        var pruning = false
+        var minCompetitive = 0f
+        for (ctx in leaves) {
+            val scorer = weight.scorer(ctx) ?: continue
+            if (minCompetitive > 0f) scorer.setMinCompetitiveScoreValue(minCompetitive)
+            val live = ctx.reader.liveDocs
+            val it = scorer.iterator()
+            val twoPhase = scorer.twoPhaseIterator()
+            var doc = it.nextDoc()
+            while (doc != DocIdSetIterator.NO_MORE_DOCS) {
+                if ((live == null || live.get(doc)) && (twoPhase == null || twoPhase.matches())) {
+                    totalHits++
+                    heap.insertWithOverflow(ScoreDoc(ctx.docBase + doc, scorer.score()))
+                    // A zero-scoring heap gives nothing to prune by: every match still ties it.
+                    if (heap.size() == topN && totalHits >= totalHitsThreshold && heap.top()!!.score > 0f) {
+                        // Later documents only win with a strictly higher score, so the next float up is the bar.
+                        val bar = heap.top()!!.score.let { if (it >= 0f) Float.fromBits(it.toRawBits() + 1) else it }
+                        if (bar > minCompetitive) {
+                            minCompetitive = bar
+                            pruning = true
+                            scorer.setMinCompetitiveScoreValue(bar)
+                        }
+                    }
+                }
+                doc = it.nextDoc()
+            }
+        }
+        val hits = ArrayList<ScoreDoc>(heap.size())
+        while (heap.size() > 0) hits.add(heap.pop()!!)
+        hits.reverse()
+        return TopDocs(totalHits, hits, if (pruning) TotalHitsRelation.GreaterThanOrEqualTo else TotalHitsRelation.EqualTo)
+    }
+
     /**
      * Runs [query] through the execution contract of ADR-0004: [rewrite], then [createWeight], then each
      * segment's scorer. Returns every live match, keyed by global doc id.
@@ -475,122 +526,15 @@ public class IndexSearcher(
     /** Every live matching document's score, keyed by index-wide doc id; used by [GroupingSearch]. */
     internal fun matchingScores(query: Query): Map<Int, Double> = scoreQuery(query)
 
-    internal fun scoreQuery(query: Query): Map<Int, Double> = when (query) {
-        is MatchAllDocsQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is TermQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, foldBoost))
-        is PrefixQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is WildcardQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is TermRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        // The phrase weight reads the boost already folded in by an enclosing withFoldedBoost.
-        is PhraseQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is MultiPhraseQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is BoostQuery -> scoreBoost(query)
-        is ConstantScoreQuery -> scoreQuery(query.query).keys.associateWith { 1.0 }
-        is BooleanQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is FuzzyQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is DisjunctionMaxQuery -> disjunctionMaxScores(query.disjuncts.map { scoreQuery(it) }, query.tieBreakerMultiplier)
-        is LongRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is DoubleRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is LatLonQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is KnnFloatVectorQuery -> scoreKnn(query, query.k, query.filter)
-        is KnnByteVectorQuery -> scoreKnn(query, query.k, query.filter)
-        is KnnFloat16VectorQuery -> scoreKnn(query, query.k, query.filter)
-        is DiversifyingChildrenFloatKnnVectorQuery -> scoreKnn(query, query.k, query.childFilter, query.parentsFilter)
-        is DiversifyingChildrenByteKnnVectorQuery -> scoreKnn(query, query.k, query.childFilter, query.parentsFilter)
-        is DiversifyingChildrenFloat16KnnVectorQuery -> scoreKnn(query, query.k, query.childFilter, query.parentsFilter)
-        is JoinQuery -> JoinSearch.termJoin(leaves, query, scoreQuery(query.fromQuery))
-        is ToParentBlockJoinQuery -> JoinSearch.toParent(leaves, query, scoreQuery(query.childQuery), scoreQuery(query.parentsFilter).keys)
-        is ToChildBlockJoinQuery -> JoinSearch.toChild(leaves, scoreQuery(query.parentQuery), scoreQuery(query.parentsFilter).keys)
-        is IntervalQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is MatchNoDocsQuery -> emptyMap()
-        is FeatureQuery -> scoreFeature(query, query.weight)
-        is LatLonShapeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is XYShapeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is RangeFieldQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is PhraseWildcardQuery -> scorePhraseWildcard(query)
-        is NumericDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is SortedDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is SortedNumericDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is SortedSetDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is MultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is XYPointQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is CommonTermsQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is CoveringQuery -> scoreCovering(query)
-        is LongMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is DoubleMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is TermInSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is FieldExistsQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is DocValuesRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is SortedDocValuesRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is CombinedFieldQuery -> scoreCombinedField(query)
-        is FunctionQuery -> functionValues.functionQuery(query)
-        is FunctionScoreQuery -> functionValues.functionScores(query)
-        is FunctionMatchQuery -> functionValues.functionMatch(query)
-        is FunctionRangeQuery -> functionValues.functionRange(query)
-        is TermAutomatonQuery -> scoreTermAutomaton(query)
-        is DrillDownQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is RegexpQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is AutomatonQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is SpanQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is SynonymQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is BlendedTermQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is LongDistanceFeatureQuery -> scoreLongDistanceFeature(query, query.weight)
-        is LatLonPointDistanceFeatureQuery -> scoreLatLonDistanceFeature(query, query.weight)
-        is PointInSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is LatLonDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is IndexOrDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is MultiTermScoringQuery -> scoreQuery(multiTermRewrite(query))
-        is NGramPhraseQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is RescoreTopNQuery -> scoreRescoreTopN(query)
-        is BayesianScoreQuery -> scoreBayesian(query, boost = 1.0f)
-        is LogOddsFusionQuery -> scoreLogOddsFusion(query, boost = 1.0f)
-        is FloatVectorSimilarityQuery -> scoreVectorSimilarity(query, query.filter)
-        is ByteVectorSimilarityQuery -> scoreVectorSimilarity(query, query.filter)
-        is Float16VectorSimilarityQuery -> scoreVectorSimilarity(query, query.filter)
-        is SeededKnnVectorQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is PatienceKnnVectorQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is NamedQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is HumanReadableQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is NumericJoinQuery -> JoinSearch.numericJoin(leaves, query, scoreQuery(query.fromQuery))
-        is TermsIncludingScoreQuery -> JoinSearch.scoreTermsIncludingScore(leaves, query)
-        is PointInSetIncludingScoreQuery -> JoinSearch.scorePointInSetIncludingScore(leaves, query)
-        is ParentChildrenBlockJoinQuery -> JoinSearch.parentChildren(leaves, query, scoreQuery(query.childQuery), scoreQuery(query.parentFilter).keys)
-        is ParentsChildrenBlockJoinQuery -> scoreParentsChildren(query, boost = 1.0f)
-        is PointPredicateQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is XYDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is XYDocValuesPointInGeometryQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is IndriAndQuery -> scoreIndriAnd(query)
-        is DocAndScoreQuery -> scoreDocAndScore(query)
-        is IndexSortSortedNumericDocValuesRangeQuery -> scoreIndexSortNumericRange(query)
-        is FuzzyLikeThisQuery -> scoreQuery(query.rewrite(this))
-        is MoreLikeThisQuery -> scoreQuery(query.rewrite(this))
-        is SortedNumericDocValuesSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is SortedDocValuesSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is BinaryRangeFieldRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is LatLonShapeDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        is XYShapeDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
-        else -> scoreThroughWeight(query)
-    }
-
     /**
-     * Scores a query that is not one of Kucene's own types, such as an application's query nested in a
-     * [BooleanQuery], through its [Query.rewrite] and [Query.createWeight].
+     * Every live match of [query] across the index, keyed by global doc id, through [rewrite] and [createWeight].
+     * Queries evaluated inside [withFoldedBoost] fold that boost into their similarity weights.
      */
-    private fun scoreThroughWeight(query: Query): Map<Int, Double> {
-        val rewritten = rewrite(query)
-        if (rewritten != query) return scoreQuery(rewritten)
-        val weight = createWeight(query, ScoreMode.COMPLETE, 1f)
-        if (weight is LegacyQueryWeight) {
-            throw UnsupportedOperationException(
-                "${query::class.simpleName ?: "Query"} must override Query.createWeight to be searched",
-            )
-        }
-        return collectScores(weight)
-    }
+    internal fun scoreQuery(query: Query): Map<Int, Double> =
+        collectScores(createWeight(rewrite(query), ScoreMode.COMPLETE, 1f))
 
     /** Every live match of [weight] across all segments, keyed by global doc id. */
     private fun collectScores(weight: Weight): Map<Int, Double> {
-        if (weight is LegacyQueryWeight) return weight.scores
         val out = LinkedHashMap<Int, Double>()
         for (ctx in leaves) {
             val scorer = weight.scorer(ctx) ?: continue
@@ -636,7 +580,7 @@ public class IndexSearcher(
         val smoothAt: (Int) -> Double,
     )
 
-    private fun scoreIndriAnd(query: IndriAndQuery): Map<Int, Double> {
+    internal fun scoreIndriAnd(query: IndriAndQuery): Map<Int, Double> {
         if (query.clauses.isEmpty()) return emptyMap()
         val result = HashMap<Int, Double>()
         for (ctx in leaves) {
@@ -791,7 +735,7 @@ public class IndexSearcher(
         return arr
     }
 
-    private fun scoreDocAndScore(query: DocAndScoreQuery): Map<Int, Double> {
+    internal fun scoreDocAndScore(query: DocAndScoreQuery): Map<Int, Double> {
         if (reader !== query.contextIdentity) {
             throw IllegalStateException("This DocAndScore query was created by a different reader")
         }
@@ -808,7 +752,7 @@ public class IndexSearcher(
         return result
     }
 
-    private fun scoreIndexSortNumericRange(query: IndexSortSortedNumericDocValuesRangeQuery): Map<Int, Double> {
+    internal fun scoreIndexSortNumericRange(query: IndexSortSortedNumericDocValuesRangeQuery): Map<Int, Double> {
         val rewritten = query.rewrite()
         if (rewritten !== query) return scoreQuery(rewritten)
         if (query.lowerValue > query.upperValue) return emptyMap()
@@ -943,10 +887,7 @@ public class IndexSearcher(
         return result
     }
 
-    private fun scoreLongDistanceFeature(query: LongDistanceFeatureQuery, boost: Float): Map<Int, Double> =
-        scoreDocValues(query.field) { query.score(query.select(it), boost) }
-
-    private fun scoreRescoreTopN(query: RescoreTopNQuery): Map<Int, Double> {
+    internal fun scoreRescoreTopN(query: RescoreTopNQuery): Map<Int, Double> {
         val inner = scoreQuery(query.query)
         if (inner.isEmpty()) return emptyMap()
         val sortedDocs = inner.keys.sorted()
@@ -960,9 +901,6 @@ public class IndexSearcher(
         return out
     }
 
-    private fun scoreLatLonDistanceFeature(query: LatLonPointDistanceFeatureQuery, boost: Float): Map<Int, Double> =
-        scoreDocValues(query.field) { query.score(it, boost) }
-
     internal fun pointInSetLeafDocs(query: PointInSetQuery): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
         val docs = HashSet<Int>()
         ctx.reader.visitPoints(query.field) { d, packed -> if (query.contains(packed)) docs.add(d) }
@@ -970,7 +908,7 @@ public class IndexSearcher(
     }
 
     /** Lucene's scoring rewrites of a multi-term query: the field's live matching terms, in UTF-8 order, as term clauses. */
-    private fun multiTermRewrite(query: MultiTermScoringQuery): Query {
+    internal fun multiTermRewrite(query: MultiTermScoringQuery): Query {
         val field = query.field
         val matching = HashSet<String>()
         for (ctx in leaves) {
@@ -1238,7 +1176,7 @@ public class IndexSearcher(
      * Searches every segment for its top `k` neighbours and keeps the global top `k`, as Lucene's
      * `TopDocs.merge` does (higher score first, lower doc on ties).
      */
-    private fun scoreKnn(query: Query, k: Int, filter: Query?, parentsFilter: Query? = null): Map<Int, Double> {
+    internal fun scoreKnn(query: Query, k: Int, filter: Query?, parentsFilter: Query? = null): Map<Int, Double> {
         val filterDocs = filter?.let { scoreQuery(it).keys }
         val parentDocs = parentsFilter?.let { scoreQuery(it).keys.sorted() }
         val merged = ArrayList<Pair<Int, Float>>()
@@ -1254,7 +1192,7 @@ public class IndexSearcher(
         return LinkedHashMap<Int, Double>().apply { for ((doc, score) in top) put(doc, score.toDouble()) }
     }
 
-    private fun scoreVectorSimilarity(query: Query, filter: Query?): Map<Int, Double> {
+    internal fun scoreVectorSimilarity(query: Query, filter: Query?): Map<Int, Double> {
         val filterDocs = filter?.let { scoreQuery(it).keys }
         val merged = ArrayList<Pair<Int, Float>>()
         for (ctx in leaves) {
@@ -1272,13 +1210,13 @@ public class IndexSearcher(
         }
     }
 
-    private fun scoreBayesian(query: BayesianScoreQuery, boost: Float): Map<Int, Double> {
+    internal fun scoreBayesian(query: BayesianScoreQuery, boost: Float): Map<Int, Double> {
         val inner = if (boost == 1.0f) scoreQuery(query.query) else scoreQuery(BoostQuery(query.query, boost))
         if (inner.isEmpty()) return emptyMap()
         return inner.mapValues { (_, s) -> query.transform(s.toFloat()).toDouble() }
     }
 
-    private fun scoreLogOddsFusion(query: LogOddsFusionQuery, boost: Float): Map<Int, Double> {
+    internal fun scoreLogOddsFusion(query: LogOddsFusionQuery, boost: Float): Map<Int, Double> {
         if (query.clauses.isEmpty()) return emptyMap()
         if (query.clauses.size == 1) {
             val single = query.clauses[0]
@@ -1522,26 +1460,7 @@ public class IndexSearcher(
         }
     }
 
-    private fun scoreBoost(query: BoostQuery): Map<Int, Double> {
-        // Lucene applies the boost before rounding a function score to float.
-        (query.query as? FunctionQuery)?.let { return functionValues.functionQuery(it, query.boost) }
-        (query.query as? FunctionScoreQuery)?.let { return functionValues.functionScores(it, query.boost) }
-        (query.query as? BayesianScoreQuery)?.let { return scoreBayesian(it, query.boost) }
-        (query.query as? LogOddsFusionQuery)?.let { return scoreLogOddsFusion(it, query.boost) }
-        (query.query as? ParentsChildrenBlockJoinQuery)?.let { return scoreParentsChildren(it, query.boost) }
-        (query.query as? FeatureQuery)?.let { return scoreFeature(it, it.weight * query.boost) }
-        (query.query as? LongDistanceFeatureQuery)?.let { return scoreLongDistanceFeature(it, it.weight * query.boost) }
-        (query.query as? LatLonPointDistanceFeatureQuery)?.let { return scoreLatLonDistanceFeature(it, it.weight * query.boost) }
-        // A query with its own weight takes the boost into its weight, as Lucene's BoostQuery passes it to createWeight.
-        val weight = createWeight(rewrite(query.query), ScoreMode.COMPLETE, query.boost)
-        if (weight !is LegacyQueryWeight || weight.folds) return collectScores(weight)
-        val inner = scoreQuery(query.query)
-        if (inner.isEmpty()) return emptyMap()
-        val boost = query.boost.toDouble()
-        return inner.mapValues { (_, score) -> score * boost }
-    }
-
-    private fun scoreParentsChildren(query: ParentsChildrenBlockJoinQuery, boost: Float): Map<Int, Double> {
+    internal fun scoreParentsChildren(query: ParentsChildrenBlockJoinQuery, boost: Float): Map<Int, Double> {
         val pQ = if (boost == 1.0f) query.parentQuery else BoostQuery(query.parentQuery, boost)
         val cQ = if (boost == 1.0f) query.childQuery else BoostQuery(query.childQuery, boost)
         return JoinSearch.parentsChildren(
@@ -1554,7 +1473,7 @@ public class IndexSearcher(
     }
 
     /** Lucene's sandbox `TermAutomatonQuery`: rewrites linear automata or executes multi-term DFA over positions. */
-    private fun scoreTermAutomaton(query: TermAutomatonQuery): Map<Int, Double> {
+    internal fun scoreTermAutomaton(query: TermAutomatonQuery): Map<Int, Double> {
         val rewritten = query.rewrite()
         if (rewritten !== query) return scoreQuery(rewritten)
 
@@ -1618,7 +1537,7 @@ public class IndexSearcher(
     }
 
     /** Lucene's sandbox `PhraseWildcardQuery`: per-segment term collection with a shared expansion budget. */
-    private fun scorePhraseWildcard(query: PhraseWildcardQuery): Map<Int, Double> {
+    internal fun scorePhraseWildcard(query: PhraseWildcardQuery): Map<Int, Double> {
         val field = query.field
         if (query.terms.isEmpty()) return emptyMap()
         if (query.terms.size == 1) {
@@ -1743,7 +1662,7 @@ public class IndexSearcher(
     }
 
     /** Lucene's sandbox `CoveringQuery`: at least a per-document number of [CoveringQuery.queries] must match. */
-    private fun scoreCovering(query: CoveringQuery): Map<Int, Double> {
+    internal fun scoreCovering(query: CoveringQuery): Map<Int, Double> {
         val subs = query.queries.map { scoreQuery(it) }
         val candidates = subs.flatMap { it.keys }.distinct().sorted()
         val minMatch = HashMap<Int, Long>()
@@ -1798,23 +1717,37 @@ public class IndexSearcher(
     }
 
     /** Lucene's `FeatureQuery`: [query]'s function of the feature value each document's term frequency encodes. */
-    private fun scoreFeature(query: FeatureQuery, weight: Float): Map<Int, Double> {
+    /** Per-segment [FeatureQuery] scores with [weight] (the query's weight times its boost), keyed by segment-local doc id. */
+    internal fun featureLeafScores(query: FeatureQuery, weight: Float): (LeafReaderContext) -> Map<Int, Float> {
         val pivot = (query.function as? FeatureFunction.Saturation)?.pivot
             ?: FeatureScoring.pivot(globalDocFreq(query.field, query.feature), globalTotalTermFreq(query.field, query.feature))
-        val result = HashMap<Int, Double>()
-        for (ctx in leaves) {
-            val te = ctx.reader.terms(query.field)?.iterator() ?: continue
-            if (!te.seekExact(query.feature)) continue
+        return leaf@{ ctx ->
+            val te = ctx.reader.terms(query.field)?.iterator() ?: return@leaf emptyMap()
+            if (!te.seekExact(query.feature)) return@leaf emptyMap()
             val pe = te.postings(PostingsEnum.FREQS)
-            val live = ctx.reader.liveDocs
+            val out = HashMap<Int, Float>()
             while (true) {
                 val d = pe.nextDoc()
                 if (d == DocIdSetIterator.NO_MORE_DOCS) break
-                if (live != null && !live.get(d)) continue
-                result[ctx.docBase + d] = FeatureScoring.score(query.function, weight, pe.freq(), pivot).toDouble()
+                out[d] = FeatureScoring.score(query.function, weight, pe.freq(), pivot)
             }
+            out
         }
-        return result
+    }
+
+    /** Per-segment scores from the numeric doc values of [field], keyed by segment-local doc id; a null score skips the doc. */
+    internal fun docValuesLeafScores(field: String, score: (LongArray) -> Double?): (LeafReaderContext) -> Map<Int, Float> = leaf@{ ctx ->
+        val multi = ctx.reader.sortedNumericDocValues(field)
+        val single = if (multi == null) ctx.reader.numericDocValues(field) ?: return@leaf emptyMap() else null
+        val out = HashMap<Int, Float>()
+        while (true) {
+            val d = (multi ?: single!!).nextDoc()
+            if (d == DocIdSetIterator.NO_MORE_DOCS) break
+            val values = multi?.longValues() ?: longArrayOf(single!!.longValue())
+            if (values.isEmpty()) continue
+            score(values)?.let { out[d] = it.toFloat() }
+        }
+        out
     }
 
     private fun DocIdSetIterator.docs(): Sequence<Int> = generateSequence { nextDoc().takeIf { it != DocIdSetIterator.NO_MORE_DOCS } }
@@ -1902,7 +1835,7 @@ public class IndexSearcher(
     }
 
     /** Lucene's sandbox `CombinedFieldQuery`: BM25 over pseudo statistics and weighted, merged norms. */
-    private fun scoreCombinedField(query: CombinedFieldQuery): Map<Int, Double> {
+    internal fun scoreCombinedField(query: CombinedFieldQuery): Map<Int, Double> {
         if (query.terms.isEmpty() || query.fields.isEmpty()) return emptyMap()
         val fields = query.fields.entries.sortedBy { it.key }.associate { it.key to it.value }
         val terms = query.terms.sortedWith { a, b -> compareStringsUtf8(a, b) }
@@ -2067,7 +2000,8 @@ public class IndexSearcher(
      * The boost that similarity-scored queries evaluated by the old evaluator fold into their weight, as Lucene's
      * similarities fold `boost * idf`; set by [withFoldedBoost] and otherwise `1`.
      */
-    private var foldBoost: Float = 1f
+    internal var foldBoost: Float = 1f
+        private set
 
     /** Runs [block] with [boost] folded into every similarity weight it computes, then restores the previous boost. */
     internal fun <T> withFoldedBoost(boost: Float, block: () -> T): T {
@@ -2346,25 +2280,7 @@ public class IndexSearcher(
         }
         is PhraseQuery -> explainPhrase(query, ctx, localDoc, docId)
         is MultiPhraseQuery -> explainMultiPhrase(query, ctx, localDoc, docId)
-        is BoostQuery -> {
-            val weight = createWeight(rewrite(query.query), ScoreMode.COMPLETE, query.boost)
-            if (weight !is LegacyQueryWeight || weight.folds) {
-                weight.explain(ctx, localDoc)
-            } else {
-                val inner = explainLiveDoc(query.query, ctx, localDoc, docId)
-                if (!inner.isMatch) {
-                    Explanation.noMatch("boosted query did not match doc $docId", inner)
-                } else {
-                    Explanation.match(
-                        // Lucene multiplies a boost in float, matching the hit's float score.
-                        (inner.value.toFloat() * query.boost).toDouble(),
-                        "product of:",
-                        inner,
-                        Explanation.match(query.boost.toDouble(), "boost"),
-                    )
-                }
-            }
-        }
+        is BoostQuery -> createWeight(query, ScoreMode.COMPLETE, 1f).explain(ctx, localDoc)
         is ConstantScoreQuery -> {
             val inner = explainLiveDoc(query.query, ctx, localDoc, docId)
             if (inner.isMatch) {
@@ -2451,19 +2367,10 @@ public class IndexSearcher(
     }
 
     /** Explains a query that is not one of Kucene's own types through its [Query.rewrite] and [Weight.explain]. */
-    private fun explainThroughWeight(query: Query, ctx: LeafReaderContext, localDoc: Int): Explanation {
-        val rewritten = rewrite(query)
-        if (rewritten != query) return explainLiveDoc(rewritten, ctx, localDoc, ctx.docBase + localDoc)
-        val weight = createWeight(query, ScoreMode.COMPLETE, 1f)
-        if (weight is LegacyQueryWeight) {
-            throw UnsupportedOperationException(
-                "${query::class.simpleName ?: "Query"} must override Query.createWeight to be searched",
-            )
-        }
-        return weight.explain(ctx, localDoc)
-    }
+    private fun explainThroughWeight(query: Query, ctx: LeafReaderContext, localDoc: Int): Explanation =
+        createWeight(rewrite(query), ScoreMode.COMPLETE, 1f).explain(ctx, localDoc)
 
-    /** Explains segment-local [localDoc] of [ctx] against one of Kucene's own query types; used by [LegacyQueryWeight]. */
+    /** Explains segment-local [localDoc] of [ctx] against [query]; native weights use it for their explanation text. */
     internal fun explainLeafDoc(query: Query, ctx: LeafReaderContext, localDoc: Int): Explanation =
         explainLiveDoc(query, ctx, localDoc, ctx.docBase + localDoc)
 

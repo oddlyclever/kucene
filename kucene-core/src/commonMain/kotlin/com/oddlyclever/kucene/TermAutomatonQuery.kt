@@ -13,6 +13,11 @@ public class TermAutomatonQuery(
     /** Field searched by this automaton query. */
     public val field: String,
 ) : Query {
+    /** Scores the automaton's matches with the boost folded into the similarity weight. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, searcher.withFoldedBoost(boost) { searcher.scoreTermAutomaton(this) })
+
+
 
     private val nfaAccept = ArrayList<Boolean>()
     private val nfaTransitions = ArrayList<RawTransition>()

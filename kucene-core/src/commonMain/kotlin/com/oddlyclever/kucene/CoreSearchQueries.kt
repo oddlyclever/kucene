@@ -78,6 +78,10 @@ public class IndriAndQuery(
 ) : IndriQuery(clauses) {
     /** Convenience vararg constructor delegating to [IndriAndQuery]. */
     public constructor(vararg clauses: BooleanClause) : this(clauses.toList())
+
+    /** Scores with Indri's smoothing when the weight is created; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreIndriAnd(this))
 }
 
 /**
@@ -114,6 +118,10 @@ public class DocAndScoreQuery internal constructor(
     public val reentryCount: Int,
     internal val noMatchExplainer: NoMatchExplainer? = null,
 ) : Query {
+    /** Serves its fixed documents and scores; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreDocAndScore(this))
+
     /** Sorted ascending global document IDs matched by this query. */
     public val docs: IntArray get() = internalDocs.copyOf()
 
@@ -218,6 +226,11 @@ public data class IndexSortSortedNumericDocValuesRangeQuery(
     public val upperValue: Long,
     public val fallbackQuery: Query,
 ) : Query {
+    /** Matches the sorted range with a constant score of the boost. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreIndexSortNumericRange(this))
+
+
     /**
      * Simplifies this query when `[lowerValue, upperValue]` covers the full `Long` range or when
      * [fallbackQuery] is already a terminal [MatchAllDocsQuery], [MatchNoDocsQuery], or

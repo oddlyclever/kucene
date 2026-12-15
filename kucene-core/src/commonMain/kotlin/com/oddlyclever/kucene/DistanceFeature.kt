@@ -14,6 +14,10 @@ public data class LongDistanceFeatureQuery(
     public val pivotDistance: Long,
     public val weight: Float = 1f,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost, searcher.docValuesLeafScores(field) { score(select(it), weight * boost) })
+
+
     init {
         require(pivotDistance > 0) { "pivotDistance must be > 0, got $pivotDistance" }
     }
@@ -54,6 +58,10 @@ public data class LatLonPointDistanceFeatureQuery(
     public val pivotDistanceMeters: Double,
     public val weight: Float = 1f,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost, searcher.docValuesLeafScores(field) { score(it, weight * boost) })
+
+
     init {
         GeoEncoding.checkLatitude(originLatitude)
         GeoEncoding.checkLongitude(originLongitude)

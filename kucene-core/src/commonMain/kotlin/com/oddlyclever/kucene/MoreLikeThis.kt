@@ -246,6 +246,11 @@ public class MoreLikeThisQuery(
     public val stopWords: Set<String> = emptySet(),
     public val minDocFreq: Int = -1,
 ) : Query {
+    /** Scores as the boolean query it rewrites to. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(rewrite(searcher), scoreMode, boost)
+
+
     /**
      * Expands this query against [searcher] into a [BooleanQuery] using [MoreLikeThis], setting
      * `minimumNumberShouldMatch` from [percentTermsToMatch].

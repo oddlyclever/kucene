@@ -113,7 +113,11 @@ public data class JoinQuery(
     public val toField: String,
     public val fromQuery: Query,
     public val scoreMode: JoinScoreMode = JoinScoreMode.None,
-) : Query
+) : Query {
+    /** Collects the from side when the weight is created, as Lucene's `JoinUtil` does; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, JoinSearch.termJoin(searcher.leaves, this, searcher.scoreQuery(fromQuery)))
+}
 
 /**
  * Matches parent documents whose children match [childQuery], like Lucene's `ToParentBlockJoinQuery`.
@@ -131,6 +135,11 @@ public data class ToParentBlockJoinQuery(
     public val parentsFilter: Query,
     public val scoreMode: JoinScoreMode,
 ) : Query {
+    /** Scores each parent from its children's scores, the boost passed to the child weight as in Lucene. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, JoinSearch.toParent(searcher.leaves, this, searcher.scoreQuery((if (boost == 1f) childQuery else BoostQuery(childQuery, boost))), searcher.scoreQuery(parentsFilter).keys))
+
+
     /** Convenience constructor accepting a Lucene-style [QueryBitSetProducer]. */
     public constructor(
         childQuery: Query,
@@ -150,6 +159,11 @@ public data class ToChildBlockJoinQuery(
     public val parentQuery: Query,
     public val parentsFilter: Query,
 ) : Query {
+    /** Scores each child with its parent's score, the boost passed to the parent weight as in Lucene. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, JoinSearch.toChild(searcher.leaves, searcher.scoreQuery((if (boost == 1f) parentQuery else BoostQuery(parentQuery, boost))), searcher.scoreQuery(parentsFilter).keys))
+
+
     /** Convenience constructor accepting a Lucene-style [QueryBitSetProducer]. */
     public constructor(
         parentQuery: Query,
@@ -186,7 +200,11 @@ public data class NumericJoinQuery(
     public val numericType: JoinNumericType,
     public val fromQuery: Query,
     public val scoreMode: JoinScoreMode = JoinScoreMode.None,
-) : Query
+) : Query {
+    /** Collects the from side when the weight is created; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, JoinSearch.numericJoin(searcher.leaves, this, searcher.scoreQuery(fromQuery)))
+}
 
 /**
  * Matches the children of the single parent document [parentDocId] that match [childQuery], scoring as
@@ -198,6 +216,11 @@ public data class ParentChildrenBlockJoinQuery(
     public val childQuery: Query,
     public val parentDocId: Int,
 ) : Query {
+    /** Scores the children of one parent, the boost passed to the child weight as in Lucene. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, JoinSearch.parentChildren(searcher.leaves, this, searcher.scoreQuery((if (boost == 1f) childQuery else BoostQuery(childQuery, boost))), searcher.scoreQuery(parentFilter).keys))
+
+
     /** Convenience constructor accepting a Lucene-style [QueryBitSetProducer]. */
     public constructor(
         parentFilter: QueryBitSetProducer,
@@ -218,6 +241,11 @@ public class ParentsChildrenBlockJoinQuery(
     public val childLimitPerParent: Int = DEFAULT_CHILD_LIMIT_PER_PARENT,
     public val scoreCombiner: (Float, Float) -> Float = Float::plus,
 ) : Query {
+    /** Scores parents and children with the boost passed to both inner weights. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, 1f, searcher.scoreParentsChildren(this, boost))
+
+
     /** Convenience constructor accepting a Lucene-style [QueryBitSetProducer]. */
     public constructor(
         parentsFilter: QueryBitSetProducer,
@@ -266,7 +294,11 @@ public data class TermsIncludingScoreQuery(
     public val field: String,
     public val multipleValuesPerDocument: Boolean,
     public val termScores: Map<String, Float>,
-) : Query
+) : Query {
+    /** Scores each match with its collected from-side score; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, JoinSearch.scoreTermsIncludingScore(searcher.leaves, this))
+}
 
 /**
  * Matches target documents containing any numeric point in [pointScores] (encoded according to
@@ -278,7 +310,11 @@ public data class PointInSetIncludingScoreQuery(
     public val numericType: JoinNumericType,
     public val multipleValuesPerDocument: Boolean,
     public val pointScores: Map<Long, Float>,
-) : Query
+) : Query {
+    /** Scores each match with its collected from-side score; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, JoinSearch.scorePointInSetIncludingScore(searcher.leaves, this))
+}
 
 /**
  * Query-time join factory supporting both same-index and cross-index joins by collecting join keys

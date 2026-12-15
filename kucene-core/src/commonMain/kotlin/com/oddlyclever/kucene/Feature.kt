@@ -45,6 +45,12 @@ public data class FeatureQuery(
     public val function: FeatureFunction,
     public val weight: Float = 1f,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val scores = searcher.featureLeafScores(this, weight * boost)
+        return boostedLeafWeight(searcher, this, boost, scores)
+    }
+
+
     init {
         require(weight > 0 && weight <= MAX_WEIGHT) { "weight must be in (0, $MAX_WEIGHT], got: $weight" }
     }

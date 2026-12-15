@@ -25,6 +25,11 @@ public class KnnFloatVectorQuery(
     public val k: Int,
     public val filter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, filter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
@@ -49,6 +54,11 @@ public class KnnByteVectorQuery(
     public val k: Int,
     public val filter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, filter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
@@ -72,6 +82,11 @@ public class KnnFloat16VectorQuery(
     public val k: Int,
     public val filter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, filter))
+
+
     /** Copy of the binary16 query vector. */
     public val target: ShortArray = Float16.checkFiniteFloat16(target.copyOf())
 
@@ -106,6 +121,11 @@ public class FloatVectorSimilarityQuery(
     public val filter: Query? = null,
     public val traversalSimilarity: Float? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreVectorSimilarity(this, filter))
+
+
     init {
         require(target.isNotEmpty()) { "target vector must not be empty" }
         require(!resultSimilarity.isNaN()) { "resultSimilarity must have a valid value; got $resultSimilarity" }
@@ -177,6 +197,11 @@ public class ByteVectorSimilarityQuery(
     public val filter: Query? = null,
     public val traversalSimilarity: Float? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreVectorSimilarity(this, filter))
+
+
     init {
         require(target.isNotEmpty()) { "target vector must not be empty" }
         require(!resultSimilarity.isNaN()) { "resultSimilarity must have a valid value; got $resultSimilarity" }
@@ -249,6 +274,11 @@ public class Float16VectorSimilarityQuery(
     public val filter: Query? = null,
     public val traversalSimilarity: Float? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreVectorSimilarity(this, filter))
+
+
     /** Copy of the binary16 query vector. */
     public val target: ShortArray = Float16.checkFiniteFloat16(target.copyOf())
 
@@ -702,6 +732,11 @@ public class DiversifyingChildrenFloatKnnVectorQuery(
     public val parentsFilter: Query,
     public val childFilter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, childFilter, parentsFilter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
@@ -723,6 +758,11 @@ public class DiversifyingChildrenByteKnnVectorQuery(
     public val parentsFilter: Query,
     public val childFilter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, childFilter, parentsFilter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
@@ -747,6 +787,11 @@ public class DiversifyingChildrenFloat16KnnVectorQuery(
     public val parentsFilter: Query,
     public val childFilter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, childFilter, parentsFilter))
+
+
     /** Copy of the binary16 query vector. */
     public val target: ShortArray = Float16.checkFiniteFloat16(target.copyOf())
 

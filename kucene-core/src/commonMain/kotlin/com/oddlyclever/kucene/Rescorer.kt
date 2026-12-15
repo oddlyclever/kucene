@@ -186,6 +186,10 @@ public data class RescoreTopNQuery(
         require(n >= 1) { "n must be >= 1" }
     }
 
+    /** Rescores the wrapped query's hits and keeps the top [n] when the weight is created, as Lucene's `RescoreTopNQuery` does. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreRescoreTopN(this))
+
     public companion object {
         /**
          * Creates a [RescoreTopNQuery] scoring matches with a [DoubleValuesSource.LateInteraction]

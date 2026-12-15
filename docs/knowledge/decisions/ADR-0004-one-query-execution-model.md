@@ -1,6 +1,6 @@
 # One query execution model for built-in and custom queries
 
-ADR-0004 · 2026-12-15 · Status: accepted
+ADR-0004 · 2026-12-15 · Status: accepted, implemented
 Keywords: Query, Weight, ScorerSupplier, Scorer, BulkScorer, TwoPhaseIterator, Scorable, ScoreMode, Collector, QueryVisitor, rewrite, createWeight, custom query, extension, sealed Query, IndexSearcher, explain, Matches, query cache, scores as float
 
 ## Context
@@ -76,6 +76,10 @@ Every slice keeps the full build green, and the existing differential parity tes
 - The legacy evaluator and the adapter are gone.
 - All parity tests pass.
 - A custom-query test suite passes. It covers a user-defined query nested inside `BooleanQuery` and `BoostQuery`, with matching documents and scores identical to an equivalent Lucene custom query, `explain`, `matches`, query caching, clause counting, and pruning in top-k search.
+
+## Progress
+
+All slices are done. Every built-in query implements `createWeight`, `Query.createWeight` is abstract, and the per-type evaluator and the temporary adapter are deleted. Block-Max WAND lives in the scorers: term scorers skip blocks by their impacts and pure disjunctions prune with MaxScore, driven by the minimum competitive score that top-scores collection passes down. The separate fast path is gone.
 
 ## Consequences
 
