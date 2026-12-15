@@ -564,4 +564,9 @@ public class GalicianAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [GalicianAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = GalicianStopWords
+    }
 }

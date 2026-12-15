@@ -10,6 +10,10 @@ import com.oddlyclever.kucene.Token
  * and updates [Token.position] and [Token.positionLength] identically to Lucene 10.6.
  */
 public class FlattenGraphFilter : TokenFilter {
+    private var maxLookaheadUsed: Int = 0
+
+    /** Returns the maximum number of buffered lookahead nodes seen in the most recent [filter] run. */
+    public fun getMaxLookaheadUsed(): Int = maxLookaheadUsed
 
     private class InputNode(val node: Int) {
         val tokens: ArrayList<Token> = ArrayList()
@@ -27,6 +31,7 @@ public class FlattenGraphFilter : TokenFilter {
     }
 
     override fun filter(tokens: List<Token>): List<Token> {
+        maxLookaheadUsed = 0
         if (tokens.isEmpty()) {
             return emptyList()
         }
@@ -49,6 +54,7 @@ public class FlattenGraphFilter : TokenFilter {
         val in0 = InputNode(0)
         in0.outputNode = 0
         inputNodes[0] = in0
+        maxLookaheadUsed = maxOf(maxLookaheadUsed, inputNodes.size)
 
         val out0 = OutputNode(0)
         out0.inputNodes.add(0)
@@ -248,6 +254,9 @@ public class FlattenGraphFilter : TokenFilter {
             val outDest = getOutputNode(dest.outputNode)
             if (outDest.endOffset == -1 || endOffset < outDest.endOffset) {
                 outDest.endOffset = endOffset
+            }
+            if (inputNodes.size > maxLookaheadUsed) {
+                maxLookaheadUsed = inputNodes.size
             }
         }
 

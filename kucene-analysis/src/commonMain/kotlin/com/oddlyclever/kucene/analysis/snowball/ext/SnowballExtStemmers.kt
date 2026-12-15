@@ -55,7 +55,12 @@ public class EnglishStemmer : SnowballStemmer(EnglishSnowballStemmer())
 /** Estonian Snowball stemmer matching `org.tartarus.snowball.ext.EstonianStemmer`. */
 public class EstonianStemmer : SnowballStemmer(EstonianSnowballStemmer())
 
-/** Finnish Snowball stemmer matching `org.tartarus.snowball.ext.FinnishStemmer`. */
+/**
+ * Finnish Snowball stemmer matching `org.tartarus.snowball.ext.FinnishStemmer`.
+ *
+ * Tartarus compiler-generated internal helper methods (`r_LONG`, `r_VI`) are encapsulated as private
+ * routines inside [FinnishSnowballStemmer].
+ */
 public class FinnishStemmer : SnowballStemmer(FinnishSnowballStemmer())
 
 /** French Snowball stemmer matching `org.tartarus.snowball.ext.FrenchStemmer`. */

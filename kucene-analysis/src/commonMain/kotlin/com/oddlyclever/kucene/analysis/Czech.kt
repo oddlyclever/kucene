@@ -176,4 +176,9 @@ public class CzechAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [CzechAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = CzechStopWords
+    }
 }

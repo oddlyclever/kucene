@@ -28,6 +28,44 @@ public class ASCIIFoldingFilter(
         }
         return out
     }
+
+    public companion object {
+        /**
+         * Folds [length] UTF-16 chars starting at `input[inputPos]` to ASCII in [output] starting at
+         * [outputPos], returning the updated output write cursor, matching Apache Lucene's
+         * `ASCIIFoldingFilter.foldToASCII(char[], int, char[], int, int)`.
+         */
+        public fun foldToASCII(
+            input: CharArray,
+            inputPos: Int,
+            output: CharArray,
+            outputPos: Int,
+            length: Int,
+        ): Int {
+            var outIdx = outputPos
+            val end = inputPos + length
+            for (i in inputPos until end) {
+                val ch = input[i]
+                if (ch.code < 0x80) {
+                    output[outIdx++] = ch
+                } else {
+                    val idx = foldingIndex(ch)
+                    if (idx >= 0) {
+                        val rep = foldingValues[idx]
+                        for (j in 0 until rep.length) {
+                            output[outIdx++] = rep[j]
+                        }
+                    } else {
+                        output[outIdx++] = ch
+                    }
+                }
+            }
+            return outIdx
+        }
+
+        /** Convenience overload folding [input] to ASCII using [foldToAscii]. */
+        public fun foldToASCII(input: String): String = foldToAscii(input)
+    }
 }
 
 /**

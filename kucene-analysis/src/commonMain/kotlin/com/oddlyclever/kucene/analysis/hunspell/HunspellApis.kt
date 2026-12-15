@@ -12,6 +12,10 @@ import com.oddlyclever.kucene.analysis.HunspellSuggestionTimeoutException
 import com.oddlyclever.kucene.analysis.HunspellTimeoutPolicy
 import com.oddlyclever.kucene.analysis.HunspellWordCase
 import com.oddlyclever.kucene.analysis.HunspellWordFormGenerator
+import com.oddlyclever.kucene.analysis.TokenFilter
+import com.oddlyclever.kucene.analysis.TokenFilterFactory
+import com.oddlyclever.kucene.store.ResourceLoader
+import com.oddlyclever.kucene.store.ResourceLoaderAware
 
 /** Alias for [HunspellDictionary] matching `org.apache.lucene.analysis.hunspell.Dictionary`. */
 public typealias Dictionary = HunspellDictionary
@@ -189,6 +193,15 @@ public class NGramFragmentChecker private constructor(
     private val n: Int,
     private val nGramHashes: Set<Int>,
 ) : HunspellFragmentChecker {
+    /**
+     * Callback invoked for each observed character n-gram in a dictionary word, matching Apache
+     * Lucene's `NGramFragmentChecker.NGramConsumer`.
+     */
+    public fun interface NGramConsumer {
+        /** Processes an n-gram window starting at [start] with hash/end [end]. */
+        public fun accept(start: Int, end: Int)
+    }
+
     override fun hasImpossibleFragmentAround(word: CharSequence, start: Int, end: Int): Boolean {
         if (word.length < n) return false
         val firstWindow = maxOf(0, start - n + 1)
@@ -226,6 +239,16 @@ public class NGramFragmentChecker private constructor(
                     consumer(i, hashWindow(normalizedKey, i, n))
                 }
             }
+        }
+
+        /** Calls [consumer] with `(start, hash)` for each observed `n`-gram in non-compound [dictionary] words. */
+        public fun processNGrams(
+            n: Int,
+            dictionary: HunspellDictionary,
+            consumer: NGramConsumer,
+            checkCanceled: () -> Unit = {},
+        ) {
+            processNGrams(n, dictionary, checkCanceled) { start, hash -> consumer.accept(start, hash) }
         }
 
         /** Constructs a checker from all non-compound words in [dictionary]. */
@@ -286,35 +309,53 @@ public abstract class SortingStrategy {
  */
 public class HunspellStemFilterFactory(
     args: Map<String, String> = emptyMap(),
-) {
+) : TokenFilterFactory(args), ResourceLoaderAware {
     /** Optional dictionary file/resource name parameter (`"dictionary"`). */
-    public val dictionaryName: String?
+    public val dictionaryName: String? = get("dictionary")
 
     /** Optional affix file/resource name parameter (`"affix"`). */
-    public val affixName: String?
+    public val affixName: String? = get("affix")
 
     /** Configured `"ignoreCase"` flag (defaults to `false`). */
-    public val ignoreCase: Boolean
+    public val ignoreCase: Boolean = getBoolean("ignoreCase", false)
 
     /** Configured `"longestOnly"` flag (defaults to `false`). */
-    public val longestOnly: Boolean
+    public val longestOnly: Boolean = getBoolean("longestOnly", false)
 
     /** Configured `"dedup"` flag (defaults to `true`). */
-    public val dedup: Boolean
+    public val dedup: Boolean = getBoolean("dedup", true)
+
+    private var loadedDictionary: HunspellDictionary? = null
 
     init {
-        val remaining = args.toMutableMap()
-        dictionaryName = remaining.remove("dictionary")
-        affixName = remaining.remove("affix")
-        ignoreCase = remaining.remove("ignoreCase")?.toBooleanStrictOrNull() ?: false
-        longestOnly = remaining.remove("longestOnly")?.toBooleanStrictOrNull() ?: false
-        dedup = remaining.remove("dedup")?.toBooleanStrictOrNull() ?: true
-        require(remaining.isEmpty()) { "Unknown parameters: $remaining" }
+        ensureNoUnknownArgs()
+    }
+
+    override fun inform(loader: ResourceLoader) {
+        val affFile = affixName
+            ?: throw IllegalArgumentException("Configuration Error: missing parameter 'affix'")
+        val dicFilesRaw = dictionaryName
+            ?: throw IllegalArgumentException("Configuration Error: missing parameter 'dictionary'")
+        val affixText = loader.openResource(affFile).decodeToString()
+        val dicTexts = splitFileNames(dicFilesRaw).map { file ->
+            loader.openResource(file).decodeToString()
+        }
+        loadedDictionary = HunspellDictionary.fromStrings(
+            affix = affixText,
+            dictionaries = dicTexts,
+            ignoreCase = ignoreCase,
+        )
     }
 
     /** Creates a [HunspellStemFilter] backed by [dictionary]. */
     public fun create(dictionary: HunspellDictionary): HunspellStemFilter =
         HunspellStemFilter(dictionary = dictionary, dedup = dedup, longestOnly = longestOnly)
+
+    override fun create(): TokenFilter {
+        val dict = loadedDictionary
+            ?: throw IllegalStateException("HunspellStemFilterFactory requires inform(ResourceLoader) before create()")
+        return create(dict)
+    }
 
     public companion object {
         /** Factory SPI name (`"hunspellStem"`). */

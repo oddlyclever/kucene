@@ -2065,4 +2065,9 @@ public class TurkishAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [TurkishAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = TurkishStopWords
+    }
 }

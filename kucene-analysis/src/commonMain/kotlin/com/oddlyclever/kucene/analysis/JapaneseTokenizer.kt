@@ -180,11 +180,17 @@ public open class JapaneseCharacterDefinition(
                 }
                 JapaneseCharacterDefinition(map, inv, grp)
             }
+
+        /** Returns the default [JapaneseCharacterDefinition], matching Lucene's `CharacterDefinition.getInstance()`. */
+        public fun getInstance(): JapaneseCharacterDefinition = defaultDefinition()
     }
 }
 
 /**
  * Unknown-word dictionary contract for [JapaneseTokenizer].
+ *
+ * Kucene does not bundle Lucene's multi-MB IPADIC binary tables (`getInstance()` is omitted);
+ * callers construct dictionaries via [InMemoryJaUnknownDictionary.Builder] or `BinaryDictionary`.
  */
 public interface JapaneseUnknownDictionary : MorphDictionary<JaMorphData> {
     /** Character category table used when grouping unknown characters. */
@@ -192,11 +198,34 @@ public interface JapaneseUnknownDictionary : MorphDictionary<JaMorphData> {
 
     /** Returns unknown-word template entry IDs registered for character category [categoryId]. */
     public fun lookupWordIds(categoryId: Int): IntArray
+
+    /**
+     * Computes the contiguous unknown-word character span length starting at `text[offset]` up to
+     * [len] characters sharing the same character category, matching Lucene's `UnknownDictionary.lookup`.
+     */
+    public fun lookup(text: CharArray, offset: Int, len: Int): Int {
+        if (len <= 0 || !characterDefinition.isGroup(text[offset])) {
+            return 1
+        }
+        val firstClass = characterDefinition.getCharacterClass(text[offset])
+        var length = 1
+        for (i in 1 until len) {
+            if (firstClass == characterDefinition.getCharacterClass(text[offset + i])) {
+                length++
+            } else {
+                break
+            }
+        }
+        return length
+    }
 }
 
 /**
  * Pure Kotlin Multiplatform in-memory known dictionary implementing [MorphDictionary] and
  * [MorphPrefixMatcher] for [JapaneseTokenizer].
+ *
+ * Kucene does not bundle Lucene's multi-MB IPADIC binary lexicon (`TokenInfoDictionary.getInstance()`
+ * is intentionally omitted); populate entries via [Builder] or [com.oddlyclever.kucene.analysis.ja.dict.DictionaryBuilder].
  */
 public class InMemoryJaDictionary private constructor(
     private val leftIds: IntArray,
@@ -230,6 +259,10 @@ public class InMemoryJaDictionary private constructor(
     private val morphData: JaMorphData = Data()
 
     override fun getMorphAttributes(): JaMorphData = morphData
+
+    /** Returns the [com.oddlyclever.kucene.analysis.ja.dict.TokenInfoFST] view backed by this dictionary. */
+    public fun getFST(): com.oddlyclever.kucene.analysis.ja.dict.TokenInfoFST =
+        com.oddlyclever.kucene.analysis.ja.dict.TokenInfoFST(this)
 
     override fun matchPrefixes(
         text: CharSequence,
@@ -519,6 +552,12 @@ public class JapaneseTokenizer(
     }
 
     private var currentNBestCost: Int = nBestCost
+    private var dotOut: GraphvizFormatter<JaMorphData>? = null
+
+    /** Attaches a [GraphvizFormatter] to record the Viterbi lattice on subsequent [analyze] calls. */
+    public fun setGraphvizFormatter(dotOut: GraphvizFormatter<JaMorphData>?) {
+        this.dotOut = dotOut
+    }
 
     /** Sets the N-best path cost threshold (`0` disables alternative path emission). */
     public fun setNBestCost(value: Int) {
@@ -957,7 +996,7 @@ public class JapaneseTokenizer(
     /** Segments [text] into ordered [JapaneseToken] entries preserving all morphological metadata. */
     public fun analyze(text: String): List<JapaneseToken> {
         if (text.isEmpty()) return emptyList()
-        val runner = JapaneseViterbiNBest(dotOut = null)
+        val runner = JapaneseViterbiNBest(dotOut = dotOut)
         runner.resetInput(text)
         val out = ArrayList<JapaneseToken>()
         while (runner.pending.isNotEmpty() || !runner.end) {

@@ -249,4 +249,9 @@ public class DanishAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [DanishAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = DanishStopWords
+    }
 }

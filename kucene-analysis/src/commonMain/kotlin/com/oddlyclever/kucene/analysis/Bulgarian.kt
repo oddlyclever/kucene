@@ -130,6 +130,9 @@ public class BulgarianStemFilter(
 /**
  * Bulgarian [Analyzer]: [Uax29StandardTokenizer] -> [LowerCaseFilter] -> [StopFilter] ->
  * [BulgarianStemFilter], matching Apache Lucene's `BulgarianAnalyzer`.
+ *
+ * Note: Lucene's `createComponents(String)` lifecycle hook is omitted because Kucene's analysis
+ * pipeline is list-based ([tokenize]).
  */
 public class BulgarianAnalyzer(
     private val stopWords: Set<String> = BulgarianStopWords,
@@ -143,4 +146,9 @@ public class BulgarianAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [BulgarianAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = BulgarianStopWords
+    }
 }

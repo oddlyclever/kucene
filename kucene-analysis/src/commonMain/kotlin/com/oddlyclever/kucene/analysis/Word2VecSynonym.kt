@@ -303,6 +303,9 @@ private fun decodeBase64Utf8(encoded: String): String {
  * `org.apache.lucene.analysis.synonym.word2vec.Dl4jModelReader`.
  */
 public object Dl4jModelReader {
+    /** Parses a DL4J `syn0` formatted model payload [text] into a [Word2VecModel]. */
+    public fun read(text: String): Word2VecModel = readSyn0(text)
+
     /**
      * Parses a DL4J `syn0` formatted model payload [text] (`"<dictSize> <dim>"` header followed by
      * space-separated term + float dimensions, supporting optional `"b64:"` Base64-encoded UTF-8

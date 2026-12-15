@@ -198,6 +198,9 @@ public interface PatternConsumer {
 /**
  * Pure-Kotlin XML parser for `<hyphenation-info>` pattern documents driving a [PatternConsumer],
  * matching Apache Lucene's `org.apache.lucene.analysis.compound.hyphenation.PatternParser`.
+ *
+ * Java SAX `DefaultHandler` callbacks (`characters`, `endElement`, `resolveEntity`,
+ * `startElement`) are intentionally omitted because Kucene parses XML directly in pure Kotlin.
  */
 public class PatternParser(
     private var consumer: PatternConsumer? = null,
@@ -494,6 +497,50 @@ public class TernaryTree {
 
     /** Returns all keys stored in lexicographical traversal order. */
     public fun keys(): List<String> = collectSortedEntries().map { it.first }
+
+    /** Returns diagnostic statistics describing key count, node count, and key array length. */
+    public fun printStats(): String = buildString {
+        appendLine("Number of keys = ${this@TernaryTree.length}")
+        appendLine("Node count = ${freenode.code}")
+        appendLine("Key Array length = ${kv.length()}")
+    }
+
+    /** Creates a new lexicographical [Iterator] over keys and char values stored in this tree. */
+    public fun keysIterator(): Iterator = Iterator()
+
+    /**
+     * Lexicographical enumerator over [TernaryTree] keys and their associated character values,
+     * matching Apache Lucene's `TernaryTree.Iterator`.
+     */
+    public inner class Iterator {
+        private var entries: List<Pair<String, Char>> = emptyList()
+        private var cursor: Int = 0
+
+        init {
+            rewind()
+        }
+
+        /** Resets iteration back to the first key in the tree. */
+        public fun rewind() {
+            entries = collectSortedEntries()
+            cursor = 0
+        }
+
+        /** Returns `true` if another key remains. */
+        public fun hasMoreElements(): Boolean = cursor < entries.size
+
+        /** Returns the `Char` value associated with the current key, or `'\u0000'` when exhausted. */
+        public fun getValue(): Char =
+            if (cursor < entries.size) entries[cursor].second else '\u0000'
+
+        /** Returns the current key and advances to the next entry. */
+        public fun nextElement(): String {
+            if (cursor >= entries.size) {
+                throw NoSuchElementException("TernaryTree iterator exhausted")
+            }
+            return entries[cursor++].first
+        }
+    }
 
     private fun collectSortedEntries(): List<Pair<String, Char>> {
         val out = ArrayList<Pair<String, Char>>(length)

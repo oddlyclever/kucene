@@ -349,4 +349,9 @@ public class NepaliAnalyzer(
         }
         return out
     }
+
+    public companion object {
+        /** Returns the default stopword set for [NepaliAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = NepaliStopWords
+    }
 }

@@ -39,7 +39,7 @@ val parser = QueryParser("body", analyzer)   // com.oddlyclever:kucene-querypars
 
 `UnicodeStandardAnalyzer` is Lucene's `StandardAnalyzer` pipeline: the UAX#29 tokenizer, lowercasing, and optional stop words. `WhitespaceAnalyzer`, `KeywordAnalyzer` and `SimpleAnalyzer` are objects. `PerFieldAnalyzerWrapper` picks an analyzer per field.
 
-**Compose your own pipeline** with `CustomAnalyzer.builder()`, by instance or by Lucene's factory names:
+**Compose your own pipeline** with `CustomAnalyzer.builder()`, by instance or by Lucene's factory names (pass a `ResourceLoader` or `FilesystemResourceLoader` so `ResourceLoaderAware` factories run `inform()` automatically). `CustomAnalyzer.normalize(fieldName, text)` runs multi-term normalization across `CharFilterFactory` and `TokenFilterFactory` components, and `Builder.when(...)` registers conditional filters:
 
 ```kotlin
 val analyzer = CustomAnalyzer.builder()
@@ -48,6 +48,8 @@ val analyzer = CustomAnalyzer.builder()
     .addTokenFilter("asciiFolding")
     .build()
 ```
+
+Every built-in language analyzer exposes `getDefaultStopSet()` on its companion object (`EnglishAnalyzer.getDefaultStopSet()`, `FrenchAnalyzer.getDefaultStopSet()`, `SmartChineseAnalyzer.getDefaultStopSet()`, `JapaneseAnalyzer.getDefaultStopSet()` alongside `JapaneseAnalyzer.getDefaultStopTags()`, and `PolishAnalyzer.getDefaultStopSet()`, while `UkrainianMorfologikAnalyzer.getDefaultStopwords()` provides the Ukrainian stop set). `StemmerOverrideFilter.StemmerOverrideMap` and `Builder` build shared stemmer override tables, `ConcatenateGraphFilter.toAutomaton(tokens)` converts output tokens into an automaton, `KoMorphData.Morpheme` represents Korean compound sub-morphemes, and `InMemoryJaDictionary` / `InMemoryKoDictionary` expose `getFST()` with `setGraphvizFormatter(...)` on both tokenizers.
 
 ## Invariants and traps
 

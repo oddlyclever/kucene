@@ -15,11 +15,24 @@ public class ShingleFilter(
     private val tokenSeparator: String = DEFAULT_TOKEN_SEPARATOR,
     private val fillerToken: String = DEFAULT_FILLER_TOKEN,
 ) : TokenFilter {
+    private var tokenType: String = DEFAULT_TOKEN_TYPE
+
     init {
         require(maxShingleSize >= 2) { "Max shingle size must be >= 2" }
         require(minShingleSize >= 2) { "Min shingle size must be >= 2" }
         require(minShingleSize <= maxShingleSize) { "Min shingle size must be <= max shingle size" }
     }
+
+    /**
+     * Sets the token type string associated with emitted shingles, matching Lucene's
+     * `ShingleFilter.setTokenType`.
+     */
+    public fun setTokenType(tokenType: String) {
+        this.tokenType = tokenType
+    }
+
+    /** Returns the configured shingle token type string. */
+    public fun getTokenType(): String = tokenType
 
     private class WindowToken(
         val term: String,
@@ -208,5 +221,8 @@ public class ShingleFilter(
 
         /** Default separator inserted between terms in a shingle. */
         public const val DEFAULT_TOKEN_SEPARATOR: String = " "
+
+        /** Default token type string for emitted shingles (`"shingle"`). */
+        public const val DEFAULT_TOKEN_TYPE: String = "shingle"
     }
 }

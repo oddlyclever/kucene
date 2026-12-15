@@ -137,6 +137,12 @@ public class JapaneseIterationMarkCharFilterFactory(
     public fun create(): JapaneseIterationMarkCharFilter =
         JapaneseIterationMarkCharFilter(normalizeKanji = normalizeKanji, normalizeKana = normalizeKana)
 
+    /** Returns a normalizing [JapaneseIterationMarkCharFilter], matching Lucene's `normalize`. */
+    public fun normalize(): JapaneseIterationMarkCharFilter = create()
+
+    /** Normalizes iteration marks in [input] for multi-term queries. */
+    public fun normalize(input: String): String = normalize().filter(input).text
+
     public companion object {
         /** Factory SPI name (`"japaneseIterationMark"`). */
         public const val NAME: String = "japaneseIterationMark"

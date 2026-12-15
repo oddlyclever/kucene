@@ -67,28 +67,32 @@ internal class StempelDataReader(private val bytes: ByteArray) {
  * Big-endian binary writer supporting Java `DataOutput` primitives (including Modified UTF-8)
  * in pure Kotlin Multiplatform code for serializing compiled Stempel stemmer tables.
  */
-internal class StempelDataWriter(initialCapacity: Int = 256) {
+public class StempelDataWriter(initialCapacity: Int = 256) {
     private var buf = ByteArray(initialCapacity)
     private var size: Int = 0
 
-    fun writeBoolean(v: Boolean) {
+    /** Writes a single-byte boolean flag (`1` for `true`, `0` for `false`). */
+    public fun writeBoolean(v: Boolean) {
         writeByte(if (v) 1 else 0)
     }
 
-    fun writeChar(c: Char) {
+    /** Writes a 16-bit big-endian UTF-16 [Char]. */
+    public fun writeChar(c: Char) {
         val code = c.code
         writeByte((code ushr 8) and 0xFF)
         writeByte(code and 0xFF)
     }
 
-    fun writeInt(v: Int) {
+    /** Writes a 32-bit big-endian [Int]. */
+    public fun writeInt(v: Int) {
         writeByte((v ushr 24) and 0xFF)
         writeByte((v ushr 16) and 0xFF)
         writeByte((v ushr 8) and 0xFF)
         writeByte(v and 0xFF)
     }
 
-    fun writeUTF(s: String) {
+    /** Writes [s] prefixed by its 16-bit Modified UTF-8 byte length. */
+    public fun writeUTF(s: String) {
         var utfLen = 0
         for (i in 0 until s.length) {
             val c = s[i].code
@@ -118,7 +122,8 @@ internal class StempelDataWriter(initialCapacity: Int = 256) {
         }
     }
 
-    fun toByteArray(): ByteArray = buf.copyOf(size)
+    /** Returns a copy of the encoded bytes written so far. */
+    public fun toByteArray(): ByteArray = buf.copyOf(size)
 
     private fun writeByte(b: Int) {
         if (size == buf.size) {
@@ -393,7 +398,19 @@ public open class StempelRow {
         return ret
     }
 
-    internal fun store(out: StempelDataWriter) {
+    /** Prints all active `[ch:cell]` entries in this row followed by a newline, matching Lucene's `Row.print`. */
+    public fun print(out: Appendable) {
+        for ((ch, cell) in cells) {
+            out.append("[$ch:$cell]")
+        }
+        out.append('\n')
+    }
+
+    /** Formats [print] output directly as a [String]. */
+    public fun printToString(): String = buildString { print(this) }
+
+    /** Serializes active cells of this row into [out] in Lucene binary row format. */
+    public fun store(out: StempelDataWriter) {
         val active = cells.entries.filter { it.value.cmd >= 0 || it.value.ref >= 0 }
         out.writeInt(active.size)
         for ((ch, e) in active) {
@@ -404,6 +421,9 @@ public open class StempelRow {
             out.writeInt(e.skip)
         }
     }
+
+    /** Serializes this row to a binary byte array via [store]. */
+    public fun store(): ByteArray = StempelDataWriter().also { store(it) }.toByteArray()
 
     internal companion object {
         fun read(reader: StempelDataReader): StempelRow {
@@ -607,7 +627,20 @@ public open class StempelTrie {
         return out.toByteArray()
     }
 
-    internal open fun store(out: StempelDataWriter) {
+    /** Serializes this trie into Lucene's binary format and returns the resulting bytes. */
+    public fun store(): ByteArray = toBytes()
+
+    /** Writes node, command, and cell statistics prefixed by [prefix] to [out], matching `Trie.printInfo`. */
+    public open fun printInfo(out: Appendable, prefix: CharSequence) {
+        out.append("${prefix}nds ${rows.size} cmds ${cmds.size} cells ${getCells()} valcells ${getCellsVal()} pntcells ${getCellsPnt()}\n")
+    }
+
+    /** Formats [printInfo] output with [prefix] as a [String]. */
+    public fun printInfoToString(prefix: CharSequence = ""): String =
+        buildString { printInfo(this, prefix) }
+
+    /** Serializes this trie into [out] in Lucene binary trie format. */
+    public open fun store(out: StempelDataWriter) {
         out.writeBoolean(forward)
         out.writeInt(root)
         out.writeInt(cmds.size)
@@ -710,7 +743,15 @@ public open class StempelMultiTrie : StempelTrie {
         return StempelMultiTrie(forward, this.by, reduced)
     }
 
-    override fun store(out: StempelDataWriter) {
+    /** Appends per-layer trie statistics prefixed by `[index] ` to [out], matching `MultiTrie.printInfo`. */
+    public override fun printInfo(out: Appendable, prefix: CharSequence) {
+        for (i in tries.indices) {
+            tries[i].printInfo(out, "$prefix[${i + 1}] ")
+        }
+    }
+
+    /** Serializes this multi-trie into [out] in Lucene binary multi-trie format. */
+    public override fun store(out: StempelDataWriter) {
         out.writeBoolean(forward)
         out.writeInt(by)
         out.writeInt(tries.size)

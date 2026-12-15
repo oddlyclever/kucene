@@ -318,4 +318,9 @@ public class BengaliAnalyzer(
         }
         return out
     }
+
+    public companion object {
+        /** Returns the default stopword set for [BengaliAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = BengaliStopWords
+    }
 }

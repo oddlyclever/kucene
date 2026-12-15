@@ -157,6 +157,9 @@ public class PersianStemFilter(
 /**
  * Character filter replacing zero-width non-joiner (`U+200C`) characters with ordinary spaces while
  * preserving 1-to-1 character offsets, matching Apache Lucene's `PersianCharFilter`.
+ *
+ * Lucene's `java.io.Reader` `read(char[], int, int)` streaming API is intentionally omitted because
+ * Kucene filters [String] inputs via [filter] (RAD-0002).
  */
 public object PersianCharFilter : CharFilter {
     override fun filter(input: String): FilteredText =
@@ -189,5 +192,10 @@ public class PersianAnalyzer(
             tokens = filter.filter(tokens)
         }
         return tokens
+    }
+
+    public companion object {
+        /** Returns the default stopword set for [PersianAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = PersianStopWords
     }
 }

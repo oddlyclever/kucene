@@ -230,6 +230,9 @@ public class ShingleAnalyzerWrapper(
         fillerToken = fillerToken,
     )
 
+    /** Returns the wrapped delegate [Analyzer], matching Lucene's `DelegatingAnalyzerWrapper.getWrappedAnalyzer`. */
+    public fun getWrappedAnalyzer(fieldName: String): Analyzer = delegate
+
     override fun tokenize(fieldName: String, text: String): List<Token> =
         shingleFilter.filter(delegate.tokenize(fieldName, text))
 }

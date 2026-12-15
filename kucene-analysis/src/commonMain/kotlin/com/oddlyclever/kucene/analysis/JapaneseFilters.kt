@@ -9,7 +9,8 @@ import com.oddlyclever.kucene.Token
  *
  * Sequences of iteration marks are supported cleanly. Illegal iteration marks (such as marks at the
  * beginning of input, immediately following an expanded iteration span, or after full-stop `。`) are
- * preserved verbatim.
+ * preserved verbatim. Intentionally omits streaming `Reader.read(...)` methods per RAD-0002,
+ * operating over strings via [filter].
  */
 public class JapaneseIterationMarkCharFilter(
     public val normalizeKanji: Boolean = NORMALIZE_KANJI_DEFAULT,

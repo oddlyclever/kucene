@@ -34,7 +34,7 @@ public class SynonymMap internal constructor(
      * @property dedup When `true`, duplicate output phrases mapped to the same input phrase are
      *   deduplicated while preserving first-seen order.
      */
-    public class Builder(
+    public open class Builder(
         public val dedup: Boolean = true,
     ) {
         private class MutableEntry {
@@ -91,7 +91,7 @@ public class SynonymMap internal constructor(
         }
 
         /** Compiles added rules into an immutable [SynonymMap]. */
-        public fun build(): SynonymMap {
+        public open fun build(): SynonymMap {
             val root = TrieNode()
             for ((inputWords, mutableEntry) in rules) {
                 var node = root
@@ -117,6 +117,24 @@ public class SynonymMap internal constructor(
     }
 
     /**
+     * Abstract parser for reading structured synonym rule text into a [SynonymMap], matching Apache
+     * Lucene's `org.apache.lucene.analysis.synonym.SynonymMap.Parser`.
+     */
+    public abstract class Parser(
+        dedup: Boolean = true,
+        public val analyzer: Analyzer = WhitespaceAnalyzer,
+    ) : Builder(dedup) {
+        /** Parses [rulesText] and builds a [SynonymMap]. */
+        public abstract fun parse(rulesText: String): SynonymMap
+
+        /**
+         * Analyzes [text] using [analyzer], validating single-word-per-position continuity and
+         * returning the tokenized terms.
+         */
+        public open fun analyze(text: String): List<String> = analyzeSynonymPhrase(analyzer, text)
+    }
+
+    /**
      * Parser for Solr-format synonym rules:
      * - Blank lines and lines starting with `#` are ignored.
      * - Explicit rules (`lhs1, lhs2 => rhs1, rhs2`) replace matched LHS phrases with RHS phrases
@@ -130,10 +148,8 @@ public class SynonymMap internal constructor(
     public class SolrSynonymParser(
         dedup: Boolean = true,
         public val expand: Boolean = true,
-        public val analyzer: Analyzer = WhitespaceAnalyzer,
-    ) {
-        private val builder = Builder(dedup = dedup)
-
+        analyzer: Analyzer = WhitespaceAnalyzer,
+    ) : Parser(dedup = dedup, analyzer = analyzer) {
         /** Parses [rulesText] and adds all rules to this parser's builder. */
         public fun addRules(rulesText: String) {
             val lines = rulesText.split('\n')
@@ -153,11 +169,8 @@ public class SynonymMap internal constructor(
             }
         }
 
-        /** Builds and returns the [SynonymMap] from all rules added so far. */
-        public fun build(): SynonymMap = builder.build()
-
         /** Parses [rulesText] and immediately builds a [SynonymMap]. */
-        public fun parse(rulesText: String): SynonymMap {
+        override fun parse(rulesText: String): SynonymMap {
             addRules(rulesText)
             return build()
         }
@@ -169,30 +182,30 @@ public class SynonymMap internal constructor(
                     "more than one explicit mapping specified on the same line"
                 }
                 val inputStrings = split(sides[0], ",")
-                val inputs = inputStrings.map { analyzeSynonymPhrase(analyzer, unescape(it).trim()) }
+                val inputs = inputStrings.map { analyze(unescape(it).trim()) }
 
                 val outputStrings = split(sides[1], ",")
-                val outputs = outputStrings.map { analyzeSynonymPhrase(analyzer, unescape(it).trim()) }
+                val outputs = outputStrings.map { analyze(unescape(it).trim()) }
 
                 for (inp in inputs) {
                     for (out in outputs) {
-                        builder.add(inp, out, includeOrig = false)
+                        add(inp, out, includeOrig = false)
                     }
                 }
             } else {
                 val inputStrings = split(line, ",")
-                val inputs = inputStrings.map { analyzeSynonymPhrase(analyzer, unescape(it).trim()) }
+                val inputs = inputStrings.map { analyze(unescape(it).trim()) }
                 if (expand) {
                     for (i in inputs.indices) {
                         for (j in inputs.indices) {
                             if (i != j) {
-                                builder.add(inputs[i], inputs[j], includeOrig = true)
+                                add(inputs[i], inputs[j], includeOrig = true)
                             }
                         }
                     }
                 } else {
                     for (i in inputs.indices) {
-                        builder.add(inputs[i], inputs[0], includeOrig = false)
+                        add(inputs[i], inputs[0], includeOrig = false)
                     }
                 }
             }
@@ -255,10 +268,8 @@ public class SynonymMap internal constructor(
     public class WordnetSynonymParser(
         dedup: Boolean = true,
         public val expand: Boolean = true,
-        public val analyzer: Analyzer = WhitespaceAnalyzer,
-    ) {
-        private val builder = Builder(dedup = dedup)
-
+        analyzer: Analyzer = WhitespaceAnalyzer,
+    ) : Parser(dedup = dedup, analyzer = analyzer) {
         /** Parses WordNet Prolog [rulesText] and adds all synset rules to this parser's builder. */
         public fun addRules(rulesText: String) {
             val lines = rulesText.split('\n')
@@ -290,11 +301,8 @@ public class SynonymMap internal constructor(
             addInternal(synset)
         }
 
-        /** Builds and returns the [SynonymMap] from all rules added so far. */
-        public fun build(): SynonymMap = builder.build()
-
         /** Parses [rulesText] and immediately builds a [SynonymMap]. */
-        public fun parse(rulesText: String): SynonymMap {
+        override fun parse(rulesText: String): SynonymMap {
             addRules(rulesText)
             return build()
         }
@@ -306,7 +314,7 @@ public class SynonymMap internal constructor(
                 "missing quoted term in synset line"
             }
             val text = line.substring(openQuote + 1, closeQuote).replace("''", "'")
-            return analyzeSynonymPhrase(analyzer, text)
+            return analyze(text)
         }
 
         private fun addInternal(synset: List<List<String>>) {
@@ -315,13 +323,13 @@ public class SynonymMap internal constructor(
                 for (i in synset.indices) {
                     for (j in synset.indices) {
                         if (i != j) {
-                            builder.add(synset[i], synset[j], includeOrig = true)
+                            add(synset[i], synset[j], includeOrig = true)
                         }
                     }
                 }
             } else {
                 for (i in synset.indices) {
-                    builder.add(synset[i], synset[0], includeOrig = false)
+                    add(synset[i], synset[0], includeOrig = false)
                 }
             }
         }

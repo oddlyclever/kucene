@@ -212,6 +212,12 @@ public class CommonGramsQueryFilter(
     /** Creates a [CommonGramsQueryFilter] reusing the common-word set from [commonGramsFilter]. */
     public constructor(commonGramsFilter: CommonGramsFilter) : this(commonGramsFilter.commonWords)
 
+    /**
+     * Returns `true` if [tokenType] equals [CommonGramsFilter.GRAM_TYPE], matching Lucene's
+     * `CommonGramsQueryFilter.isGramType()`.
+     */
+    public fun isGramType(tokenType: String?): Boolean = tokenType == CommonGramsFilter.GRAM_TYPE
+
     override fun filter(tokens: List<Token>): List<Token> {
         val stream = buildCommonGrams(tokens, commonWords)
         if (stream.isEmpty()) return emptyList()
@@ -369,8 +375,11 @@ public class LengthFilter(
         require(min <= max) { "maximum length ($max) must not be less than minimum length ($min)" }
     }
 
+    /** Returns `true` if [token]'s UTF-16 length is in `min..max`. */
+    public fun accept(token: Token): Boolean = token.term.length in min..max
+
     override fun filter(tokens: List<Token>): List<Token> =
-        tokens.filter { it.term.length in min..max }
+        tokens.filter(::accept)
 }
 
 /**
@@ -386,8 +395,11 @@ public class CodepointCountFilter(
         require(min <= max) { "maximum length ($max) must not be less than minimum length ($min)" }
     }
 
+    /** Returns `true` if [token]'s Unicode code-point count is in `min..max`. */
+    public fun accept(token: Token): Boolean = countUnicodeCodePoints(token.term) in min..max
+
     override fun filter(tokens: List<Token>): List<Token> =
-        tokens.filter { countUnicodeCodePoints(it.term) in min..max }
+        tokens.filter(::accept)
 }
 
 /**
@@ -397,8 +409,11 @@ public class CodepointCountFilter(
 public class KeepWordFilter(
     private val words: Set<String>,
 ) : TokenFilter {
+    /** Returns `true` if [token]'s term is contained in [words]. */
+    public fun accept(token: Token): Boolean = token.term in words
+
     override fun filter(tokens: List<Token>): List<Token> =
-        tokens.filter { it.term in words }
+        tokens.filter(::accept)
 }
 
 /**
@@ -673,13 +688,7 @@ public object ScandinavianFoldingFilter : TokenFilter {
  * Digraph foldings supported by [ScandinavianNormalizer] and [ScandinavianNormalizationFilter],
  * matching Lucene's `ScandinavianNormalizer.Foldings`.
  */
-public enum class ScandinavianFolding {
-    AA,
-    AO,
-    AE,
-    OE,
-    OO,
-}
+public typealias ScandinavianFolding = ScandinavianNormalizer.Foldings
 
 /**
  * Normalizes interchangeable Scandinavian characters (`äÄöÖ` and folded `aa`/`ao`/`ae`/`oe`/`oo`
@@ -687,8 +696,19 @@ public enum class ScandinavianFolding {
  * `org.apache.lucene.analysis.miscellaneous.ScandinavianNormalizer`.
  */
 public class ScandinavianNormalizer(
-    public val foldings: Set<ScandinavianFolding> = ALL_FOLDINGS,
+    public val foldings: Set<Foldings> = ALL_FOLDINGS,
 ) {
+    /**
+     * Digraph foldings supported by [ScandinavianNormalizer], matching Lucene's
+     * `ScandinavianNormalizer.Foldings`.
+     */
+    public enum class Foldings {
+        AA,
+        AO,
+        AE,
+        OE,
+        OO,
+    }
     /**
      * Normalizes `buffer[0 until length]` in place and returns the updated buffer length.
      */

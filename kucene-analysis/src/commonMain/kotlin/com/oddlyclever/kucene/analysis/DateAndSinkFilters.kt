@@ -25,9 +25,12 @@ public class DateRecognizerFilter(
         lenient: Boolean = false,
     ) : this(matcher = { term -> matchesPattern(term, pattern, lenient) })
 
+    /** Returns `true` if [token] matches the configured date pattern, matching Lucene's `FilteringTokenFilter.accept`. */
+    public fun accept(token: Token): Boolean = matcher(token.term)
+
     override fun filter(tokens: List<Token>): List<Token> {
         if (tokens.isEmpty()) return emptyList()
-        return tokens.filter { matcher(it.term) }
+        return tokens.filter(::accept)
     }
 
     /**
@@ -35,7 +38,7 @@ public class DateRecognizerFilter(
      */
     public fun filterAttributed(tokens: List<AttributedToken>): List<AttributedToken> {
         if (tokens.isEmpty()) return emptyList()
-        return tokens.filter { matcher(it.token.term) }
+        return tokens.filter { accept(it.token) }
     }
 
     public companion object {
@@ -280,6 +283,16 @@ public class TeeSinkTokenFilter : TokenFilter {
     public fun reset() {
         cachedTokens = emptyList()
         cachedAttributed = emptyList()
+    }
+
+    /** Captures all [tokens] into this tee for downstream sinks without returning a stream. */
+    public fun consumeAllTokens(tokens: List<Token>) {
+        filter(tokens)
+    }
+
+    /** Captures all attributed [tokens] into this tee for downstream sinks. */
+    public fun consumeAllAttributedTokens(tokens: List<AttributedToken>) {
+        filterAttributed(tokens)
     }
 
     override fun filter(tokens: List<Token>): List<Token> {

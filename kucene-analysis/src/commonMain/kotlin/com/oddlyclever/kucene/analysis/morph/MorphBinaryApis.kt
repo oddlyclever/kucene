@@ -1,5 +1,8 @@
 package com.oddlyclever.kucene.analysis.morph
 
+import com.oddlyclever.kucene.store.ByteBuffersDataOutput
+import com.oddlyclever.kucene.store.DataOutput
+
 /** Alias for [MorphDictionary] matching `org.apache.lucene.analysis.morph.Dictionary`. */
 public typealias Dictionary<T> = MorphDictionary<T>
 
@@ -159,6 +162,51 @@ public abstract class BinaryDictionaryWriter<T : BinaryDictionary<out MorphData>
 
     /** Returns the compiled binary dictionary entry byte array. */
     public fun toDictionaryBytes(): ByteArray = entryWriter.toByteArray()
+
+    /**
+     * Serializes the compiled dictionary buffer, target map, and POS dictionary into [dictOut],
+     * [targetMapOut], and [posDictOut], matching Apache Lucene's `BinaryDictionaryWriter.write`.
+     */
+    public fun write(
+        dictOut: DataOutput,
+        targetMapOut: DataOutput,
+        posDictOut: DataOutput,
+    ) {
+        val dictBytes = toDictionaryBytes()
+        dictOut.writeVInt(dictBytes.size)
+        dictOut.writeBytes(dictBytes, 0, dictBytes.size)
+
+        val (offsets, flat) = buildTargetMap()
+        val numSourceIds = (offsets.size - 1).coerceAtLeast(0)
+        targetMapOut.writeVInt(flat.size)
+        targetMapOut.writeVInt(numSourceIds)
+        var prev = 0
+        var sourceId = 0
+        for (ofs in flat.indices) {
+            val value = flat[ofs]
+            val delta = value - prev
+            if (sourceId < numSourceIds && ofs == offsets[sourceId]) {
+                targetMapOut.writeVInt((delta shl 1) or 0x01)
+                sourceId++
+            } else {
+                targetMapOut.writeVInt(delta shl 1)
+            }
+            prev += delta
+        }
+
+        val posList = entryWriter.posDictionarySnapshot()
+        posDictOut.writeVInt(posList.size)
+        for (pos in posList) {
+            posDictOut.writeString(pos)
+        }
+    }
+
+    /** Convenience overload writing only the binary dictionary buffer bytes into [out]. */
+    public fun write(out: DataOutput) {
+        val dictBytes = toDictionaryBytes()
+        out.writeVInt(dictBytes.size)
+        out.writeBytes(dictBytes, 0, dictBytes.size)
+    }
 }
 
 /**
@@ -170,6 +218,13 @@ public class CharacterDefinitionWriter(
     private val classCount: Int,
     private val lookupCharacterClass: (String) -> Byte,
 ) {
+    /** Creates a [CharacterDefinitionWriter] backed by [CharacterDefinition.LookupCharacterClass]. */
+    public constructor(
+        defaultClassId: Byte,
+        classCount: Int,
+        lookupCharacterClass: CharacterDefinition.LookupCharacterClass,
+    ) : this(defaultClassId, classCount, lookupCharacterClass::lookupCharacterClass)
+
     private val builder = CharacterDefinition.Builder(classCount = classCount, defaultClass = defaultClassId)
 
     /** Assigns the character class named [characterClassName] to BMP [codePoint]. */
@@ -188,6 +243,43 @@ public class CharacterDefinitionWriter(
 
     /** Builds the resulting [CharacterDefinition]. */
     public fun build(): CharacterDefinition = builder.build()
+
+    /**
+     * Serializes the character category table and invoke/group flags to [out], matching Apache
+     * Lucene's `CharacterDefinitionWriter.write`.
+     */
+    public fun write(out: DataOutput) {
+        val def = build()
+        val invokeBytes = ByteArray(0x10000)
+        for (cp in 0 until 0x10000) {
+            val ch = cp.toChar()
+            out.writeByte(def.getCharacterClass(ch))
+            invokeBytes[cp] = if (def.isInvoke(ch)) 1 else 0
+        }
+        out.writeVInt(def.classCount)
+        // Encode per-class flags by sampling invoke/group across the first occurrence or zero-based class table.
+        val classInvoke = BooleanArray(def.classCount)
+        val classGroup = BooleanArray(def.classCount)
+        for (cp in 0 until 0x10000) {
+            val ch = cp.toChar()
+            val cls = def.getCharacterClass(ch).toInt() and 0xFF
+            if (cls < def.classCount) {
+                if (def.isInvoke(ch)) classInvoke[cls] = true
+                if (def.isGroup(ch)) classGroup[cls] = true
+            }
+        }
+        for (i in 0 until def.classCount) {
+            val b = ((if (classInvoke[i]) 1 else 0) or (if (classGroup[i]) 2 else 0)).toByte()
+            out.writeByte(b)
+        }
+    }
+
+    /** Serializes this character definition table into a fresh [ByteArray]. */
+    public fun write(): ByteArray {
+        val out = ByteBuffersDataOutput()
+        write(out)
+        return out.toArrayCopy()
+    }
 }
 
 /**
@@ -217,5 +309,30 @@ public class ConnectionCostsWriter(
                 }
             }
         }
+    }
+
+    /**
+     * Serializes dimensions and transition costs into [out] using delta VInt encoding, matching
+     * Apache Lucene's `ConnectionCostsWriter.write`.
+     */
+    public fun write(out: DataOutput) {
+        out.writeVInt(forwardSize)
+        out.writeVInt(backwardSize)
+        var last = 0
+        for (b in 0 until backwardSize) {
+            for (f in 0 until forwardSize) {
+                val cost = costs[b * forwardSize + f].toInt()
+                val delta = cost - last
+                out.writeZInt(delta)
+                last = cost
+            }
+        }
+    }
+
+    /** Serializes this connection costs table into a fresh [ByteArray]. */
+    public fun write(): ByteArray {
+        val out = ByteBuffersDataOutput()
+        write(out)
+        return out.toArrayCopy()
     }
 }

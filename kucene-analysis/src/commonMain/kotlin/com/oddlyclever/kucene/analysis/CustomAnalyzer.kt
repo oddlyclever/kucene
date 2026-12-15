@@ -4,6 +4,11 @@ import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.StandardAnalyzer
 import com.oddlyclever.kucene.Token
 import com.oddlyclever.kucene.analysis.cn.smart.HMMChineseTokenizerFactory
+import com.oddlyclever.kucene.analysis.snowball.SnowballPorterFilterFactory
+import com.oddlyclever.kucene.store.ClasspathResourceLoader
+import com.oddlyclever.kucene.store.ResourceLoader
+import com.oddlyclever.kucene.store.ResourceLoaderAware
+import com.oddlyclever.kucene.store.Version
 
 /**
  * Configurable [Analyzer] pipeline composed via [CustomAnalyzer.builder] from optional
@@ -16,27 +21,119 @@ public class CustomAnalyzer internal constructor(
     public val tokenFilters: List<TokenFilter>,
     public val positionIncrementGap: Int = 0,
     public val offsetGap: Int = 1,
+    private val charFilterFactoryList: List<CharFilterFactory> = charFilters.map { AdapterCharFilterFactory(it) },
+    private val tokenizerFactoryInstance: TokenizerFactory = AdapterTokenizerFactory(tokenizer),
+    private val tokenFilterFactoryList: List<TokenFilterFactory> = tokenFilters.map { AdapterTokenFilterFactory(it) },
+    /** Optional default Lucene match version configured via [Builder.withDefaultMatchVersion]. */
+    public val defaultMatchVersion: Version? = null,
 ) : Analyzer {
+    private class AdapterCharFilterFactory(private val instance: CharFilter) : CharFilterFactory() {
+        override fun create(): CharFilter = instance
+    }
+
+    private class AdapterTokenizerFactory(private val instance: Analyzer) : TokenizerFactory() {
+        override fun create(): Analyzer = instance
+    }
+
+    private class AdapterTokenFilterFactory(private val instance: TokenFilter) : TokenFilterFactory() {
+        override fun create(): TokenFilter = instance
+    }
+
     private val chain = AnalyzerChain(charFilters, tokenizer, tokenFilters)
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
 
+    /** Returns the configured [CharFilterFactory] chain backing this analyzer. */
+    public fun getCharFilterFactories(): List<CharFilterFactory> = charFilterFactoryList
+
+    /** Returns the [TokenizerFactory] backing this analyzer. */
+    public fun getTokenizerFactory(): TokenizerFactory = tokenizerFactoryInstance
+
+    /** Returns the configured [TokenFilterFactory] chain backing this analyzer. */
+    public fun getTokenFilterFactories(): List<TokenFilterFactory> = tokenFilterFactoryList
+
+    /**
+     * Normalizes [text] for [fieldName] without tokenization by running each char filter's and token
+     * filter's `normalize()` hook, matching Apache Lucene's `Analyzer.normalize` / `CustomAnalyzer`.
+     */
+    public fun normalize(fieldName: String, text: String): String {
+        var currentText = text
+        for (factory in charFilterFactoryList) {
+            currentText = factory.normalize().filter(currentText).text
+        }
+        var tokens = listOf(Token(term = currentText, position = 0, startOffset = 0, endOffset = currentText.length))
+        for (factory in tokenFilterFactoryList) {
+            tokens = factory.normalize().filter(tokens)
+        }
+        return when (tokens.size) {
+            0 -> ""
+            1 -> tokens[0].term
+            else -> tokens.joinToString("") { it.term }
+        }
+    }
+
     /** Fluent builder for constructing a [CustomAnalyzer]. */
-    public class Builder {
+    public class Builder internal constructor(
+        private val resourceLoader: ResourceLoader = ClasspathResourceLoader(),
+        private val autoInform: Boolean = false,
+    ) {
+        public constructor() : this(ClasspathResourceLoader(), autoInform = false)
+
         private val charFilterList = ArrayList<CharFilter>()
+        private val charFilterFactories = ArrayList<CharFilterFactory>()
         private var configuredTokenizer: Analyzer? = null
+        private var configuredTokenizerFactory: TokenizerFactory? = null
         private val tokenFilterList = ArrayList<TokenFilter>()
+        private val tokenFilterFactories = ArrayList<TokenFilterFactory>()
         private var posIncGap: Int = 0
         private var offGap: Int = 1
+        private var defaultMatchVer: Version? = null
+        private var componentsAdded: Boolean = false
+
+        private fun applyDefaultsAndInform(params: Map<String, String>): Map<String, String> {
+            val v = defaultMatchVer
+            return if (v != null && "luceneMatchVersion" !in params) {
+                params + ("luceneMatchVersion" to v.toString())
+            } else {
+                params
+            }
+        }
+
+        private fun <T> maybeInform(factory: T): T {
+            if (autoInform && factory is ResourceLoaderAware) {
+                factory.inform(resourceLoader)
+            }
+            return factory
+        }
+
+        /**
+         * Sets the default Lucene version applied when factories omit `luceneMatchVersion`. Must be
+         * called before adding any tokenizer, char filter, or token filter.
+         */
+        public fun withDefaultMatchVersion(version: Version): Builder = apply {
+            if (componentsAdded) {
+                throw IllegalStateException(
+                    "You may only set the default match version before adding tokenizers, " +
+                        "char filters, or token filters.",
+                )
+            }
+            defaultMatchVer = version
+        }
 
         /** Sets the tokenizer [Analyzer] directly. */
         public fun withTokenizer(tokenizer: Analyzer): Builder = apply {
             configuredTokenizer = tokenizer
+            configuredTokenizerFactory = AdapterTokenizerFactory(tokenizer)
+            componentsAdded = true
         }
 
         /** Sets the tokenizer by factory [name] and parameter map [params]. */
         public fun withTokenizer(name: String, params: Map<String, String> = emptyMap()): Builder = apply {
-            configuredTokenizer = createTokenizer(name, params)
+            val effectiveParams = applyDefaultsAndInform(params)
+            val factory = maybeInform(createTokenizerFactory(name, effectiveParams))
+            configuredTokenizerFactory = factory
+            configuredTokenizer = factory.create()
+            componentsAdded = true
         }
 
         /** Sets the tokenizer by factory [name] and `key to value` [params]. */
@@ -46,11 +143,17 @@ public class CustomAnalyzer internal constructor(
         /** Appends a pre-tokenization [charFilter] directly. */
         public fun addCharFilter(charFilter: CharFilter): Builder = apply {
             charFilterList.add(charFilter)
+            charFilterFactories.add(AdapterCharFilterFactory(charFilter))
+            componentsAdded = true
         }
 
         /** Appends a pre-tokenization [CharFilter] by factory [name] and [params]. */
         public fun addCharFilter(name: String, params: Map<String, String> = emptyMap()): Builder = apply {
-            charFilterList.add(createCharFilter(name, params))
+            val effectiveParams = applyDefaultsAndInform(params)
+            val factory = maybeInform(createCharFilterFactory(name, effectiveParams))
+            charFilterFactories.add(factory)
+            charFilterList.add(factory.create())
+            componentsAdded = true
         }
 
         /** Appends a pre-tokenization [CharFilter] by factory [name] and `key to value` [params]. */
@@ -60,11 +163,25 @@ public class CustomAnalyzer internal constructor(
         /** Appends a [TokenFilter] directly. */
         public fun addTokenFilter(filter: TokenFilter): Builder = apply {
             tokenFilterList.add(filter)
+            tokenFilterFactories.add(AdapterTokenFilterFactory(filter))
+            componentsAdded = true
+        }
+
+        /** Appends a [TokenFilterFactory] directly (running [ResourceLoaderAware.inform] if applicable). */
+        public fun addTokenFilter(factory: TokenFilterFactory): Builder = apply {
+            maybeInform(factory)
+            tokenFilterFactories.add(factory)
+            tokenFilterList.add(factory.create())
+            componentsAdded = true
         }
 
         /** Appends a [TokenFilter] by factory [name] and [params]. */
         public fun addTokenFilter(name: String, params: Map<String, String> = emptyMap()): Builder = apply {
-            tokenFilterList.add(createTokenFilter(name, params))
+            val effectiveParams = applyDefaultsAndInform(params)
+            val factory = maybeInform(createTokenFilterFactory(name, effectiveParams))
+            tokenFilterFactories.add(factory)
+            tokenFilterList.add(factory.create())
+            componentsAdded = true
         }
 
         /** Appends a [TokenFilter] by factory [name] and `key to value` [params]. */
@@ -78,6 +195,31 @@ public class CustomAnalyzer internal constructor(
         /** Begins a conditional block applying inner filters only when `token.term` matches [predicate]. */
         public fun whenTerm(predicate: (String) -> Boolean): ConditionBuilder =
             ConditionBuilder(this) { token -> predicate(token.term) }
+
+        /** Begins a conditional block driven by a [ConditionalTokenFilterFactory] identified by [name]. */
+        public fun `when`(name: String, params: Map<String, String> = emptyMap()): ConditionBuilder {
+            val effectiveParams = applyDefaultsAndInform(params)
+            val factory = when (normalizeFactoryName(name)) {
+                "protectedterm" -> ProtectedTermFilterFactory(effectiveParams)
+                "conditional" -> ConditionalTokenFilterFactory(effectiveParams)
+                else -> throw IllegalArgumentException(
+                    "TokenFilterFactory $name is not a ConditionalTokenFilterFactory",
+                )
+            }
+            return `when`(factory)
+        }
+
+        /** Begins a conditional block driven by a [ConditionalTokenFilterFactory] identified by [name]. */
+        public fun `when`(name: String, vararg params: Pair<String, String>): ConditionBuilder =
+            `when`(name, params.toMap())
+
+        /** Begins a conditional block driven by [factory]. */
+        public fun `when`(factory: ConditionalTokenFilterFactory): ConditionBuilder =
+            ConditionBuilder(this, factory)
+
+        /** Begins a conditional block applying inner filters only when [predicate] matches each token. */
+        public fun `when`(predicate: (Token) -> Boolean): ConditionBuilder =
+            ConditionBuilder(this, predicate)
 
         /** Sets the configured multi-value [positionIncrementGap] metadata (must be `>= 0`). */
         public fun withPositionIncrementGap(gap: Int): Builder = apply {
@@ -96,25 +238,46 @@ public class CustomAnalyzer internal constructor(
             val tok = checkNotNull(configuredTokenizer) {
                 "You have to set at least a tokenizer before building CustomAnalyzer"
             }
+            val tokFactory = configuredTokenizerFactory ?: AdapterTokenizerFactory(tok)
             return CustomAnalyzer(
                 charFilters = charFilterList.toList(),
                 tokenizer = tok,
                 tokenFilters = tokenFilterList.toList(),
                 positionIncrementGap = posIncGap,
                 offsetGap = offGap,
+                charFilterFactoryList = charFilterFactories.toList(),
+                tokenizerFactoryInstance = tokFactory,
+                tokenFilterFactoryList = tokenFilterFactories.toList(),
+                defaultMatchVersion = defaultMatchVer,
             )
         }
 
-        /** Conditional filter chain builder opened via [whenToken] or [whenTerm]. */
+        /** Conditional filter chain builder opened via [whenToken], [whenTerm], or [when]. */
         public class ConditionBuilder internal constructor(
             private val parent: Builder,
-            private val predicate: (Token) -> Boolean,
+            private val predicate: ((Token) -> Boolean)? = null,
+            private val conditionalFactory: ConditionalTokenFilterFactory? = null,
         ) {
+            internal constructor(parent: Builder, predicate: (Token) -> Boolean) :
+                this(parent, predicate, null)
+
+            internal constructor(parent: Builder, factory: ConditionalTokenFilterFactory) :
+                this(parent, null, factory)
+
             private val innerFilters = ArrayList<TokenFilter>()
+            private val innerFactories = ArrayList<TokenFilterFactory>()
 
             /** Appends a conditional [TokenFilter]. */
             public fun addTokenFilter(filter: TokenFilter): ConditionBuilder = apply {
                 innerFilters.add(filter)
+                innerFactories.add(AdapterTokenFilterFactory(filter))
+            }
+
+            /** Appends a conditional [TokenFilterFactory]. */
+            public fun addTokenFilter(factory: TokenFilterFactory): ConditionBuilder = apply {
+                parent.maybeInform(factory)
+                innerFactories.add(factory)
+                innerFilters.add(factory.create())
             }
 
             /** Appends a conditional [TokenFilter] resolved by factory [name] and [params]. */
@@ -122,7 +285,9 @@ public class CustomAnalyzer internal constructor(
                 name: String,
                 params: Map<String, String> = emptyMap(),
             ): ConditionBuilder = apply {
-                innerFilters.add(createTokenFilter(name, params))
+                val factory = parent.maybeInform(createTokenFilterFactory(name, parent.applyDefaultsAndInform(params)))
+                innerFactories.add(factory)
+                innerFilters.add(factory.create())
             }
 
             /** Appends a conditional [TokenFilter] resolved by factory [name] and `key to value` [params]. */
@@ -133,6 +298,12 @@ public class CustomAnalyzer internal constructor(
 
             /** Closes the conditional block and wraps all inner filters via [ConditionalTokenFilter]. */
             public fun endwhen(): Builder {
+                val fac = conditionalFactory
+                if (fac != null) {
+                    fac.setInnerFactories(innerFactories)
+                    parent.addTokenFilter(fac)
+                    return parent
+                }
                 val pipeline = innerFilters.toList()
                 val combined = TokenFilter { tokens ->
                     var current = tokens
@@ -141,7 +312,7 @@ public class CustomAnalyzer internal constructor(
                     }
                     current
                 }
-                parent.tokenFilterList.add(ConditionalTokenFilter(combined, predicate))
+                parent.addTokenFilter(ConditionalTokenFilter(combined, predicate!!))
                 return parent
             }
         }
@@ -151,8 +322,92 @@ public class CustomAnalyzer internal constructor(
         /** Creates a new [Builder] for assembling a [CustomAnalyzer]. */
         public fun builder(): Builder = Builder()
 
+        /** Creates a new [Builder] resolving resources via [loader]. */
+        public fun builder(loader: ResourceLoader): Builder = Builder(loader, autoInform = true)
+
+        /** Creates a new [Builder] resolving resources via [loader]. */
+        public fun builder(loader: FilesystemResourceLoader): Builder =
+            Builder(loader.asResourceLoader(), autoInform = true)
+
         private fun normalizeFactoryName(name: String): String =
             name.trim().lowercase().removeSuffix("factory").replace("_", "")
+
+        internal fun createTokenizerFactory(name: String, params: Map<String, String>): TokenizerFactory {
+            val withoutVersion = params.filterKeys { it != "luceneMatchVersion" }
+            return when (normalizeFactoryName(name)) {
+                "standard" -> StandardTokenizerFactory(withoutVersion)
+                "whitespace" -> WhitespaceTokenizerFactory(withoutVersion)
+                "keyword" -> KeywordTokenizerFactory(withoutVersion)
+                "letter" -> LetterTokenizerFactory(withoutVersion)
+                "classic" -> ClassicTokenizerFactory(withoutVersion)
+                "uax29urlemail" -> UAX29URLEmailTokenizerFactory(withoutVersion)
+                "ngram" -> NGramTokenizerFactory(withoutVersion)
+                "edgengram" -> EdgeNGramTokenizerFactory(withoutVersion)
+                "pathhierarchy" -> PathHierarchyTokenizerFactory(withoutVersion)
+                "pattern" -> PatternTokenizerFactory(withoutVersion)
+                "simplepattern" -> SimplePatternTokenizerFactory(withoutVersion)
+                "simplepatternsplit" -> SimplePatternSplitTokenizerFactory(withoutVersion)
+                "wikipedia" -> WikipediaTokenizerFactory(withoutVersion)
+                "thai" -> ThaiTokenizerFactory(withoutVersion)
+                "hmmchinese" -> AdapterTokenizerFactory(HMMChineseTokenizerFactory(withoutVersion).create())
+                else -> AdapterTokenizerFactory(createTokenizer(name, withoutVersion))
+            }
+        }
+
+        internal fun createCharFilterFactory(name: String, params: Map<String, String>): CharFilterFactory {
+            val withoutVersion = params.filterKeys { it != "luceneMatchVersion" }
+            return when (normalizeFactoryName(name)) {
+                "htmlstrip" -> HTMLStripCharFilterFactory(withoutVersion)
+                "mapping" -> MappingCharFilterFactory(withoutVersion)
+                "patternreplace" -> PatternReplaceCharFilterFactory(withoutVersion)
+                "thai", "thaichar" -> ThaiCharFilterFactory(withoutVersion)
+                "cjkwidth" -> CJKWidthCharFilterFactory(withoutVersion)
+                "persian", "persianchar" -> PersianCharFilterFactory(withoutVersion)
+                else -> AdapterCharFilterFactory(createCharFilter(name, withoutVersion))
+            }
+        }
+
+        internal fun createTokenFilterFactory(name: String, params: Map<String, String>): TokenFilterFactory {
+            val withoutVersion = params.filterKeys { it != "luceneMatchVersion" }
+            return when (normalizeFactoryName(name)) {
+                "lowercase" -> LowerCaseFilterFactory(withoutVersion)
+                "casefolding" -> CaseFoldingFilterFactory(withoutVersion)
+                "uppercase" -> UpperCaseFilterFactory(withoutVersion)
+                "stop" -> StopFilterFactory(withoutVersion)
+                "asciifolding" -> ASCIIFoldingFilterFactory(withoutVersion)
+                "trim" -> TrimFilterFactory(withoutVersion)
+                "decimaldigit" -> DecimalDigitFilterFactory(withoutVersion)
+                "cjkwidth" -> CJKWidthFilterFactory(withoutVersion)
+                "arabicnormalization" -> ArabicNormalizationFilterFactory(withoutVersion)
+                "bengalinormalization" -> BengaliNormalizationFilterFactory(withoutVersion)
+                "germannormalization" -> GermanNormalizationFilterFactory(withoutVersion)
+                "greeklowercase" -> GreekLowerCaseFilterFactory(withoutVersion)
+                "hindinormalization" -> HindiNormalizationFilterFactory(withoutVersion)
+                "indicnormalization" -> IndicNormalizationFilterFactory(withoutVersion)
+                "irishlowercase" -> IrishLowerCaseFilterFactory(withoutVersion)
+                "norwegiannormalization" -> NorwegianNormalizationFilterFactory(withoutVersion)
+                "persiannormalization" -> PersianNormalizationFilterFactory(withoutVersion)
+                "romaniannormalization" -> RomanianNormalizationFilterFactory(withoutVersion)
+                "serbiannormalization" -> SerbianNormalizationFilterFactory(withoutVersion)
+                "soraninormalization" -> SoraniNormalizationFilterFactory(withoutVersion)
+                "telugunormalization" -> TeluguNormalizationFilterFactory(withoutVersion)
+                "thainormalization" -> ThaiNormalizationFilterFactory(withoutVersion)
+                "turkishlowercase" -> TurkishLowerCaseFilterFactory(withoutVersion)
+                "elision" -> ElisionFilterFactory(withoutVersion)
+                "scandinavianfolding" -> ScandinavianFoldingFilterFactory(withoutVersion)
+                "scandinaviannormalization" -> ScandinavianNormalizationFilterFactory(withoutVersion)
+                "length" -> LengthFilterFactory(withoutVersion)
+                "codepointcount" -> CodepointCountFilterFactory(withoutVersion)
+                "keepword" -> KeepWordFilterFactory(withoutVersion)
+                "keywordmarker" -> KeywordMarkerFilterFactory(withoutVersion)
+                "stemmeroverride" -> StemmerOverrideFilterFactory(withoutVersion)
+                "worddelimiter" -> WordDelimiterFilterFactory(withoutVersion)
+                "worddelimitergraph" -> WordDelimiterGraphFilterFactory(withoutVersion)
+                "type" -> TypeTokenFilterFactory(withoutVersion)
+                "snowball", "snowballporter" -> SnowballPorterFilterFactory(withoutVersion)
+                else -> AdapterTokenFilterFactory(createTokenFilter(name, withoutVersion))
+            }
+        }
 
         private fun intParam(params: Map<String, String>, key: String, default: Int): Int {
             val raw = params[key] ?: return default

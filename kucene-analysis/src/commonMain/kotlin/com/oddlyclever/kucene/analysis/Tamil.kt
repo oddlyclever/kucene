@@ -1004,4 +1004,9 @@ public class TamilAnalyzer(
         }
         return out
     }
+
+    public companion object {
+        /** Returns the default stopword set for [TamilAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = TamilStopWords
+    }
 }

@@ -394,7 +394,8 @@ public class StempelFilter(
  * [StempelFilter], matching Apache Lucene's `PolishAnalyzer`.
  *
  * Because compiled Polish Stempel tables (`stemmer_20000.tbl`) are ~2.2 MB binary files, callers
- * supply the table via [StempelTrie] or raw [ByteArray] bytes.
+ * supply the table via [StempelTrie] or raw [ByteArray] bytes (Lucene's `getDefaultTable()` is
+ * intentionally omitted for unbundled table data).
  */
 public class PolishAnalyzer(
     stemTable: StempelTrie,
@@ -416,4 +417,9 @@ public class PolishAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default Polish stop-word set, matching Lucene's `PolishAnalyzer.getDefaultStopSet()`. */
+        public fun getDefaultStopSet(): Set<String> = PolishStopWords
+    }
 }

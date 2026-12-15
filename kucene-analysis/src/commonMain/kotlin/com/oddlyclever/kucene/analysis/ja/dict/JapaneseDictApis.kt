@@ -3,17 +3,33 @@ package com.oddlyclever.kucene.analysis.ja.dict
 import com.oddlyclever.kucene.analysis.CSVUtil
 import com.oddlyclever.kucene.analysis.InMemoryJaDictionary
 import com.oddlyclever.kucene.analysis.InMemoryJaUnknownDictionary
+import com.oddlyclever.kucene.analysis.JapaneseCharacterDefinition
 import com.oddlyclever.kucene.analysis.JapaneseToStringUtil
 import com.oddlyclever.kucene.analysis.JapaneseUserDictionary
 import com.oddlyclever.kucene.analysis.morph.MorphPrefixMatcher
 
+/** Character category table alias matching `org.apache.lucene.analysis.ja.dict.CharacterDefinition`. */
+public typealias CharacterDefinition = JapaneseCharacterDefinition
+
+/** Japanese morphological attribute contract alias matching `org.apache.lucene.analysis.ja.dict.JaMorphData`. */
+public typealias JaMorphData = com.oddlyclever.kucene.analysis.JaMorphData
+
 /** Romanization utility alias matching `org.apache.lucene.analysis.ja.dict.ToStringUtil`. */
 public typealias ToStringUtil = JapaneseToStringUtil
 
-/** Japanese system dictionary alias matching `org.apache.lucene.analysis.ja.dict.TokenInfoDictionary`. */
+/**
+ * Japanese system dictionary alias matching `org.apache.lucene.analysis.ja.dict.TokenInfoDictionary`.
+ *
+ * Intentionally omits static `getInstance()` because Kucene does not bundle the multi-MB IPADIC
+ * binary tables; build instances via [DictionaryBuilder] or [InMemoryJaDictionary.Builder].
+ */
 public typealias TokenInfoDictionary = InMemoryJaDictionary
 
-/** Japanese unknown dictionary alias matching `org.apache.lucene.analysis.ja.dict.UnknownDictionary`. */
+/**
+ * Japanese unknown dictionary alias matching `org.apache.lucene.analysis.ja.dict.UnknownDictionary`.
+ *
+ * Intentionally omits static `getInstance()` for unbundled IPADIC data.
+ */
 public typealias UnknownDictionary = InMemoryJaUnknownDictionary
 
 /** Japanese user dictionary alias matching `org.apache.lucene.analysis.ja.dict.UserDictionary`. */

@@ -2,6 +2,10 @@ package com.oddlyclever.kucene.analysis.snowball
 
 import com.oddlyclever.kucene.analysis.SnowballFilter
 import com.oddlyclever.kucene.analysis.TokenFilter
+import com.oddlyclever.kucene.analysis.TokenFilterFactory
+import com.oddlyclever.kucene.analysis.snowball.ext.*
+import com.oddlyclever.kucene.store.ResourceLoader
+import com.oddlyclever.kucene.store.ResourceLoaderAware
 
 /** Alias for [com.oddlyclever.kucene.analysis.Among] matching `org.tartarus.snowball.Among`. */
 public typealias Among = com.oddlyclever.kucene.analysis.Among
@@ -72,28 +76,32 @@ public abstract class SnowballStemmer internal constructor(
  */
 public class SnowballPorterFilterFactory(
     args: Map<String, String> = emptyMap(),
-) {
+) : TokenFilterFactory(args), ResourceLoaderAware {
     /** Configured Snowball language name (defaults to `"English"`). */
-    public val language: String
+    public val language: String = get("language")?.trim()?.takeIf { it.isNotEmpty() } ?: "English"
+
+    private val protectedWordFiles: String? = get("protected")
 
     /** Optional set of protected words excluded from stemming. */
-    public val protectedWords: Set<String>
+    public var protectedWords: Set<String> = protectedWordFiles
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.toSet()
+        ?: emptySet()
+        private set
 
     init {
-        val remaining = args.toMutableMap()
-        language = remaining.remove("language")?.trim()?.takeIf { it.isNotEmpty() } ?: "English"
-        val rawProtected = remaining.remove("protected")
-        protectedWords = rawProtected
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            ?.toSet()
-            ?: emptySet()
-        require(remaining.isEmpty()) { "Unknown parameters: $remaining" }
+        ensureNoUnknownArgs()
+    }
+
+    override fun inform(loader: ResourceLoader) {
+        val files = protectedWordFiles ?: return
+        protectedWords = getWordSet(loader, files, false)
     }
 
     /** Creates a [SnowballFilter] configured with [language] and [protectedWords]. */
-    public fun create(): TokenFilter = SnowballFilter(name = language, exclusions = protectedWords)
+    override fun create(): TokenFilter = SnowballFilter(name = language, exclusions = protectedWords)
 
     public companion object {
         /** Factory SPI name (`"snowballPorter"`). */

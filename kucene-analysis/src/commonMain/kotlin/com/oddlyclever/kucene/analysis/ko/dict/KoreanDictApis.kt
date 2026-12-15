@@ -3,14 +3,30 @@ package com.oddlyclever.kucene.analysis.ko.dict
 import com.oddlyclever.kucene.analysis.CSVUtil
 import com.oddlyclever.kucene.analysis.InMemoryKoDictionary
 import com.oddlyclever.kucene.analysis.InMemoryKoUnknownDictionary
+import com.oddlyclever.kucene.analysis.KoreanCharacterDefinition
 import com.oddlyclever.kucene.analysis.KoreanPOS
 import com.oddlyclever.kucene.analysis.KoreanUserDictionary
 import com.oddlyclever.kucene.analysis.morph.MorphPrefixMatcher
 
-/** Korean system dictionary alias matching `org.apache.lucene.analysis.ko.dict.TokenInfoDictionary`. */
+/** Character category table alias matching `org.apache.lucene.analysis.ko.dict.CharacterDefinition`. */
+public typealias CharacterDefinition = KoreanCharacterDefinition
+
+/** Korean morphological attribute contract alias matching `org.apache.lucene.analysis.ko.dict.KoMorphData`. */
+public typealias KoMorphData = com.oddlyclever.kucene.analysis.KoMorphData
+
+/**
+ * Korean system dictionary alias matching `org.apache.lucene.analysis.ko.dict.TokenInfoDictionary`.
+ *
+ * Intentionally omits static `getInstance()` because Kucene does not bundle the multi-MB mecab-ko-dic
+ * binary tables; build instances via [DictionaryBuilder] or [InMemoryKoDictionary.Builder].
+ */
 public typealias TokenInfoDictionary = InMemoryKoDictionary
 
-/** Korean unknown dictionary alias matching `org.apache.lucene.analysis.ko.dict.UnknownDictionary`. */
+/**
+ * Korean unknown dictionary alias matching `org.apache.lucene.analysis.ko.dict.UnknownDictionary`.
+ *
+ * Intentionally omits static `getInstance()` for unbundled mecab-ko-dic data.
+ */
 public typealias UnknownDictionary = InMemoryKoUnknownDictionary
 
 /** Korean user dictionary alias matching `org.apache.lucene.analysis.ko.dict.UserDictionary`. */
