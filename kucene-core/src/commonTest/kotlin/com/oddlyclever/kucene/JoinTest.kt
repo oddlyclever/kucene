@@ -51,7 +51,7 @@ class JoinTest {
         val p3 = total.scoreDocs.first { it.docId == parents[3] }.score.toFloat()
         assertEquals((child.getValue(6).toDouble() + child.getValue(7)).toFloat(), p3)
         val none = index.search(ToParentBlockJoinQuery(TermQuery("skill", "kotlin"), parentsFilter, JoinScoreMode.None), 10)
-        assertEquals(listOf(0.0, 0.0), none.scoreDocs.map { it.score })
+        assertEquals(listOf(0.0, 0.0), none.scoreDocs.map { it.score.toDouble() })
 
         val children = index.search(ToChildBlockJoinQuery(TermQuery("name", "r3"), parentsFilter), 10)
         assertEquals(setOf(6, 7, 8), children.scoreDocs.map { it.docId }.toSet())

@@ -122,7 +122,7 @@ class LuceneExtendedFunctionValuesParityTest {
                     val kTop = ks.search(kQuery, 20)
                     assertEquals(lTop.totalHits.value().toInt(), kTop.totalHits, "$label totalHits")
                     val lById = lTop.scoreDocs.associate { lr.storedFields().document(it.doc).get("id")!! to it.score.toDouble() }
-                    val kById = kTop.scoreDocs.associate { ks.storedDocument(it.docId).fields.first { f -> f.name == "id" }.value to it.score }
+                    val kById = kTop.scoreDocs.associate { ks.storedDocument(it.docId).fields.first { f -> f.name == "id" }.value to it.score.toDouble() }
                     assertEquals(lById.keys, kById.keys, "$label doc ids")
                     for (id in lById.keys) {
                         val lv = lById.getValue(id)
@@ -217,7 +217,7 @@ class LuceneExtendedFunctionValuesParityTest {
                     val kTop = ks.search(kQuery, 20)
                     assertEquals(lTop.totalHits.value().toInt(), kTop.totalHits, "$label totalHits")
                     val lById = lTop.scoreDocs.associate { lr.storedFields().document(it.doc).get("id")!! to it.score.toDouble() }
-                    val kById = kTop.scoreDocs.associate { ks.storedDocument(it.docId).fields.first { f -> f.name == "id" }.value to it.score }
+                    val kById = kTop.scoreDocs.associate { ks.storedDocument(it.docId).fields.first { f -> f.name == "id" }.value to it.score.toDouble() }
                     assertEquals(lById.keys, kById.keys, "$label doc ids")
                     for (id in lById.keys) {
                         val lv = lById.getValue(id)

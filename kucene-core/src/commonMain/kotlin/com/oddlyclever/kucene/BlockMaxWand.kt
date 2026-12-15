@@ -466,7 +466,7 @@ private class ScoreDocMinHeap(private val capacity: Int) {
         if (size == 0) return emptyList()
         val list = ArrayList<ScoreDoc>(size)
         for (i in 0 until size) {
-            list.add(ScoreDoc(docIds[i], scores[i]))
+            list.add(ScoreDoc(docIds[i], scores[i].toFloat()))
         }
         list.sortWith(compareByDescending<ScoreDoc> { it.score }.thenBy { it.docId })
         return list

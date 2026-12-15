@@ -5,3 +5,4 @@ Investigations: the question, the trail of options compared and ruled out, what 
 | ID | Question |
 |---|---|
 | [RAD-0001](RAD-0001-native-storage-format.md) | What should Kucene's native index storage format be? |
+| [RAD-0002](RAD-0002-custom-queries-and-analysis-extensions.md) | How common are custom queries and analysis filters, and how should Kucene support them? |

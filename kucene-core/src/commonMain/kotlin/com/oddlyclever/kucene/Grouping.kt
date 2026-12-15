@@ -606,7 +606,7 @@ public data class TypedTopGroups<T>(
                         shardHits = relevanceShards!!,
                         setShardIndex = true,
                     )
-                    maxScore = mergedTop.scoreDocs.firstOrNull()?.score ?: Double.NaN
+                    maxScore = mergedTop.scoreDocs.firstOrNull()?.score?.toDouble() ?: Double.NaN
                     mergedScoreDocs = mergedTop.scoreDocs.drop(docOffset)
                     mergedFieldDocs = emptyList()
                 } else {

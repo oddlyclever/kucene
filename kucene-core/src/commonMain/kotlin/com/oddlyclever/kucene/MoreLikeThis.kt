@@ -250,7 +250,7 @@ public class MoreLikeThisQuery(
      * Expands this query against [searcher] into a [BooleanQuery] using [MoreLikeThis], setting
      * `minimumNumberShouldMatch` from [percentTermsToMatch].
      */
-    public fun rewrite(searcher: IndexSearcher): BooleanQuery {
+    override fun rewrite(searcher: IndexSearcher): BooleanQuery {
         val mlt = MoreLikeThis(searcher, analyzer).apply {
             fieldNames = moreLikeFields
             minTermFreq = minTermFrequency

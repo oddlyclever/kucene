@@ -192,7 +192,7 @@ class LuceneStoreBridgeAdvancedQueriesTest {
                         val lq = LuceneRegexpQuery(LuceneTerm("body", pat), RegExp.ALL)
                         assertHitSet("regexp_$pat", RegexpQuery("body", pat), lq)
                         for (hit in kSearcher.search(RegexpQuery("body", pat), count).scoreDocs) {
-                            assertEquals(1.0, hit.score)
+                            assertEquals(1.0, hit.score.toDouble())
                         }
                     }
 

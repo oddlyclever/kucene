@@ -213,7 +213,7 @@ class LuceneMiscParityTest {
                     assertEquals(lSimHits.totalHits.value().toInt(), kSimHits.totalHits)
                     for (i in lSimHits.scoreDocs.indices) {
                         assertEquals(lSimHits.scoreDocs[i].doc, kSimHits.scoreDocs[i].docId)
-                        assertEquals(lSimHits.scoreDocs[i].score.toDouble(), kSimHits.scoreDocs[i].score, 1e-5)
+                        assertEquals(lSimHits.scoreDocs[i].score.toDouble(), kSimHits.scoreDocs[i].score.toDouble(), 1e-5)
                     }
 
                     // SweetSpotSimilarity with hyperbolicTf
@@ -238,7 +238,7 @@ class LuceneMiscParityTest {
                     assertEquals(lHyperHits.scoreDocs.size, kHyperHits.scoreDocs.size)
                     for (i in lHyperHits.scoreDocs.indices) {
                         assertEquals(lHyperHits.scoreDocs[i].doc, kHyperHits.scoreDocs[i].docId)
-                        assertEquals(lHyperHits.scoreDocs[i].score.toDouble(), kHyperHits.scoreDocs[i].score, 1e-5)
+                        assertEquals(lHyperHits.scoreDocs[i].score.toDouble(), kHyperHits.scoreDocs[i].score.toDouble(), 1e-5)
                     }
 
                     // 2. HighFreqTerms (field & all-fields, both comparators)

@@ -10,9 +10,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - README rewritten for a public audience: quick start, a short module table, platforms and Lucene compatibility, with the detailed module contents moved to `docs/modules.md`.
 - NOTICE lists the third-party work carried over from Apache Lucene (Brics automaton, moman, Unicode/ICU, LZ4, Snowball, KStem, Savoy stopwords and stemmers, Egothor Stempel, Carrot2, smartcn), and `LICENSE-THIRD-PARTY` reproduces the corresponding license texts.
 - Added CONTRIBUTING, SECURITY, and issue and pull request templates.
+- **Breaking:** `Query` is no longer `sealed`, so an exhaustive `when` over queries needs an `else` branch. The `Query.visit` extension function is now a member.
+- **Breaking:** search scores are `Float`, as in Lucene. `ScoreDoc.score` and `FieldDoc.score` changed from `Double`, so scores no longer carry precision Lucene does not have. A boosted query's explanation multiplies in float, so it equals the hit's score.
 - Android modules compile against API 37.2 through the `compileSdk { release(...) { minorApiLevel } }` block, with `android-compileSdkMinor` in the version catalog.
 
 ### Fixed
+
+- The classic `QueryParser` matches Lucene's defaults and options: `splitOnWhitespace` now defaults to `false` (consecutive plain terms are analyzed together, as in Lucene), leading `*`/`?` wildcards are refused unless `allowLeadingWildcard` is set, and `phraseSlop`, `fuzzyMinSim`, `fuzzyPrefixLength` and `autoGeneratePhraseQueries` are settable. Terms that analyze to several tokens at one position become a `SynonymQuery`, scored as Lucene scores them.
+- `InMemoryIndex` no longer counts tokens stacked on one position (synonyms) toward a document's length, matching Lucene's BM25 with `discountOverlaps`, while still counting them toward the field's total term frequency.
+- Searching no longer runs unbounded queries: `IndexSearcher.maxClauseCount` (default 1024) limits clauses, a `BooleanQuery` with more clauses throws `IndexSearcher.TooManyClauses`, and a query whose nested clauses exceed it throws `IndexSearcher.TooManyNestedClauses`, at the same thresholds as Lucene. The query parser reports it as a `QueryParseException`.
 
 - Unordered `SpanNearQuery` breaks ties between clauses at the same position in Lucene's priority-queue order, and span idf sums run in Lucene's sorted term order.
 - Boolean queries with both required and optional clauses round the two parts to float before adding them, as Lucene's `ReqOptSumScorer` does, so their scores match Lucene to the last bit.
@@ -23,6 +29,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Applications can define their own query types, as in Lucene: `Query` is an open interface with `createWeight`, `rewrite` and `visit`, and `IndexSearcher` runs every query through `rewrite`, `createWeight` and a per-segment `Scorer`, with public `IndexSearcher.rewrite` and `IndexSearcher.createWeight`. Custom and built-in queries nest in either direction (ADR-0004).
 - Wire-compatible `BlockTreeOrds` ordinal-indexed block-tree postings format in kucene-compat-lucene (`codecs.blocktreeords`: `BlockTreeOrdsPostingsFormat`, `OrdsBlockTreeTermsReader`, `OrdsBlockTreeTermsWriter`, `OrdsSegmentTermsEnum` producing and consuming `.tio`/`.tipo`), verified by KMP round-trip tests and two-way Apache Lucene 10.6 parity tests.
 - Wire-compatible `UniformSplit` and shared-terms `SharedTermsUniformSplit` postings formats in kucene-compat-lucene10 (`codecs.uniformsplit`, `codecs.uniformsplit.sharedterms`), including block encoding and automaton `intersect`, verified by common round-trip tests and two-way Apache Lucene 10.6 wire parity tests.
 - `ByteArrayDataInput` in kucene-store is reusable like Lucene's: a no-argument constructor, `reset`, `rewind`, `length`, `eof`, a settable `position`, and a direct `skipBytes`.

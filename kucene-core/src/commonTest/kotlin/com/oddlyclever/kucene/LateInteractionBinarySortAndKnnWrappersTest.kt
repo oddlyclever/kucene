@@ -41,7 +41,7 @@ class LateInteractionBinarySortAndKnnWrappersTest {
         val rescorer = LateInteractionRescorer.create("li", qVec, VectorSimilarityKind.COSINE)
         val rescored = rescorer.rescore(searcher, firstPass, 10)
         assertEquals(listOf(1, 0, 2), rescored.scoreDocs.map { it.docId })
-        assertEquals(0.0, rescored.scoreDocs.last().score)
+        assertEquals(0.0, rescored.scoreDocs.last().score.toDouble())
 
         // With fallback, missing doc 2 keeps its first-pass score
         val fallbackRescorer = LateInteractionRescorer.withFallbackToFirstPassScore("li", qVec, VectorSimilarityKind.COSINE)
@@ -60,7 +60,7 @@ class LateInteractionBinarySortAndKnnWrappersTest {
         // Custom MultiVectorSimilarity
         val minMaxSim = MultiVectorSimilarity { _, _, _ -> 3.5f }
         val customSrc = DoubleValuesSource.lateInteraction("li", qVec, VectorSimilarityKind.DOT_PRODUCT, minMaxSim)
-        assertEquals(3.5, searcher.search(FunctionQuery(customSrc), 10).scoreDocs.first().score)
+        assertEquals(3.5, searcher.search(FunctionQuery(customSrc), 10).scoreDocs.first().score.toDouble())
     }
 
     @Test

@@ -290,7 +290,7 @@ public class TopScoreDocCollector(
                 return
             }
         }
-        collected.add(ScoreDoc(globalDoc, scoreFloat.toDouble()))
+        collected.add(ScoreDoc(globalDoc, scoreFloat))
     }
 
     /** Returns up to [numHits] top-ranked [TopDocs]. */
@@ -756,7 +756,7 @@ public class TopFieldCollector(
                 },
             )
         }
-        val candidate = FieldDoc(docId = globalDoc, score = scoreDouble, fields = values)
+        val candidate = FieldDoc(docId = globalDoc, score = scoreDouble.toFloat(), fields = values)
         if (after != null && compareFieldDocs(sort, candidate, after) <= 0) {
             return
         }

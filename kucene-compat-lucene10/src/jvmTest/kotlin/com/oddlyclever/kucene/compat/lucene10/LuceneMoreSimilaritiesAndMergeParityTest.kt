@@ -104,7 +104,7 @@ class LuceneMoreSimilaritiesAndMergeParityTest {
                     val kt = ks.search(kQuery, 10)
                     assertEquals(lt.totalHits.value().toInt(), kt.totalHits, "$label totalHits")
                     val lMap = lt.scoreDocs.associate { lr.storedFields().document(it.doc).get("id")!! to it.score.toDouble() }
-                    val kMap = kt.scoreDocs.associate { ks.storedDocument(it.docId).fields.first { f -> f.name == "id" }.value to it.score }
+                    val kMap = kt.scoreDocs.associate { ks.storedDocument(it.docId).fields.first { f -> f.name == "id" }.value to it.score.toDouble() }
                     assertEquals(lMap.keys, kMap.keys, "$label doc ids")
                     for (id in lMap.keys) {
                         val lv = lMap.getValue(id)
@@ -179,8 +179,8 @@ class LuceneMoreSimilaritiesAndMergeParityTest {
         )
         val lMerged = LTopDocs.merge(1, 2, arrayOf(lTd0, lTd1))
 
-        val kTd0 = TopDocs(4, listOf(ScoreDoc(0, 4.5), ScoreDoc(3, 2.0)), TotalHitsRelation.EqualTo)
-        val kTd1 = TopDocs(5, listOf(ScoreDoc(1, 4.5), ScoreDoc(2, 3.0)), TotalHitsRelation.GreaterThanOrEqualTo)
+        val kTd0 = TopDocs(4, listOf(ScoreDoc(0, 4.5f), ScoreDoc(3, 2.0f)), TotalHitsRelation.EqualTo)
+        val kTd1 = TopDocs(5, listOf(ScoreDoc(1, 4.5f), ScoreDoc(2, 3.0f)), TotalHitsRelation.GreaterThanOrEqualTo)
         val kMerged = TopDocs.merge(1, 2, listOf(kTd0, kTd1))
 
         assertEquals(lMerged.totalHits.value().toInt(), kMerged.totalHits)
@@ -189,7 +189,7 @@ class LuceneMoreSimilaritiesAndMergeParityTest {
         for (i in lMerged.scoreDocs.indices) {
             assertEquals(lMerged.scoreDocs[i].doc, kMerged.scoreDocs[i].docId)
             assertEquals(lMerged.scoreDocs[i].shardIndex, kMerged.scoreDocs[i].shardIndex)
-            assertEquals(lMerged.scoreDocs[i].score.toDouble(), kMerged.scoreDocs[i].score)
+            assertEquals(lMerged.scoreDocs[i].score.toDouble(), kMerged.scoreDocs[i].score.toDouble())
         }
     }
 }

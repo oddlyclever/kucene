@@ -14,17 +14,17 @@ class RrfStableTflAndRescoreTopNTest {
         val list1 = TopDocs(
             totalHits = 3,
             scoreDocs = listOf(
-                ScoreDoc(docId = 1, score = 10.0),
-                ScoreDoc(docId = 2, score = 8.0),
-                ScoreDoc(docId = 3, score = 5.0),
+                ScoreDoc(docId = 1, score = 10.0f),
+                ScoreDoc(docId = 2, score = 8.0f),
+                ScoreDoc(docId = 3, score = 5.0f),
             ),
         )
         val list2 = TopDocs(
             totalHits = 4,
             scoreDocs = listOf(
-                ScoreDoc(docId = 2, score = 9.0),
-                ScoreDoc(docId = 4, score = 7.0),
-                ScoreDoc(docId = 1, score = 6.0),
+                ScoreDoc(docId = 2, score = 9.0f),
+                ScoreDoc(docId = 4, score = 7.0f),
+                ScoreDoc(docId = 1, score = 6.0f),
             ),
         )
         val fused = TopDocs.rrf(topN = 3, k = 60, hits = listOf(list1, list2))
@@ -37,8 +37,8 @@ class RrfStableTflAndRescoreTopNTest {
         assertTrue(abs(expectedDoc2 - fused.scoreDocs[0].score) < 1e-7)
 
         // Tie-break: equal fused score breaks by docId ascending, then shardIndex ascending
-        val shardA = TopDocs(1, listOf(ScoreDoc(5, 1.0, shardIndex = 1), ScoreDoc(3, 0.5, shardIndex = 0)))
-        val shardB = TopDocs(1, listOf(ScoreDoc(5, 1.0, shardIndex = 0)))
+        val shardA = TopDocs(1, listOf(ScoreDoc(5, 1.0f, shardIndex = 1), ScoreDoc(3, 0.5f, shardIndex = 0)))
+        val shardB = TopDocs(1, listOf(ScoreDoc(5, 1.0f, shardIndex = 0)))
         val shardedFused = TopDocs.rrf(10, 10, listOf(shardA, shardB))
         assertEquals(listOf(5 to 0, 5 to 1, 3 to 0), shardedFused.scoreDocs.map { it.docId to it.shardIndex })
 
@@ -49,8 +49,8 @@ class RrfStableTflAndRescoreTopNTest {
                 topN = 5,
                 k = 60,
                 hits = listOf(
-                    TopDocs(1, listOf(ScoreDoc(0, 1.0, shardIndex = 0))),
-                    TopDocs(1, listOf(ScoreDoc(1, 1.0, shardIndex = -1))),
+                    TopDocs(1, listOf(ScoreDoc(0, 1.0f, shardIndex = 0))),
+                    TopDocs(1, listOf(ScoreDoc(1, 1.0f, shardIndex = -1))),
                 ),
             )
         }
@@ -73,8 +73,8 @@ class RrfStableTflAndRescoreTopNTest {
             addDocument(Document(listOf(StringField("id", "1", stored = true), TextField("body", "short a b c d e f"))))
         }
         val searcher = IndexSearcher(index.asReader(), similarity = defaultSim)
-        val shortTerm = searcher.search(TermQuery("body", "short"), 10).scoreDocs.associate { it.docId to it.score }
-        val longTerm = searcher.search(TermQuery("body", "longwordterm"), 10).scoreDocs.associate { it.docId to it.score }
+        val shortTerm = searcher.search(TermQuery("body", "short"), 10).scoreDocs.associate { it.docId to it.score.toDouble() }
+        val longTerm = searcher.search(TermQuery("body", "longwordterm"), 10).scoreDocs.associate { it.docId to it.score.toDouble() }
         // Shorter doc scores higher for the same term; longer term has higher rarity than shorter term
         assertTrue(shortTerm.getValue(0) > shortTerm.getValue(1))
         assertTrue(longTerm.getValue(0) > shortTerm.getValue(0))
@@ -127,7 +127,7 @@ class RrfStableTflAndRescoreTopNTest {
         val topNHits = searcher.search(topNQuery, 10)
         assertEquals(2, topNHits.totalHits)
         assertEquals(listOf(1, 2), topNHits.scoreDocs.map { it.docId })
-        assertEquals(listOf(50.0, 25.0), topNHits.scoreDocs.map { it.score })
+        assertEquals(listOf(50.0, 25.0), topNHits.scoreDocs.map { it.score.toDouble() })
         assertEquals(topNHits.scoreDocs, index.search(topNQuery, 10).scoreDocs)
 
         assertTrue(searcher.explain(topNQuery, 1).isMatch)
@@ -139,7 +139,7 @@ class RrfStableTflAndRescoreTopNTest {
             DoubleValuesSource.sum(DoubleValuesSource.Scores, weightSource),
             n = 4,
         )
-        val composedHits = searcher.search(scorePlusWeight, 10).scoreDocs.associate { it.docId to it.score }
+        val composedHits = searcher.search(scorePlusWeight, 10).scoreDocs.associate { it.docId to it.score.toDouble() }
         // doc 3 has no 'weight' -> sum requires both inputs so present only when weight is wrapped with def
         assertFalse(3 in composedHits && composedHits.getValue(3) != 0.0)
         assertTrue(composedHits.getValue(1) > 50.0)

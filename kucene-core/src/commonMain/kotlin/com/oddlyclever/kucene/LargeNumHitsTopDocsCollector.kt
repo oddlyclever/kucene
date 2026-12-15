@@ -54,7 +54,7 @@ public class LargeNumHitsTopDocsCollector(
      */
     public fun collect(docId: Int, score: Double) {
         if (totalHits < requestedHitCount) {
-            hits!!.add(ScoreDoc(docId, score))
+            hits!!.add(ScoreDoc(docId, score.toFloat()))
             totalHits++
             return
         }
@@ -65,8 +65,8 @@ public class LargeNumHitsTopDocsCollector(
             hits = null
         }
         val top = pqTop!!
-        if (score > top.score || (score == top.score && docId < top.docId)) {
-            queue.replaceTop(ScoreDoc(docId, score))
+        if (score.toFloat() > top.score || (score.toFloat() == top.score && docId < top.docId)) {
+            queue.replaceTop(ScoreDoc(docId, score.toFloat()))
             pqTop = queue.top()
         }
         totalHits++

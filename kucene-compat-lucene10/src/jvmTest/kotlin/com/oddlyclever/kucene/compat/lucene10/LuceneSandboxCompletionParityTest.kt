@@ -122,7 +122,7 @@ class LuceneSandboxCompletionParityTest {
                                 .build()
                             assertEquals(
                                 ls.search(lPtQ, 10).scoreDocs.map { it.doc to it.score.toDouble() },
-                                ks.search(kPtQ, 10).scoreDocs.map { it.docId to it.score },
+                                ks.search(kPtQ, 10).scoreDocs.map { it.docId to it.score.toDouble() },
                             )
 
                             // 2. SortedNumericDocValuesMultiRangeQuery
@@ -142,7 +142,7 @@ class LuceneSandboxCompletionParityTest {
                             )
                             assertEquals(
                                 ls.search(lNumQ, 10).scoreDocs.map { it.doc to it.score.toDouble() },
-                                ks.search(kNumQ, 10).scoreDocs.map { it.docId to it.score },
+                                ks.search(kNumQ, 10).scoreDocs.map { it.docId to it.score.toDouble() },
                             )
 
                             // 3. SortedSetDocValuesMultiRangeQuery
@@ -157,7 +157,7 @@ class LuceneSandboxCompletionParityTest {
                             )
                             assertEquals(
                                 ls.search(lSetQ, 10).scoreDocs.map { it.doc to it.score.toDouble() },
-                                ks.search(kSetQ, 10).scoreDocs.map { it.docId to it.score },
+                                ks.search(kSetQ, 10).scoreDocs.map { it.docId to it.score.toDouble() },
                             )
                         }
                     }

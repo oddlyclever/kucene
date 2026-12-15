@@ -73,7 +73,7 @@ class HybridFusionAndVectorSimilarityTest {
             logitMin = floatArrayOf(-2.0f, -2.0f),
             logitMax = floatArrayOf(4.0f, 4.0f),
         )
-        val weightedHits = searcher.search(weightedFusion, 10).scoreDocs.associate { it.docId to it.score }
+        val weightedHits = searcher.search(weightedFusion, 10).scoreDocs.associate { it.docId to it.score.toDouble() }
         // Weight heavily favors signalA ("body:lucene" in doc 1 > "title:alpha" in doc 3)
         assertTrue(weightedHits.getValue(1) > weightedHits.getValue(3))
 

@@ -25,7 +25,7 @@ class TopDocsCollectorAndFieldValueHitQueueTest {
 
                 override fun collect(doc: Int) {
                     totalHits++
-                    pq!!.insertWithOverflow(ScoreDoc(docBase + doc, leafScorer.score().toDouble()))
+                    pq!!.insertWithOverflow(ScoreDoc(docBase + doc, leafScorer.score()))
                 }
             }
         }
@@ -35,15 +35,15 @@ class TopDocsCollectorAndFieldValueHitQueueTest {
     fun hitQueueAndTopDocsCollectorPaginationWorkProperly() {
         val prePop = HitQueue(2, prePopulate = true)
         assertEquals(2, prePop.size())
-        assertEquals(Double.NEGATIVE_INFINITY, prePop.top()?.score)
+        assertEquals(Double.NEGATIVE_INFINITY, prePop.top()?.score?.toDouble())
 
         val hq = HitQueue(3)
-        hq.insertWithOverflow(ScoreDoc(2, 1.5))
-        hq.insertWithOverflow(ScoreDoc(5, 3.0))
-        hq.insertWithOverflow(ScoreDoc(1, 3.0))
-        hq.insertWithOverflow(ScoreDoc(4, 2.0))
+        hq.insertWithOverflow(ScoreDoc(2, 1.5f))
+        hq.insertWithOverflow(ScoreDoc(5, 3.0f))
+        hq.insertWithOverflow(ScoreDoc(1, 3.0f))
+        hq.insertWithOverflow(ScoreDoc(4, 2.0f))
         // Lowest score in top-3 should be 2.0 at doc 4 (ties broken by ascending docId)
-        assertEquals(listOf(ScoreDoc(1, 3.0), ScoreDoc(5, 3.0), ScoreDoc(4, 2.0)), hq.drainToListHighestFirst())
+        assertEquals(listOf(ScoreDoc(1, 3.0f), ScoreDoc(5, 3.0f), ScoreDoc(4, 2.0f)), hq.drainToListHighestFirst())
 
         val idx = InMemoryIndex()
         idx.addDocument(Document.of(TextField("body", "lucene search"), NumericDocValuesField("rank", 10L)))

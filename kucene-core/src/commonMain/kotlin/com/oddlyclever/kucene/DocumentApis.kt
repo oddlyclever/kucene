@@ -1133,7 +1133,7 @@ public open class LatLonPoint(
         ): TopFieldDocs {
             val hits = searcher.nearestLatLon(field, latitude, longitude, n)
             val docs = hits.map { hit ->
-                FieldDoc(docId = hit.docId, score = Double.NaN, fields = listOf(hit.distanceMeters))
+                FieldDoc(docId = hit.docId, score = Float.NaN, fields = listOf(hit.distanceMeters))
             }
             return TopFieldDocs(
                 totalHits = hits.size,

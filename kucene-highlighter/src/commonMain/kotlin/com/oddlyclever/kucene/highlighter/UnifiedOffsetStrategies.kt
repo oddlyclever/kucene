@@ -69,7 +69,6 @@ import com.oddlyclever.kucene.WildcardQuery
 import com.oddlyclever.kucene.matches
 import com.oddlyclever.kucene.matchesTermRange
 import com.oddlyclever.kucene.matchesWildcardPattern
-import com.oddlyclever.kucene.visit
 import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext

@@ -53,10 +53,12 @@ private fun Query.visitFieldLeaf(field: String, visitor: QueryVisitor) {
 }
 
 /**
- * Traverses this [Query] with [visitor], routing compound clauses through [QueryVisitor.getSubVisitor]
- * and notifying leaf queries through [QueryVisitor.consumeTerms] or [QueryVisitor.visitLeaf].
+ * [Query.visit] for Kucene's own query types, which route compound clauses through
+ * [QueryVisitor.getSubVisitor] and report leaves through [QueryVisitor.consumeTerms] or
+ * [QueryVisitor.visitLeaf]. Any other query is reported as a leaf. Each type moves into its own
+ * [Query.visit] override as it moves onto the execution contract of ADR-0004.
  */
-public fun Query.visit(visitor: QueryVisitor): Unit = when (this) {
+internal fun Query.visitBuiltIn(visitor: QueryVisitor): Unit = when (this) {
     is TermQuery -> if (visitor.acceptField(field)) visitor.consumeTerms(this, QueryTerm(field, term)) else Unit
     is PhraseQuery -> if (visitor.acceptField(field) && terms.isNotEmpty()) {
         visitor.consumeTerms(this, *terms.map { QueryTerm(field, it) }.toTypedArray())
@@ -285,4 +287,5 @@ public fun Query.visit(visitor: QueryVisitor): Unit = when (this) {
     is DocAndScoreQuery,
     is MoreLikeThisQuery,
     is FuzzyLikeThisQuery -> visitor.visitLeaf(this)
+    else -> visitor.visitLeaf(this)
 }

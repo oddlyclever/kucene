@@ -239,7 +239,7 @@ class LuceneNumericFieldsAndManagersParityTest {
                     kDist.scoreDocs.map { ks.storedDocument(it.docId).get("id")!! },
                 )
                 for (i in lDist.scoreDocs.indices) {
-                    assertEquals(lDist.scoreDocs[i].score.toDouble(), kDist.scoreDocs[i].score, 1e-6)
+                    assertEquals(lDist.scoreDocs[i].score.toDouble(), kDist.scoreDocs[i].score.toDouble(), 1e-6)
                 }
             }
         }

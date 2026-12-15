@@ -54,7 +54,7 @@ class ExpressionTest {
         val base = index.search(TermQuery("body", "news"), 10).scoreDocs.first().score.toFloat().toDouble()
         val hits = index.search(FunctionScoreQuery(TermQuery("body", "news"), expr.getDoubleValuesSource(bindings)), 10)
         assertEquals(listOf(2, 1, 0), hits.scoreDocs.map { it.docId })
-        assertEquals((250 + base).toFloat().toDouble(), hits.scoreDocs.first().score)
+        assertEquals((250 + base).toFloat().toDouble(), hits.scoreDocs.first().score.toDouble())
         val sorted = index.search(TermQuery("body", "news"), 10, Sort(listOf(JavascriptCompiler.compile("-pop").getSortField(bindings, false))))
         assertEquals(listOf(2, 1, 0), sorted.scoreDocs.map { it.docId })
 

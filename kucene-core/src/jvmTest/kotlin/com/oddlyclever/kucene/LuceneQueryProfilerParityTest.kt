@@ -122,7 +122,7 @@ class LuceneQueryProfilerParityTest {
                         for (i in lTopDocs.scoreDocs.indices) {
                             assertEquals(
                                 lTopDocs.scoreDocs[i].score.toDouble(),
-                                kTopDocs.scoreDocs[i].score,
+                                kTopDocs.scoreDocs[i].score.toDouble(),
                                 1e-4,
                                 "Score mismatch at rank $i for $kq",
                             )

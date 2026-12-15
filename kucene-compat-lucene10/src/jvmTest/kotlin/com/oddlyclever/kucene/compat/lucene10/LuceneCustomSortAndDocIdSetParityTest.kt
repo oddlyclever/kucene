@@ -194,7 +194,7 @@ class LuceneCustomSortAndDocIdSetParityTest {
                         val kDefault = kSearcher.search(KFunctionScoreQuery(KMatchAllDocsQuery, KFullPrecisionSource(qVec, "vec")), 10)
                         assertEquals(
                             lDefault.scoreDocs.map { it.doc to it.score.toDouble() },
-                            kDefault.scoreDocs.map { it.docId to it.score },
+                            kDefault.scoreDocs.map { it.docId to it.score.toDouble() },
                         )
 
                         val lEuclid = lSearcher.search(
@@ -207,7 +207,7 @@ class LuceneCustomSortAndDocIdSetParityTest {
                         )
                         assertEquals(
                             lEuclid.scoreDocs.map { it.doc to it.score.toDouble() },
-                            kEuclid.scoreDocs.map { it.docId to it.score },
+                            kEuclid.scoreDocs.map { it.docId to it.score.toDouble() },
                         )
 
                         // 2. Custom FieldComparatorSource sort (ascending & reversed) + TopFieldCollectorManager + searchAfter

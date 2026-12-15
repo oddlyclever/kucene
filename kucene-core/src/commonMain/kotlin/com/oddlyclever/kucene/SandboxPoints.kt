@@ -362,7 +362,7 @@ public object FloatPointNearestNeighbor {
             .map { h ->
                 FieldDoc(
                     docId = h.docId,
-                    score = 0.0,
+                    score = 0f,
                     fields = listOf(sqrt(h.distanceSquared).toFloat()),
                 )
             }

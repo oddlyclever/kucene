@@ -28,7 +28,6 @@ import com.oddlyclever.kucene.TopScoreDocCollector
 import com.oddlyclever.kucene.TotalHitCountCollector
 import com.oddlyclever.kucene.store.ByteArrayDirectory
 import com.oddlyclever.kucene.store.index.LeafReaderContext
-import com.oddlyclever.kucene.visit
 import org.apache.lucene.analysis.standard.StandardAnalyzer
 import org.apache.lucene.document.Document
 import org.apache.lucene.document.Field

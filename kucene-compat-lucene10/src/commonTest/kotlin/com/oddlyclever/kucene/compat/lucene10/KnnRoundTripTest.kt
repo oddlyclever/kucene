@@ -25,7 +25,7 @@ class KnnRoundTripTest {
             val s = IndexSearcher(reader)
             val top = s.search(KnnFloatVectorQuery("v", floatArrayOf(41.2f, 0f), 3), 3).scoreDocs
             assertEquals(listOf(41, 42, 40), top.map { it.docId })
-            assertEquals(1.0 / (1.0 + 0.2f * 0.2f), top[0].score, 1e-6)
+            assertEquals(1.0 / (1.0 + 0.2f * 0.2f), top[0].score.toDouble(), 1e-6)
             val odd = s.search(KnnFloatVectorQuery("v", floatArrayOf(41.2f, 0f), 2, TermQuery("parity", "even")), 2).scoreDocs
             assertEquals(listOf(42, 40), odd.map { it.docId })
         }
@@ -46,13 +46,13 @@ class KnnRoundTripTest {
             val s = IndexSearcher(reader)
             val top = s.search(KnnByteVectorQuery("e", byteArrayOf(-9, 3), 3), 3).scoreDocs
             assertEquals(listOf(41, 40, 42), top.map { it.docId })
-            assertEquals(1.0, top[0].score)
-            assertEquals((1f / 2f).toDouble(), top[1].score)
+            assertEquals(1.0, top[0].score.toDouble())
+            assertEquals((1f / 2f).toDouble(), top[1].score.toDouble())
             val even = s.search(KnnByteVectorQuery("e", byteArrayOf(-9, 3), 2, TermQuery("parity", "even")), 2).scoreDocs
             assertEquals(listOf(40, 42), even.map { it.docId })
             val dot = s.search(KnnByteVectorQuery("d", byteArrayOf(10, 0), 1), 1).scoreDocs.single()
             assertEquals(99, dot.docId)
-            assertEquals((0.5f + 490f / (2 * 32768f)).toDouble(), dot.score)
+            assertEquals((0.5f + 490f / (2 * 32768f)).toDouble(), dot.score.toDouble())
         }
     }
 }

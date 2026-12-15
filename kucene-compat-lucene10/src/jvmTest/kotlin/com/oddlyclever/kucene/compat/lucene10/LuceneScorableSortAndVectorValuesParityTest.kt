@@ -147,7 +147,7 @@ class LuceneScorableSortAndVectorValuesParityTest {
                 assertEquals(0, kFqHits[0].docId)
                 assertEquals(2, kFqHits[1].docId)
                 assertEquals(1, kFqHits[2].docId)
-                assertEquals(0.0, kFqHits[2].score)
+                assertEquals(0.0, kFqHits[2].score.toDouble())
 
                 // Unused check to verify ByteVectorSimilarityValuesSource via FunctionQuery
                 val kBqHits = kSearcher.search(KuceneFunctionQuery(kByteSource), 10).scoreDocs

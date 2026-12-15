@@ -312,7 +312,7 @@ internal fun sortTopFieldDocs(
                 binaryLookup = binaryLookup,
             )
         }
-        FieldDoc(docId = docId, score = score, fields = values)
+        FieldDoc(docId = docId, score = score.toFloat(), fields = values)
     }
     val sorted = docs.sortedWith { a, b -> compareFieldDocs(sort, a, b) }
     val limited = if (topN <= 0) emptyList() else sorted.take(topN)

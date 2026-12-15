@@ -1259,13 +1259,13 @@ public open class TopKnnCollector(
     override fun collect(docId: Int, similarity: Float): Boolean {
         val scoreD = similarity.toDouble()
         if (heap.size < k()) {
-            heap.add(ScoreDoc(docId, scoreD))
+            heap.add(ScoreDoc(docId, scoreD.toFloat()))
             return true
         }
         val wi = worstIndex()
         val worst = heap[wi]
-        if (scoreD > worst.score || (scoreD == worst.score && docId < worst.docId)) {
-            heap[wi] = ScoreDoc(docId, scoreD)
+        if (scoreD.toFloat() > worst.score || (scoreD.toFloat() == worst.score && docId < worst.docId)) {
+            heap[wi] = ScoreDoc(docId, scoreD.toFloat())
             return true
         }
         return false
@@ -1380,7 +1380,7 @@ public class VectorSimilarityCollector(
 
     override fun collect(docId: Int, similarity: Float): Boolean {
         if (similarity >= resultSimilarity) {
-            scoreDocList.add(ScoreDoc(docId, similarity.toDouble()))
+            scoreDocList.add(ScoreDoc(docId, similarity))
         } else if (decay < 1f) {
             minCompetitiveSimilarity =
                 (similarity + (minCompetitiveSimilarity.toDouble() - similarity) * decay).toFloat()
@@ -1507,7 +1507,7 @@ public class DiversifyingNearestChildrenKnnCollector(
         val scoreD = similarity.toDouble()
         if (byParent.size >= k()) {
             val worst = worstEntry().value
-            if (scoreD < worst.score || (scoreD == worst.score && docId > worst.docId)) {
+            if (scoreD.toFloat() < worst.score || (scoreD.toFloat() == worst.score && docId > worst.docId)) {
                 return false
             }
         }
@@ -1516,7 +1516,7 @@ public class DiversifyingNearestChildrenKnnCollector(
         val existing = byParent[parentNode]
         if (existing != null) {
             if (existing.score.toFloat() < similarity) {
-                byParent[parentNode] = ScoreDoc(docId, scoreD)
+                byParent[parentNode] = ScoreDoc(docId, scoreD.toFloat())
                 return true
             }
             return false
@@ -1524,7 +1524,7 @@ public class DiversifyingNearestChildrenKnnCollector(
         if (byParent.size >= k()) {
             byParent.remove(worstEntry().key)
         }
-        byParent[parentNode] = ScoreDoc(docId, scoreD)
+        byParent[parentNode] = ScoreDoc(docId, scoreD.toFloat())
         return true
     }
 

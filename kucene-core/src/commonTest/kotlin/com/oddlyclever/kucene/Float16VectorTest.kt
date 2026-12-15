@@ -70,7 +70,7 @@ class Float16VectorTest {
         val knn = KnnFloat16VectorQuery("v16", qVec, 2)
         val top = searcher.search(knn, 2)
         assertEquals(listOf(0, 1), top.scoreDocs.map { it.docId })
-        assertEquals(1.0, top.scoreDocs[0].score, 1e-6)
+        assertEquals(1.0, top.scoreDocs[0].score.toDouble(), 1e-6)
         assertTrue(searcher.explain(knn, 0).isMatch)
         assertFalse(searcher.explain(knn, 3).isMatch)
 

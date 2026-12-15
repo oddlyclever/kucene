@@ -134,7 +134,7 @@ class LuceneFacetGroupingSandboxBuilderParityTest {
                     .build()
                 assertEquals(
                     ls.search(lNumQ, 20).scoreDocs.map { it.doc to it.score.toDouble() },
-                    ks.search(kNumQ, 20).scoreDocs.map { it.docId to it.score },
+                    ks.search(kNumQ, 20).scoreDocs.map { it.docId to it.score.toDouble() },
                 )
 
                 val lSetQ = LuceneDocValuesMultiRangeQuery.SortedSetStabbingBuilder("tags")
@@ -149,7 +149,7 @@ class LuceneFacetGroupingSandboxBuilderParityTest {
                     .build()
                 assertEquals(
                     ls.search(lSetQ, 20).scoreDocs.map { it.doc to it.score.toDouble() },
-                    ks.search(kSetQ, 20).scoreDocs.map { it.docId to it.score },
+                    ks.search(kSetQ, 20).scoreDocs.map { it.docId to it.score.toDouble() },
                 )
             }
         }

@@ -52,7 +52,7 @@ class QueryProfilerTest {
         assertEquals(expected.scoreDocs.size, actual.scoreDocs.size)
         for (i in expected.scoreDocs.indices) {
             assertEquals(expected.scoreDocs[i].docId, actual.scoreDocs[i].docId)
-            assertEquals(expected.scoreDocs[i].score, actual.scoreDocs[i].score, 1e-6)
+            assertEquals(expected.scoreDocs[i].score.toDouble(), actual.scoreDocs[i].score.toDouble(), 1e-6)
         }
 
         assertTrue(profiler.rewriteTime >= 0L)

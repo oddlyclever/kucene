@@ -63,8 +63,8 @@ class LuceneRrfStableTflAndRescoreParityTest {
             TotalHits(7, TotalHits.Relation.GREATER_THAN_OR_EQUAL_TO),
             arrayOf(LScoreDoc(0, 9f), LScoreDoc(3, 6f), LScoreDoc(2, 4f)),
         )
-        val k1 = TopDocs(5, listOf(ScoreDoc(2, 10.0), ScoreDoc(0, 8.0), ScoreDoc(4, 3.0)), TotalHitsRelation.EqualTo)
-        val k2 = TopDocs(7, listOf(ScoreDoc(0, 9.0), ScoreDoc(3, 6.0), ScoreDoc(2, 4.0)), TotalHitsRelation.GreaterThanOrEqualTo)
+        val k1 = TopDocs(5, listOf(ScoreDoc(2, 10.0f), ScoreDoc(0, 8.0f), ScoreDoc(4, 3.0f)), TotalHitsRelation.EqualTo)
+        val k2 = TopDocs(7, listOf(ScoreDoc(0, 9.0f), ScoreDoc(3, 6.0f), ScoreDoc(2, 4.0f)), TotalHitsRelation.GreaterThanOrEqualTo)
 
         val lRrf = LTopDocs.rrf(4, 60, arrayOf(l1, l2))
         val kRrf = TopDocs.rrf(4, 60, listOf(k1, k2))
@@ -80,8 +80,8 @@ class LuceneRrfStableTflAndRescoreParityTest {
         // Tie-breaking with explicit shardIndex values
         val ls1 = LTopDocs(TotalHits(2, TotalHits.Relation.EQUAL_TO), arrayOf(LScoreDoc(5, 1f, 2), LScoreDoc(1, 0.5f, 0)))
         val ls2 = LTopDocs(TotalHits(1, TotalHits.Relation.EQUAL_TO), arrayOf(LScoreDoc(5, 1f, 0)))
-        val ks1 = TopDocs(2, listOf(ScoreDoc(5, 1.0, 2), ScoreDoc(1, 0.5, 0)))
-        val ks2 = TopDocs(1, listOf(ScoreDoc(5, 1.0, 0)))
+        val ks1 = TopDocs(2, listOf(ScoreDoc(5, 1.0f, 2), ScoreDoc(1, 0.5f, 0)))
+        val ks2 = TopDocs(1, listOf(ScoreDoc(5, 1.0f, 0)))
         val lSharded = LTopDocs.rrf(10, 10, arrayOf(ls1, ls2))
         val kSharded = TopDocs.rrf(10, 10, listOf(ks1, ks2))
         assertEquals(lSharded.scoreDocs.map { it.doc to it.shardIndex }, kSharded.scoreDocs.map { it.docId to it.shardIndex })

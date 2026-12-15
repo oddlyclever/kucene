@@ -26,6 +26,106 @@ public class IndexSearcher(
     b: Double = 0.75,
     similarity: Similarity? = null,
 ) {
+    /**
+     * Thrown when a query has more clauses than [maxClauseCount], like Lucene's
+     * `IndexSearcher.TooManyClauses`.
+     */
+    public open class TooManyClauses(message: String = "maxClauseCount is set to $maxClauseCount") : RuntimeException(message) {
+        /** The value of [maxClauseCount] when this exception was created. */
+        public val maxClauseCount: Int = IndexSearcher.maxClauseCount
+    }
+
+    /**
+     * Thrown when a query and its nested queries together have more leaf clauses than
+     * [maxClauseCount], like Lucene's `IndexSearcher.TooManyNestedClauses`.
+     */
+    public class TooManyNestedClauses :
+        TooManyClauses("Query contains too many nested clauses; maxClauseCount is set to $maxClauseCount")
+
+    public companion object {
+        /**
+         * The most clauses a query may have, like Lucene's `IndexSearcher.setMaxClauseCount`; 1024 by
+         * default. A [BooleanQuery] with more clauses throws [TooManyClauses] when built, and searching a
+         * query whose nested leaf clauses exceed it throws [TooManyNestedClauses]. Global, as in Lucene.
+         */
+        public var maxClauseCount: Int = 1024
+            set(value) {
+                require(value >= 1) { "maxClauseCount must be >= 1" }
+                field = value
+            }
+    }
+
+    /** Whether [q] has only `Should` clauses and needs at most one of them, like Lucene's `isPureDisjunction`. */
+    private fun isPureDisjunction(q: BooleanQuery): Boolean =
+        q.minimumNumberShouldMatch <= 1 && q.clauses.all { it.occur == Occur.Should }
+
+    /** Clauses a boolean query has once Lucene's rewrite inlines its nested pure disjunctions. */
+    private fun flattenedSize(q: BooleanQuery): Int {
+        if (q.minimumNumberShouldMatch > 1) return q.clauses.size
+        return q.clauses.sumOf { c ->
+            val inner = c.query
+            if (c.occur == Occur.Should && inner is BooleanQuery && isPureDisjunction(inner)) flattenedSize(inner) else 1
+        }
+    }
+
+    /**
+     * Lucene's `BooleanQuery.rewrite` inlines nested pure disjunctions through a builder, which throws
+     * [TooManyClauses] once the flattened query passes [maxClauseCount]; this applies that check to
+     * every boolean query in [query].
+     */
+    private fun checkFlattenedDisjunctions(query: Query) {
+        when (query) {
+            is BooleanQuery -> {
+                query.clauses.forEach { checkFlattenedDisjunctions(it.query) }
+                if (flattenedSize(query) > maxClauseCount) throw TooManyClauses()
+            }
+            is BoostQuery -> checkFlattenedDisjunctions(query.query)
+            is ConstantScoreQuery -> checkFlattenedDisjunctions(query.query)
+            is DisjunctionMaxQuery -> query.disjuncts.forEach(::checkFlattenedDisjunctions)
+            else -> Unit
+        }
+    }
+
+    /**
+     * Counts [query]'s leaf clauses the way Lucene's clause-count visitor does — a term, phrase, synonym
+     * or multi-term query is one clause, a multi-phrase query one per position, and duplicate `Filter`
+     * and `MustNot` clauses once — and throws [TooManyNestedClauses] past [maxClauseCount]. Any other query
+     * is walked with its own [Query.visit], where each reported leaf or term group counts once.
+     */
+    private fun checkClauseCount(query: Query) {
+        checkFlattenedDisjunctions(query)
+        var numClauses = 0
+        fun leaf() {
+            if (numClauses > maxClauseCount) throw TooManyNestedClauses()
+            numClauses++
+        }
+        // Any other query reports its own leaves through Query.visit, each call counting once, as in Lucene.
+        val counter = object : QueryVisitor() {
+            override fun consumeTerms(query: Query, vararg terms: QueryTerm) = leaf()
+
+            override fun visitLeaf(query: Query) = leaf()
+
+            override fun getSubVisitor(occur: Occur, parent: Query): QueryVisitor = this
+        }
+        fun visit(q: Query) {
+            when (q) {
+                is BooleanQuery -> {
+                    for (occur in listOf(Occur.Must, Occur.Should, Occur.MustNot, Occur.Filter)) {
+                        val group = q.clauses.filter { it.occur == occur }.map { it.query }
+                        val distinct = if (occur == Occur.MustNot || occur == Occur.Filter) group.distinct() else group
+                        distinct.forEach(::visit)
+                    }
+                }
+                is BoostQuery -> visit(q.query)
+                is ConstantScoreQuery -> visit(q.query)
+                is DisjunctionMaxQuery -> q.disjuncts.forEach(::visit)
+                is MultiPhraseQuery -> repeat(q.termArrays.size) { leaf() }
+                else -> q.visit(counter)
+            }
+        }
+        visit(query)
+    }
+
     private val k1: Double = (similarity as? BM25Similarity)?.k1?.toDouble() ?: k1
     private val b: Double = (similarity as? BM25Similarity)?.b?.toDouble() ?: b
 
@@ -94,6 +194,7 @@ public class IndexSearcher(
         topN: Int = 10,
         totalHitsThreshold: Int = 1_000,
     ): TopDocs {
+        checkClauseCount(query)
         require(topN >= 0) { "topN must be non-negative" }
         require(totalHitsThreshold >= 0) { "totalHitsThreshold must be non-negative" }
         lastTimedOut = false
@@ -104,23 +205,24 @@ public class IndexSearcher(
         if (topN > 0 && generic == null) {
             searchBlockMaxWand(leaves, query, topN, totalHitsThreshold, k1, b)?.let { return it }
         }
-        val scores = scoreQuery(query)
+        val scores = executeScores(query)
         val ranked = scores.entries
             .sortedWith(compareByDescending<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
             .take(topN)
-            .map { ScoreDoc(it.key, it.value) }
+            .map { ScoreDoc(it.key, it.value.toFloat()) }
         return TopDocs(totalHits = scores.size, scoreDocs = ranked)
     }
 
     /** Searches [reader] for [query] and returns up to [topN] hits ordered by [sort]. */
     public fun search(query: Query, topN: Int = 10, sort: Sort): TopDocs {
+        checkClauseCount(query)
         require(topN >= 0) { "topN must be non-negative" }
         lastTimedOut = false
         if (timeout?.shouldExit() == true) {
             lastTimedOut = true
             return TopDocs(totalHits = 0, scoreDocs = emptyList())
         }
-        return sortTopDocsAcrossLeaves(leaves, scoreQuery(query), topN, sort, functionValues)
+        return sortTopDocsAcrossLeaves(leaves, executeScores(query), topN, sort, functionValues)
     }
 
     /**
@@ -129,13 +231,14 @@ public class IndexSearcher(
      * `IndexSearcher.search(query, n, sort)` returning `TopFieldDocs`.
      */
     public fun searchFieldDocs(query: Query, topN: Int = 10, sort: Sort): TopFieldDocs {
+        checkClauseCount(query)
         require(topN >= 0) { "topN must be non-negative" }
         lastTimedOut = false
         if (timeout?.shouldExit() == true) {
             lastTimedOut = true
             return TopFieldDocs(totalHits = 0, fieldDocs = emptyList(), fields = sort.fields)
         }
-        return sortTopFieldDocsAcrossLeaves(leaves, scoreQuery(query), topN, sort, functionValues)
+        return sortTopFieldDocsAcrossLeaves(leaves, executeScores(query), topN, sort, functionValues)
     }
 
     /**
@@ -143,6 +246,7 @@ public class IndexSearcher(
      * `IndexSearcher.count`.
      */
     public fun count(query: Query): Int {
+        checkClauseCount(query)
         lastTimedOut = false
         if (timeout?.shouldExit() == true) {
             lastTimedOut = true
@@ -157,7 +261,7 @@ public class IndexSearcher(
                 return cachedPerLeaf.sumOf { it!!.size }
             }
             val shouldCache = queryCachingPolicy.shouldCache(unwrapped)
-            val scores = scoreQuery(query)
+            val scores = executeScores(query)
             if (shouldCache) {
                 for (leafIdx in leaves.indices) {
                     if (cachedPerLeaf[leafIdx] == null) {
@@ -171,7 +275,7 @@ public class IndexSearcher(
             }
             return scores.size
         }
-        return scoreQuery(query).size
+        return executeScores(query).size
     }
 
     /**
@@ -227,6 +331,7 @@ public class IndexSearcher(
      * `IndexSearcher.search(Query, Collector)`.
      */
     public fun search(query: Query, collector: Collector) {
+        checkClauseCount(query)
         lastTimedOut = false
         val activeTimeout = timeout
         val cache = queryCache
@@ -245,7 +350,7 @@ public class IndexSearcher(
             }
 
             val shouldCache = queryCachingPolicy.shouldCache(unwrapped)
-            val scores = scoreQuery(query)
+            val scores = executeScores(query)
             for (leafIdx in leaves.indices) {
                 val ctx = leaves[leafIdx]
                 val start = ctx.docBase
@@ -267,7 +372,7 @@ public class IndexSearcher(
             return
         }
 
-        val scores = scoreQuery(query)
+        val scores = executeScores(query)
         for (ctx in leaves) {
             val start = ctx.docBase
             val end = start + ctx.reader.maxDoc
@@ -289,14 +394,15 @@ public class IndexSearcher(
      * scoring lower than [after], or equal with a higher doc id. `totalHits` counts every match.
      */
     public fun searchAfter(after: ScoreDoc, query: Query, topN: Int = 10): TopDocs {
+        checkClauseCount(query)
         require(topN >= 0) { "topN must be non-negative" }
-        val scores = scoreQuery(query)
+        val scores = executeScores(query)
         val afterScore = after.score.toFloat()
         val ranked = scores.entries
             .filter { (doc, score) -> score.toFloat() < afterScore || (score.toFloat() == afterScore && doc > after.docId) }
             .sortedWith(compareByDescending<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
             .take(topN)
-            .map { ScoreDoc(it.key, it.value) }
+            .map { ScoreDoc(it.key, it.value.toFloat()) }
         return TopDocs(totalHits = scores.size, scoreDocs = ranked)
     }
 
@@ -306,9 +412,10 @@ public class IndexSearcher(
      * so it must be a hit from the same, unchanged index. `totalHits` counts every match.
      */
     public fun searchAfter(after: ScoreDoc, query: Query, topN: Int = 10, sort: Sort): TopDocs {
+        checkClauseCount(query)
         require(topN >= 0) { "topN must be non-negative" }
-        val scores = scoreQuery(query)
-        val withAfter = LinkedHashMap(scores).apply { put(after.docId, after.score) }
+        val scores = executeScores(query)
+        val withAfter = LinkedHashMap(scores).apply { put(after.docId, after.score.toDouble()) }
         val all = sortTopDocsAcrossLeaves(leaves, withAfter, withAfter.size, sort, functionValues).scoreDocs
         val at = all.indexOfFirst { it.docId == after.docId }
         return TopDocs(totalHits = scores.size, scoreDocs = all.drop(at + 1).take(topN))
@@ -320,11 +427,12 @@ public class IndexSearcher(
      * Lucene's `IndexSearcher.searchAfter(FieldDoc, Query, int, Sort)`.
      */
     public fun searchAfterFieldDocs(after: FieldDoc, query: Query, topN: Int = 10, sort: Sort): TopFieldDocs {
+        checkClauseCount(query)
         require(topN >= 0) { "topN must be non-negative" }
         require(after.fields.size == sort.fields.size) {
             "after.fields size (${after.fields.size}) must match sort.fields size (${sort.fields.size})"
         }
-        val scores = scoreQuery(query)
+        val scores = executeScores(query)
         val all = sortTopFieldDocsAcrossLeaves(leaves, scores, scores.size, sort, functionValues).fieldDocs
         val filtered = all.filter { fd ->
             var cmp = 0
@@ -344,6 +452,7 @@ public class IndexSearcher(
      * [search].
      */
     public fun explain(query: Query, docId: Int): Explanation {
+        checkClauseCount(query)
         if (docId < 0 || docId >= reader.maxDoc) {
             return Explanation.noMatch("docId $docId is out of range [0, ${reader.maxDoc})")
         }
@@ -353,8 +462,15 @@ public class IndexSearcher(
         if (live != null && !live.get(localDoc)) {
             return Explanation.noMatch("document $docId is deleted")
         }
-        return explainLiveDoc(query, ctx, localDoc, docId)
+        return createWeight(rewrite(query), ScoreMode.COMPLETE, 1f).explain(ctx, localDoc)
     }
+
+    /**
+     * Runs [query] through the execution contract of ADR-0004: [rewrite], then [createWeight], then each
+     * segment's scorer. Returns every live match, keyed by global doc id.
+     */
+    private fun executeScores(query: Query): Map<Int, Double> =
+        collectScores(createWeight(rewrite(query), ScoreMode.COMPLETE, 1f))
 
     /** Every live matching document's score, keyed by index-wide doc id; used by [GroupingSearch]. */
     internal fun matchingScores(query: Query): Map<Int, Double> = scoreQuery(query)
@@ -475,7 +591,64 @@ public class IndexSearcher(
         is BinaryRangeFieldRangeQuery -> scoreBinaryRangeFieldRange(query)
         is LatLonShapeDocValuesQuery -> scoreShapeDocValues(query.field, query::matches)
         is XYShapeDocValuesQuery -> scoreShapeDocValues(query.field, query::matches)
+        else -> scoreThroughWeight(query)
     }
+
+    /**
+     * Scores a query that is not one of Kucene's own types, such as an application's query nested in a
+     * [BooleanQuery], through its [Query.rewrite] and [Query.createWeight].
+     */
+    private fun scoreThroughWeight(query: Query): Map<Int, Double> {
+        val rewritten = rewrite(query)
+        if (rewritten != query) return scoreQuery(rewritten)
+        val weight = createWeight(query, ScoreMode.COMPLETE, 1f)
+        if (weight is LegacyQueryWeight) {
+            throw UnsupportedOperationException(
+                "${query::class.simpleName ?: "Query"} must override Query.createWeight to be searched",
+            )
+        }
+        return collectScores(weight)
+    }
+
+    /** Every live match of [weight] across all segments, keyed by global doc id. */
+    private fun collectScores(weight: Weight): Map<Int, Double> {
+        if (weight is LegacyQueryWeight) return weight.scores
+        val out = LinkedHashMap<Int, Double>()
+        for (ctx in leaves) {
+            val scorer = weight.scorer(ctx) ?: continue
+            val live = ctx.reader.liveDocs
+            val it = scorer.iterator()
+            val twoPhase = scorer.twoPhaseIterator()
+            var doc = it.nextDoc()
+            while (doc != DocIdSetIterator.NO_MORE_DOCS) {
+                if ((live == null || live.get(doc)) && (twoPhase == null || twoPhase.matches())) {
+                    out[ctx.docBase + doc] = scorer.score().toDouble()
+                }
+                doc = it.nextDoc()
+            }
+        }
+        return out
+    }
+
+    /**
+     * Rewrites [query] until it stops changing, matching Lucene's `IndexSearcher.rewrite`: each step calls
+     * [Query.rewrite], so an application's query can simplify into other queries before it is scored.
+     */
+    public fun rewrite(query: Query): Query {
+        var current = query
+        while (true) {
+            val next = current.rewrite(this)
+            if (next == current) return current
+            current = next
+        }
+    }
+
+    /**
+     * Creates the [Weight] for [query], matching Lucene's `IndexSearcher.createWeight`. An application's query
+     * calls this for each child query it wraps, so built-in and application queries nest in either direction.
+     */
+    public fun createWeight(query: Query, scoreMode: ScoreMode, boost: Float): Weight =
+        query.createWeight(this, scoreMode, boost)
 
     /** Every doc of every leaf with numeric doc values in [field] (sorted-numeric or single), scored by [score] or skipped on null. */
     private class LeafIndriClause(
@@ -1619,6 +1792,9 @@ public class IndexSearcher(
         (query.query as? FeatureQuery)?.let { return scoreFeature(it, it.weight * query.boost) }
         (query.query as? LongDistanceFeatureQuery)?.let { return scoreLongDistanceFeature(it, it.weight * query.boost) }
         (query.query as? LatLonPointDistanceFeatureQuery)?.let { return scoreLatLonDistanceFeature(it, it.weight * query.boost) }
+        // A query with its own weight takes the boost into its weight, as Lucene's BoostQuery passes it to createWeight.
+        val weight = createWeight(rewrite(query.query), ScoreMode.COMPLETE, query.boost)
+        if (weight !is LegacyQueryWeight) return collectScores(weight)
         val inner = scoreQuery(query.query)
         if (inner.isEmpty()) return emptyMap()
         val boost = query.boost.toDouble()
@@ -2535,16 +2711,22 @@ public class IndexSearcher(
         is PhraseQuery -> explainPhrase(query, ctx, localDoc, docId)
         is MultiPhraseQuery -> explainMultiPhrase(query, ctx, localDoc, docId)
         is BoostQuery -> {
-            val inner = explainLiveDoc(query.query, ctx, localDoc, docId)
-            if (!inner.isMatch) {
-                Explanation.noMatch("boosted query did not match doc $docId", inner)
+            val weight = createWeight(rewrite(query.query), ScoreMode.COMPLETE, query.boost)
+            if (weight !is LegacyQueryWeight) {
+                weight.explain(ctx, localDoc)
             } else {
-                Explanation.match(
-                    inner.value * query.boost.toDouble(),
-                    "product of:",
-                    inner,
-                    Explanation.match(query.boost.toDouble(), "boost"),
-                )
+                val inner = explainLiveDoc(query.query, ctx, localDoc, docId)
+                if (!inner.isMatch) {
+                    Explanation.noMatch("boosted query did not match doc $docId", inner)
+                } else {
+                    Explanation.match(
+                        // Lucene multiplies a boost in float, matching the hit's float score.
+                        (inner.value.toFloat() * query.boost).toDouble(),
+                        "product of:",
+                        inner,
+                        Explanation.match(query.boost.toDouble(), "boost"),
+                    )
+                }
             }
         }
         is ConstantScoreQuery -> {
@@ -2629,7 +2811,25 @@ public class IndexSearcher(
             }
         }
         is MoreLikeThisQuery -> explainLiveDoc(query.rewrite(this), ctx, localDoc, docId)
+        else -> explainThroughWeight(query, ctx, localDoc)
     }
+
+    /** Explains a query that is not one of Kucene's own types through its [Query.rewrite] and [Weight.explain]. */
+    private fun explainThroughWeight(query: Query, ctx: LeafReaderContext, localDoc: Int): Explanation {
+        val rewritten = rewrite(query)
+        if (rewritten != query) return explainLiveDoc(rewritten, ctx, localDoc, ctx.docBase + localDoc)
+        val weight = createWeight(query, ScoreMode.COMPLETE, 1f)
+        if (weight is LegacyQueryWeight) {
+            throw UnsupportedOperationException(
+                "${query::class.simpleName ?: "Query"} must override Query.createWeight to be searched",
+            )
+        }
+        return weight.explain(ctx, localDoc)
+    }
+
+    /** Explains segment-local [localDoc] of [ctx] against one of Kucene's own query types; used by [LegacyQueryWeight]. */
+    internal fun explainLeafDoc(query: Query, ctx: LeafReaderContext, localDoc: Int): Explanation =
+        explainLiveDoc(query, ctx, localDoc, ctx.docBase + localDoc)
 
     private fun explainIdf(label: String, docFreq: Int, docCount: Int): Explanation =
         Explanation.match(

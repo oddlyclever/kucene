@@ -169,7 +169,7 @@ public class ByteHnswVectorIndex(
         val scoreDocs = candidates
             .sortedWith(compareByDescending<Candidate> { it.score }.thenBy { nodes[it.nodeIndex].docId })
             .take(topK)
-            .map { ScoreDoc(docId = nodes[it.nodeIndex].docId, score = it.score.toDouble()) }
+            .map { ScoreDoc(docId = nodes[it.nodeIndex].docId, score = it.score) }
 
         return TopDocs(totalHits = scoreDocs.size, scoreDocs = scoreDocs)
     }

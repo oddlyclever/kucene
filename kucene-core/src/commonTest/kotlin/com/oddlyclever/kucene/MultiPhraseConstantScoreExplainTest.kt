@@ -134,7 +134,7 @@ class MultiPhraseConstantScoreExplainTest {
         val hits = searcher.search(constQ, 10)
         assertEquals(3, hits.totalHits)
         for (sd in hits.scoreDocs) {
-            assertEquals(1.0, sd.score)
+            assertEquals(1.0, sd.score.toDouble())
         }
         assertEquals(hits.scoreDocs, full.search(constQ, 10).scoreDocs)
 
@@ -142,7 +142,7 @@ class MultiPhraseConstantScoreExplainTest {
         val boostedHits = searcher.search(boosted, 10)
         assertEquals(3, boostedHits.totalHits)
         for (sd in boostedHits.scoreDocs) {
-            assertEquals(2.75, sd.score)
+            assertEquals(2.75, sd.score.toDouble())
         }
     }
 

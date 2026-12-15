@@ -1,9 +1,41 @@
 package com.oddlyclever.kucene
 
 /**
- * A query evaluated by [IndexSearcher] or [InMemoryIndex.search].
+ * A query, matching Apache Lucene's `org.apache.lucene.search.Query`.
+ *
+ * Every query, built-in or written by an application, executes through the same contract: [IndexSearcher]
+ * rewrites it with [rewrite] until it stops changing, checks its clause count by walking it with [visit], then
+ * asks [createWeight] for a [Weight] and scores each index segment through that weight's [ScorerSupplier] and
+ * [Scorer]. A query nested inside another, such as a clause of a [BooleanQuery], runs the same way. See ADR-0004.
+ *
+ * To add a query type, implement this interface as a value class (`equals`, `hashCode` and `toString`
+ * describe the query, as in Lucene) and override [createWeight]. Override [rewrite] if the query simplifies
+ * into other queries, and [visit] if it holds terms or child queries.
  */
-public sealed interface Query
+public interface Query {
+    /**
+     * Creates the [Weight] that scores this query in [searcher], matching Lucene's `Query.createWeight`.
+     * [scoreMode] says whether scores are needed, and [boost] multiplies every score.
+     *
+     * Applications' queries must override this. The default exists only while Kucene's own query types move
+     * onto this contract, and it throws [UnsupportedOperationException] for any other query.
+     */
+    public fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        LegacyQueryWeight(this, searcher, boost)
+
+    /**
+     * Returns a simpler query equivalent to this one, or this query when it is already primitive, matching
+     * Lucene's `Query.rewrite(IndexSearcher)`. [IndexSearcher.rewrite] calls it until the result stops changing.
+     */
+    public fun rewrite(searcher: IndexSearcher): Query = this
+
+    /**
+     * Walks this query with [visitor], matching Lucene's `Query.visit`. A leaf query reports its terms through
+     * [QueryVisitor.consumeTerms] or itself through [QueryVisitor.visitLeaf]; a compound query passes each child
+     * a visitor from [QueryVisitor.getSubVisitor]. The default reports this query as a leaf.
+     */
+    public fun visit(visitor: QueryVisitor): Unit = visitBuiltIn(visitor)
+}
 
 /** Matches every indexed document with constant score `1.0`. */
 public data object MatchAllDocsQuery : Query
@@ -211,7 +243,8 @@ public data class BooleanClause(
 /**
  * Combines multiple [clauses] using boolean logic and sums scores across matching positive clauses. With
  * [minimumNumberShouldMatch] above zero, at least that many [Occur.Should] clauses must match, as in Lucene's
- * `BooleanQuery.Builder.setMinimumNumberShouldMatch`.
+ * `BooleanQuery.Builder.setMinimumNumberShouldMatch`. Throws [IndexSearcher.TooManyClauses] when there are more
+ * than [IndexSearcher.maxClauseCount] clauses, as Lucene's builder does.
  */
 public data class BooleanQuery(
     public val clauses: List<BooleanClause>,
@@ -219,6 +252,7 @@ public data class BooleanQuery(
 ) : Query {
     init {
         require(minimumNumberShouldMatch >= 0) { "minimumNumberShouldMatch must be >= 0, got $minimumNumberShouldMatch" }
+        if (clauses.size > IndexSearcher.maxClauseCount) throw IndexSearcher.TooManyClauses()
     }
 
     public companion object {

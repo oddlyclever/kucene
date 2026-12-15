@@ -27,10 +27,13 @@ import com.oddlyclever.kucene.store.index.Terms
 import com.oddlyclever.kucene.store.index.TermsEnum
 import kotlin.math.ln
 
-/** One search hit: its internal [docId], BM25/similarity [score], and optional [shardIndex] from [TopDocs.merge]. */
+/**
+ * One search hit: its internal [docId], BM25/similarity [score] (a `Float`, as in Lucene), and optional
+ * [shardIndex] from [TopDocs.merge].
+ */
 public data class ScoreDoc(
     public val docId: Int,
-    public val score: Double,
+    public val score: Float,
     public val shardIndex: Int = -1,
 )
 
@@ -45,7 +48,7 @@ public data class ScoreDoc(
  */
 public data class FieldDoc(
     public val docId: Int,
-    public val score: Double,
+    public val score: Float,
     public val fields: List<Any?>,
     public val shardIndex: Int = -1,
 ) {
@@ -194,7 +197,7 @@ public data class TopDocs(
                 val entry = ranked[i]
                 ScoreDoc(
                     docId = entry.key.second,
-                    score = entry.value.toFloat().toDouble(),
+                    score = entry.value.toFloat(),
                     shardIndex = entry.key.first,
                 )
             }
@@ -343,6 +346,9 @@ public class InMemoryIndex(
         storedDocs.add(Document(storedFields))
 
         val lengthsByField = mutableMapOf<String, Int>()
+        // Every token counts toward the field's total term frequency (and so the average length),
+        // stacked ones included, while the per-document length below discounts overlaps, as in Lucene.
+        val tokensByField = mutableMapOf<String, Int>()
         val nextPosByField = mutableMapOf<String, Int>()
         for (field in document.fields) {
             when (field) {
@@ -359,7 +365,16 @@ public class InMemoryIndex(
                     }
                     if (tokens.isNotEmpty()) {
                         nextPosByField[field.name] = basePos + tokens.last().position + 1
-                        lengthsByField[field.name] = (lengthsByField[field.name] ?: 0) + tokens.size
+                        // Like Lucene's BM25 with discountOverlaps, tokens stacked on the previous token's
+                        // position (synonyms) do not lengthen the field.
+                        var length = 0
+                        var prevPos = -1
+                        for (token in tokens) {
+                            if (token.position != prevPos) length++
+                            prevPos = token.position
+                        }
+                        lengthsByField[field.name] = (lengthsByField[field.name] ?: 0) + length
+                        tokensByField[field.name] = (tokensByField[field.name] ?: 0) + tokens.size
                     }
                 }
                 is StringField -> {
@@ -372,6 +387,7 @@ public class InMemoryIndex(
                         .add(basePos)
                     nextPosByField[field.name] = basePos + 1
                     lengthsByField[field.name] = (lengthsByField[field.name] ?: 0) + 1
+                    tokensByField[field.name] = (tokensByField[field.name] ?: 0) + 1
                 }
                 is StoredField -> Unit
                 is IntPointField ->
@@ -436,7 +452,7 @@ public class InMemoryIndex(
         }
         for ((fieldName, len) in lengthsByField) {
             fieldLengths.getOrPut(fieldName) { mutableMapOf() }[docId] = len
-            fieldTotalTermFreq[fieldName] = (fieldTotalTermFreq[fieldName] ?: 0L) + len
+            fieldTotalTermFreq[fieldName] = (fieldTotalTermFreq[fieldName] ?: 0L) + (tokensByField[fieldName] ?: len)
         }
         return docId
     }
@@ -478,7 +494,7 @@ public class InMemoryIndex(
         val ranked = scores.entries
             .sortedWith(compareByDescending<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
             .take(topN)
-            .map { ScoreDoc(it.key, it.value) }
+            .map { ScoreDoc(it.key, it.value.toFloat()) }
         return TopDocs(totalHits = scores.size, scoreDocs = ranked)
     }
 
@@ -571,6 +587,7 @@ public class InMemoryIndex(
         is AutomatonQuery -> scoreAutomaton(query)
         // A span query reading another field through FieldMaskingSpanQuery needs per-field positions, and payload queries need the reader's payloads.
         is SpanQuery -> if (query is FieldMaskingSpanQuery || spanCrossesFields(query) || spanNeedsPayloads(query)) IndexSearcher(asReader(), k1, b).matchingScores(query) else scoreSpan(query)
+        else -> IndexSearcher(asReader(), k1, b).matchingScores(query)
     }
 
     /** Point sets against packed points and 1D long/double point fields. */

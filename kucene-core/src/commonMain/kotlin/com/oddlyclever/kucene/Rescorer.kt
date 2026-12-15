@@ -30,7 +30,7 @@ public abstract class QueryRescorer(public val query: Query) : Rescorer() {
         val second = searcher.matchingScores(query)
         val rescored = firstPass.scoreDocs.sortedBy { it.docId }.map { hit ->
             val s = second[hit.docId]
-            ScoreDoc(hit.docId, combine(hit.score.toFloat(), s != null, s?.toFloat() ?: 0f).toDouble())
+            ScoreDoc(hit.docId, combine(hit.score.toFloat(), s != null, s?.toFloat() ?: 0f))
         }
         val ranked = rescored.sortedWith(compareByDescending<ScoreDoc> { it.score }.thenBy { it.docId }).take(topN)
         return TopDocs(firstPass.totalHits, ranked, firstPass.totalHitsRelation)
@@ -78,9 +78,9 @@ public open class SortRescorer(public val sort: Sort) : Rescorer() {
         if (firstPass.scoreDocs.isEmpty() || topN <= 0) {
             return TopDocs(firstPass.scoreDocs.size, emptyList(), firstPass.totalHitsRelation)
         }
-        val scoreByDoc = firstPass.scoreDocs.associate { it.docId to it.score }
+        val scoreByDoc = firstPass.scoreDocs.associate { it.docId to it.score.toDouble() }
         val sorted = sortTopDocsAcrossLeaves(searcher.leaves, scoreByDoc, topN, sort, searcher.functionValues)
-        val rescored = sorted.scoreDocs.map { ScoreDoc(it.docId, scoreByDoc.getValue(it.docId)) }
+        val rescored = sorted.scoreDocs.map { ScoreDoc(it.docId, scoreByDoc.getValue(it.docId).toFloat()) }
         return TopDocs(scoreByDoc.size, rescored, firstPass.totalHitsRelation)
     }
 
@@ -144,7 +144,7 @@ public abstract class DoubleValuesSourceRescorer(
             val v = values[hit.docId] ?: 0.0
             ScoreDoc(
                 docId = hit.docId,
-                score = combine(hit.score.toFloat(), present, v).toDouble(),
+                score = combine(hit.score.toFloat(), present, v),
                 shardIndex = hit.shardIndex,
             )
         }

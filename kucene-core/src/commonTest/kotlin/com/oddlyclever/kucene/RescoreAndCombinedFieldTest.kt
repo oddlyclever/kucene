@@ -19,7 +19,7 @@ class RescoreAndCombinedFieldTest {
         val rescored = QueryRescorer.rescore(searcher, first, TermQuery("title", "boat"), 2.0, 2)
         assertEquals(1, rescored.scoreDocs.first().docId)
         val base = first.scoreDocs.first { it.docId == 1 }.score.toFloat()
-        assertEquals((base + 2.0 * second.score.toFloat()).toFloat().toDouble(), rescored.scoreDocs.first().score)
+        assertEquals((base + 2.0 * second.score.toFloat()).toFloat().toDouble(), rescored.scoreDocs.first().score.toDouble())
         assertEquals(2, rescored.scoreDocs.size)
         assertEquals(first.totalHits, rescored.totalHits)
     }

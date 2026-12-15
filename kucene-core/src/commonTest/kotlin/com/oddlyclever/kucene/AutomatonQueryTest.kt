@@ -82,7 +82,7 @@ class AutomatonQueryTest {
             val singleReader = searcher.search(singleQ, 10)
             assertEquals(1, singleMem.totalHits)
             assertEquals(1, singleReader.totalHits)
-            assertEquals(1.0, singleReader.scoreDocs[0].score)
+            assertEquals(1.0, singleReader.scoreDocs[0].score.toDouble())
             val exp = searcher.explain(singleQ, singleReader.scoreDocs[0].docId)
             assertTrue(exp.isMatch)
 

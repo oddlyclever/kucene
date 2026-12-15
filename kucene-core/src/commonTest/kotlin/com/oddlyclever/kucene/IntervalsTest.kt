@@ -37,10 +37,10 @@ class IntervalsTest {
     @Test
     fun scoresBySloppyFrequency() {
         // "quick quick fox": the phrase occurs once, width 2 = minExtent, so freq = 1 and score = 1 - 1/(1+1).
-        val score = index.search(IntervalQuery("body", Intervals.phrase("quick", "fox")), 10).scoreDocs.first { it.docId == 2 }.score
+        val score = index.search(IntervalQuery("body", Intervals.phrase("quick", "fox")), 10).scoreDocs.first { it.docId == 2 }.score.toDouble()
         assertEquals(0.5, score)
         val sigmoid = index.search(IntervalQuery("body", Intervals.term("quick"), IntervalScoreFunction.Sigmoid(1f, 2f)), 10)
-            .scoreDocs.first { it.docId == 2 }.score
+            .scoreDocs.first { it.docId == 2 }.score.toDouble()
         assertEquals((4.0 / 5.0).toFloat().toDouble(), sigmoid)
     }
 }

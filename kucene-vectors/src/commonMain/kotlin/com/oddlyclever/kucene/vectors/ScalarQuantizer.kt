@@ -403,7 +403,7 @@ public class ScalarQuantizer(
                 val vi = vectors[i]
                 for (j in i + 1 until vectors.size) {
                     val vj = vectors[j]
-                    val score = similarity.compare(vi, vj).toDouble()
+                    val score = similarity.compare(vi, vj)
                     insertTopK(topLists[i], ScoreDoc(j, score), 10)
                     insertTopK(topLists[j], ScoreDoc(i, score), 10)
                 }
@@ -416,7 +416,7 @@ public class ScalarQuantizer(
                 val sorted = topLists[i].sortedWith(compareBy<ScoreDoc> { it.score }.thenByDescending { it.docId })
                 stats.reset()
                 for (sd in sorted) {
-                    stats.add(sd.score)
+                    stats.add(sd.score.toDouble())
                 }
                 result.add(NeighborsAndVariance(sorted, stats.variance()))
             }

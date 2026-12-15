@@ -441,7 +441,7 @@ public class BM25NBClassifier(
             clauses.add(BooleanClause(query, Occur.Must))
         }
         val search = indexSearcher.search(BooleanQuery(clauses), topN = 1)
-        return if (search.totalHits > 0) search.scoreDocs[0].score else 1.0
+        return if (search.totalHits > 0) search.scoreDocs[0].score.toDouble() else 1.0
     }
 
     private fun calculateLogPrior(classTerm: String): Double {
@@ -451,7 +451,7 @@ public class BM25NBClassifier(
             clauses.add(BooleanClause(query, Occur.Must))
         }
         val topDocs = indexSearcher.search(BooleanQuery(clauses), topN = 1)
-        return if (topDocs.totalHits > 0) ln(topDocs.scoreDocs[0].score) else 0.0
+        return if (topDocs.totalHits > 0) ln(topDocs.scoreDocs[0].score.toDouble()) else 0.0
     }
 }
 
@@ -1149,7 +1149,7 @@ public class FuzzyLikeThisQuery(
     }
 
     /** Rewrites this query against [searcher]'s index reader into a scored [BooleanQuery]. */
-    public fun rewrite(searcher: IndexSearcher): Query = rewrite(searcher.reader)
+    override fun rewrite(searcher: IndexSearcher): Query = rewrite(searcher.reader)
 
     /** Rewrites this query against [reader] into a scored [BooleanQuery]. */
     public fun rewrite(reader: IndexReader): Query = buildFuzzyExpandedQuery(

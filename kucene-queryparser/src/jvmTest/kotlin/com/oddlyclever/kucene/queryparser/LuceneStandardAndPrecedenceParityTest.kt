@@ -154,7 +154,7 @@ class LuceneStandardAndPrecedenceParityTest {
                                 assertEquals(lTop.scoreDocs.size, kTop.scoreDocs.size, "$kind [$qStr] count")
                                 for (i in kTop.scoreDocs.indices) {
                                     assertEquals(lTop.scoreDocs[i].doc, kTop.scoreDocs[i].docId, "$kind [$qStr] doc[$i]")
-                                    assertEquals(lTop.scoreDocs[i].score.toDouble(), kTop.scoreDocs[i].score, 1e-5, "$kind [$qStr] score[$i]")
+                                    assertEquals(lTop.scoreDocs[i].score.toDouble(), kTop.scoreDocs[i].score.toDouble(), 1e-5, "$kind [$qStr] score[$i]")
                                 }
                             }
                         }
