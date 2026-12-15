@@ -10,6 +10,8 @@ import com.oddlyclever.kucene.MultiPhraseQuery
 import com.oddlyclever.kucene.Occur
 import com.oddlyclever.kucene.PhraseQuery
 import com.oddlyclever.kucene.PrefixQuery
+import com.oddlyclever.kucene.MultiTermRewrite
+import com.oddlyclever.kucene.MultiTermScoringQuery
 import com.oddlyclever.kucene.Query
 import com.oddlyclever.kucene.RegexpQuery
 import com.oddlyclever.kucene.StandardAnalyzer
@@ -60,6 +62,15 @@ public open class QueryParser internal constructor(
      * default, so `*eout` throws [QueryParseException]; a leading wildcard has to scan every term.
      */
     public var allowLeadingWildcard: Boolean = false
+
+    /**
+     * How prefix, wildcard, regexp and range queries score their matching terms, like Lucene's
+     * `setMultiTermRewriteMethod`. `null`, the default, keeps Lucene's constant-score rewrite.
+     */
+    public var multiTermRewriteMethod: MultiTermRewrite? = null
+
+    /** [query] scored with [multiTermRewriteMethod], when one is set. */
+    private fun withRewrite(query: Query): Query = multiTermRewriteMethod?.let { MultiTermScoringQuery(query, it) } ?: query
 
     /** Slop for quoted phrases that give none, like Lucene's `setPhraseSlop`. */
     public var phraseSlop: Int = 0
@@ -694,7 +705,7 @@ public open class QueryParser internal constructor(
         } else {
             termStr
         }
-        return PrefixQuery(target, normalized)
+        return withRewrite(PrefixQuery(target, normalized))
     }
 
     /** Builds a wildcard query for [termStr]. */
@@ -704,7 +715,7 @@ public open class QueryParser internal constructor(
             throw QueryParseException("'*' or '?' not allowed as first character in WildcardQuery")
         }
         val normalizedPattern = if (foldsCase(target)) lowercaseLikeLucene(termStr) else termStr
-        return WildcardQuery(target, normalizedPattern)
+        return withRewrite(WildcardQuery(target, normalizedPattern))
     }
 
     /** Builds a fuzzy query for [termStr] with [minSimilarity]. */
@@ -729,7 +740,7 @@ public open class QueryParser internal constructor(
         val target = requireNotNull(field) { "Field must not be null" }
         val normalized = if (foldsCase(target)) lowercaseLikeLucene(termStr) else termStr
         return try {
-            RegexpQuery(field = target, pattern = normalized)
+            withRewrite(RegexpQuery(field = target, pattern = normalized))
         } catch (e: IllegalArgumentException) {
             throw QueryParseException(e.message ?: "Invalid regexp: '$termStr'")
         }
@@ -747,12 +758,14 @@ public open class QueryParser internal constructor(
         val fold = foldsCase(target)
         val lower = part1?.let { if (fold) lowercaseLikeLucene(it) else it }
         val upper = part2?.let { if (fold) lowercaseLikeLucene(it) else it }
-        return TermRangeQuery(
-            field = target,
-            lowerTerm = lower,
-            upperTerm = upper,
-            includeLower = startInclusive,
-            includeUpper = endInclusive,
+        return withRewrite(
+            TermRangeQuery(
+                field = target,
+                lowerTerm = lower,
+                upperTerm = upper,
+                includeLower = startInclusive,
+                includeUpper = endInclusive,
+            ),
         )
     }
 

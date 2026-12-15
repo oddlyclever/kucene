@@ -23,6 +23,14 @@ public open class QueryVisitor {
     /** Called by leaf queries that do not match explicit terms. */
     public open fun visitLeaf(query: Query) {}
 
+    /**
+     * Called by a multi-term [query] on [field] with [matcher], which accepts the terms it expands to, like
+     * Lucene's `QueryVisitor.consumeTermsMatching`. By default the query is reported as a leaf.
+     */
+    public open fun consumeTermsMatching(query: Query, field: String, matcher: (String) -> Boolean) {
+        visitLeaf(query)
+    }
+
     /** Returns `true` if this visitor is interested in clauses targeting [field]. */
     public open fun acceptField(field: String): Boolean = true
 
@@ -227,9 +235,9 @@ internal fun Query.visitBuiltIn(visitor: QueryVisitor): Unit = when (this) {
         childFilter?.visit(visitor.getSubVisitor(Occur.Filter, this))
         visitFieldLeaf(field, visitor)
     }
-    is PrefixQuery -> visitFieldLeaf(field, visitor)
-    is WildcardQuery -> visitFieldLeaf(field, visitor)
-    is RegexpQuery -> visitFieldLeaf(field, visitor)
+    is PrefixQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field) { it.startsWith(prefix) } else Unit
+    is WildcardQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field) { matchesWildcardPattern(it, pattern) } else Unit
+    is RegexpQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field, ::matches) else Unit
     is AutomatonQuery -> if (visitor.acceptField(field)) {
         when (compiled.type) {
             CompiledAutomaton.AUTOMATON_TYPE.NONE -> Unit
@@ -246,7 +254,9 @@ internal fun Query.visitBuiltIn(visitor: QueryVisitor): Unit = when (this) {
         }
     } else Unit
     is FuzzyQuery -> visitFieldLeaf(field, visitor)
-    is TermRangeQuery -> visitFieldLeaf(field, visitor)
+    is TermRangeQuery -> if (visitor.acceptField(field)) {
+        visitor.consumeTermsMatching(this, field) { matchesTermRange(it, lowerTerm, upperTerm, includeLower, includeUpper) }
+    } else Unit
     is LongRangeQuery -> visitFieldLeaf(field, visitor)
     is DoubleRangeQuery -> visitFieldLeaf(field, visitor)
     is FieldExistsQuery -> visitFieldLeaf(field, visitor)

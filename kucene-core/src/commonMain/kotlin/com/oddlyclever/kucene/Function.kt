@@ -25,6 +25,21 @@ public abstract class DoubleValues {
     public abstract fun advanceExact(doc: Int): Boolean
 
     public companion object {
+        /**
+         * [values], reporting [missingValue] for documents it has no value for, like Lucene's
+         * `DoubleValues.withDefault`.
+         */
+        public fun withDefault(values: DoubleValues, missingValue: Double): DoubleValues = object : DoubleValues() {
+            private var hasValue = false
+
+            override fun doubleValue(): Double = if (hasValue) values.doubleValue() else missingValue
+
+            override fun advanceExact(doc: Int): Boolean {
+                hasValue = values.advanceExact(doc)
+                return true
+            }
+        }
+
         /** Empty [DoubleValues] instance with no values for any document. */
         public val EMPTY: DoubleValues = object : DoubleValues() {
             override fun doubleValue(): Double {
@@ -349,6 +364,9 @@ public class FullPrecisionFloat16VectorSimilarityValuesSource(
  * [FunctionRangeQuery].
  */
 public sealed class DoubleValuesSource {
+    /** A sort by this source's values, like Lucene's `DoubleValuesSource.getSortField`. */
+    public fun getSortField(reverse: Boolean): SortField = SortField.Values(this, reverse)
+
     /** How a numeric doc-values field's 64-bit value is turned into a double. */
     public enum class FieldDecoding {
         /** The value is a long (or int): converted with `toDouble()`. */
@@ -998,6 +1016,9 @@ public data class FunctionScoreQuery(public val query: Query, public val source:
         public fun boostByQuery(query: Query, boostMatch: Query, boostValue: Float): FunctionScoreQuery =
             FunctionScoreQuery(query, DoubleValuesSource.MultiplicativeBoost(DoubleValuesSource.QueryBoost(boostMatch, boostValue)))
     }
+
+    /** The query whose matches are rescored, like Lucene's `FunctionScoreQuery.getWrappedQuery`. */
+    public fun getWrappedQuery(): Query = query
 
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
         val inner = searcher.createWeight(query, ScoreMode.COMPLETE, 1f)

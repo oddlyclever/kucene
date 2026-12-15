@@ -60,6 +60,53 @@ public class MoreLikeThis(private val searcher: IndexSearcher, private val analy
         return createQuery(createQueue(freqs))
     }
 
+    /**
+     * Sets [maxDocFreq] to [maxPercentage] percent of the index's documents, like Lucene's
+     * `MoreLikeThis.setMaxDocFreqPct`.
+     */
+    public fun setMaxDocFreqPct(maxPercentage: Int) {
+        maxDocFreq = (maxPercentage.toLong() * searcher.reader.maxDoc / 100).toInt()
+    }
+
+    /**
+     * The terms [like] would query for document [docId], lowest-scoring first, like Lucene's
+     * `MoreLikeThis.retrieveInterestingTerms(int)`.
+     */
+    public fun retrieveInterestingTerms(docId: Int): List<String> {
+        val doc = searcher.storedDocument(docId)
+        val freqs = LinkedHashMap<String, LinkedHashMap<String, Int>>()
+        for (field in fieldNames) for (f in doc.fields) if (f.name == field) addTermFrequencies(f.value, freqs, field)
+        return interestingTerms(createQueue(freqs))
+    }
+
+    /**
+     * The terms [like] would query for [text] analysed as [fieldName], lowest-scoring first, like Lucene's
+     * `MoreLikeThis.retrieveInterestingTerms(Reader, String)`.
+     */
+    public fun retrieveInterestingTerms(text: String, fieldName: String): List<String> {
+        val freqs = LinkedHashMap<String, LinkedHashMap<String, Int>>()
+        addTermFrequencies(text, freqs, fieldName)
+        return interestingTerms(createQueue(freqs))
+    }
+
+    private fun interestingTerms(queue: LucenePriorityQueue<ScoreTerm>): List<String> {
+        val out = ArrayList<String>()
+        var lim = maxQueryTerms
+        while (lim-- > 0) out += (queue.pop() ?: break).word
+        return out
+    }
+
+    /** The settings as text, in the format of Lucene's `MoreLikeThis.describeParams`. */
+    public fun describeParams(): String = buildString {
+        append("\tmaxQueryTerms  : ").append(maxQueryTerms).append("\n")
+        append("\tminWordLen     : ").append(minWordLen).append("\n")
+        append("\tmaxWordLen     : ").append(maxWordLen).append("\n")
+        append("\tfieldNames     : ").append(fieldNames.joinToString(", ")).append("\n")
+        append("\tboost          : ").append(boost).append("\n")
+        append("\tminTermFreq    : ").append(minTermFreq).append("\n")
+        append("\tminDocFreq     : ").append(minDocFreq).append("\n")
+    }
+
     private class ScoreTerm(var word: String, var field: String, var score: Float)
 
     private fun addTermFrequencies(text: String, freqs: MutableMap<String, LinkedHashMap<String, Int>>, field: String) {

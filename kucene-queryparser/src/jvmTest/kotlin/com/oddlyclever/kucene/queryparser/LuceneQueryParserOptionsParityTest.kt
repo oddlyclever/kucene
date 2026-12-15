@@ -161,6 +161,22 @@ class LuceneQueryParserOptionsParityTest {
                 Case("+socket -healthcheck timeout") { k, l -> k.splitOnWhitespace = false; l.splitOnWhitespace = false },
                 Case("socket timeout") { k, l -> k.defaultOperator = DefaultOperator.And; l.defaultOperator = LuceneQueryParser.Operator.AND },
                 Case("socket retry OR handshake") { k, l -> k.defaultOperator = DefaultOperator.And; l.defaultOperator = LuceneQueryParser.Operator.AND },
+                Case("sock* ret*") { k, l ->
+                    k.multiTermRewriteMethod = com.oddlyclever.kucene.MultiTermRewrite.ScoringBoolean
+                    l.multiTermRewriteMethod = org.apache.lucene.search.MultiTermQuery.SCORING_BOOLEAN_REWRITE
+                },
+                Case("t?meout* [a TO h]") { k, l ->
+                    k.multiTermRewriteMethod = com.oddlyclever.kucene.MultiTermRewrite.ScoringBoolean
+                    l.multiTermRewriteMethod = org.apache.lucene.search.MultiTermQuery.SCORING_BOOLEAN_REWRITE
+                },
+                Case("/ti.*/ sock*") { k, l ->
+                    k.multiTermRewriteMethod = com.oddlyclever.kucene.MultiTermRewrite.TopTermsScoringBoolean(2)
+                    l.multiTermRewriteMethod = org.apache.lucene.search.MultiTermQuery.TopTermsScoringBooleanQueryRewrite(2)
+                },
+                Case("sock* ret*") { k, l ->
+                    k.multiTermRewriteMethod = com.oddlyclever.kucene.MultiTermRewrite.TopTermsBlendedFreqScoring(3)
+                    l.multiTermRewriteMethod = org.apache.lucene.search.MultiTermQuery.TopTermsBlendedFreqScoringRewrite(3)
+                },
                 Case("socket timeout") { k, l ->
                     k.splitOnWhitespace = false
                     k.defaultOperator = DefaultOperator.And

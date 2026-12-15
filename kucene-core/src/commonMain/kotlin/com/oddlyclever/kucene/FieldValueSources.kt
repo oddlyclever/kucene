@@ -231,6 +231,12 @@ public abstract class MultiFunction(
     }
 
     public companion object {
+        /** Whether every one of [values] has a value for [doc], like Lucene's `MultiFunction.allExists`. */
+        public fun allExists(doc: Int, vararg values: FunctionValues): Boolean = values.all { it.exists(doc) }
+
+        /** Whether any of [values] has a value for [doc], like Lucene's `MultiFunction.anyExists`. */
+        public fun anyExists(doc: Int, vararg values: FunctionValues): Boolean = values.any { it.exists(doc) }
+
         /** Formats `name(s0,s1,...)` for [sources]. */
         public fun description(sources: List<ValueSource>): String =
             sources.joinToString(",") { it.description() }

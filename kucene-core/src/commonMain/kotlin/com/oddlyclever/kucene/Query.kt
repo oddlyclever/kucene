@@ -49,6 +49,9 @@ public data object MatchNoDocsQuery : Query {
 
 /** Matches documents containing any of [terms] in [field], with constant score `1.0`, like Lucene's `TermInSetQuery`. */
 public data class TermInSetQuery(public val field: String, public val terms: Set<String>) : Query {
+    /** The number of distinct terms, like Lucene's `TermInSetQuery.getTermsCount`. */
+    public fun getTermsCount(): Long = terms.size.toLong()
+
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         constantLeafWeight(this, boost, searcher.termInSetLeafDocs(this))
 }
@@ -136,6 +139,12 @@ public data class TermRangeQuery(
     public val includeLower: Boolean = true,
     public val includeUpper: Boolean = true,
 ) : Query {
+    /** Whether [lowerTerm] itself matches, like Lucene's `TermRangeQuery.includesLower`. */
+    public fun includesLower(): Boolean = includeLower
+
+    /** Whether [upperTerm] itself matches, like Lucene's `TermRangeQuery.includesUpper`. */
+    public fun includesUpper(): Boolean = includeUpper
+
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         multiTermConstantWeight(
             this, boost, field, lowerTerm,
@@ -309,7 +318,16 @@ public enum class Occur {
 public data class BooleanClause(
     public val query: Query,
     public val occur: Occur,
-)
+) {
+    /** Whether the clause must not match, like Lucene's `BooleanClause.isProhibited`. */
+    public fun isProhibited(): Boolean = occur == Occur.MustNot
+
+    /** Whether the clause must match, like Lucene's `BooleanClause.isRequired`. */
+    public fun isRequired(): Boolean = occur == Occur.Must || occur == Occur.Filter
+
+    /** Whether the clause contributes to the score, like Lucene's `BooleanClause.isScoring`. */
+    public fun isScoring(): Boolean = occur == Occur.Must || occur == Occur.Should
+}
 
 /**
  * Combines multiple [clauses] using boolean logic and sums scores across matching positive clauses. With
@@ -502,6 +520,9 @@ public data class RegexpQuery(
 
     /** Returns `true` if the entire [candidate] term matches [pattern]. */
     public fun matches(candidate: String): Boolean = compiled.matches(candidate)
+
+    /** The regular expression, like Lucene's `RegexpQuery.getRegexp`. */
+    public fun getRegexp(): String = pattern
 
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         multiTermConstantWeight(this, boost, field, null, { false }, ::matches)

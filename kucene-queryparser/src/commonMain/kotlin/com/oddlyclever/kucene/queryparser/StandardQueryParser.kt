@@ -16,6 +16,8 @@ import com.oddlyclever.kucene.MultiPhraseQuery
 import com.oddlyclever.kucene.Occur
 import com.oddlyclever.kucene.PhraseQuery
 import com.oddlyclever.kucene.PrefixQuery
+import com.oddlyclever.kucene.MultiTermRewrite
+import com.oddlyclever.kucene.MultiTermScoringQuery
 import com.oddlyclever.kucene.Query
 import com.oddlyclever.kucene.RegexpQuery
 import com.oddlyclever.kucene.StandardAnalyzer
@@ -89,6 +91,15 @@ public open class StandardQueryParser(
 
     /** Optional per-field numeric point types converting terms and ranges into point range queries. */
     public var pointsConfigMap: Map<String, PointsConfig> = emptyMap()
+
+    /**
+     * How prefix, wildcard, regexp and term-range queries score their matching terms, like Lucene's
+     * `StandardQueryParser.setMultiTermRewriteMethod`. `null`, the default, keeps Lucene's constant-score rewrite.
+     */
+    public var multiTermRewriteMethod: MultiTermRewrite? = null
+
+    /** [query] scored with [multiTermRewriteMethod], when one is set. */
+    private fun withRewrite(query: Query): Query = multiTermRewriteMethod?.let { MultiTermScoringQuery(query, it) } ?: query
 
     /** Whether boolean `AND` binds tighter than `OR` (`false` in `StandardQueryParser`, `true` in `PrecedenceQueryParser`). */
     protected open val respectPrecedence: Boolean
@@ -1036,7 +1047,7 @@ public open class StandardQueryParser(
                 }
             }
             val norm = if (analyzerFoldsCase(analyzer, field)) lowercaseLikeLucene(rawPattern) else rawPattern
-            return if (node.isSimplePrefix) PrefixQuery(field, norm.dropLast(1)) else WildcardQuery(field, norm)
+            return withRewrite(if (node.isSimplePrefix) PrefixQuery(field, norm.dropLast(1)) else WildcardQuery(field, norm))
         }
 
         val pts = pointsConfigMap[field]
@@ -1123,7 +1134,7 @@ public open class StandardQueryParser(
     private fun buildRegexpLeaf(field: String, node: RegexpLeafNode): Query {
         val normalized = if (analyzerFoldsCase(analyzer, field)) lowercaseLikeLucene(node.pattern) else node.pattern
         return try {
-            RegexpQuery(field = field, pattern = normalized)
+            withRewrite(RegexpQuery(field = field, pattern = normalized))
         } catch (e: IllegalArgumentException) {
             throw QueryParseException(e.message ?: "Invalid regexp: '${node.pattern}'")
         }
@@ -1137,7 +1148,7 @@ public open class StandardQueryParser(
         val fold = analyzerFoldsCase(analyzer, field)
         val lo = node.lower?.let { if (fold) lowercaseLikeLucene(it) else it }
         val hi = node.upper?.let { if (fold) lowercaseLikeLucene(it) else it }
-        return TermRangeQuery(field, lo, hi, node.includeLower, node.includeUpper)
+        return withRewrite(TermRangeQuery(field, lo, hi, node.includeLower, node.includeUpper))
     }
 
     private fun buildExactPointQuery(field: String, raw: String, type: PointsType): Query {

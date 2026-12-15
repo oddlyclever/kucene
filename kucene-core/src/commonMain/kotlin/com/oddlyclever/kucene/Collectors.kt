@@ -67,6 +67,20 @@ public interface LeafCollector {
 
     /** Called once collection for the current leaf finishes. */
     public fun finish() {}
+
+    /**
+     * Collects every document in `[min, max)`, like Lucene's `LeafCollector.collectRange`; a collector that can
+     * count a range at once may override it.
+     */
+    public fun collectRange(min: Int, max: Int) {
+        for (doc in min until max) collect(doc)
+    }
+
+    /**
+     * An iterator over the documents still worth collecting, or `null` when every document is, like Lucene's
+     * `LeafCollector.competitiveIterator`.
+     */
+    public fun competitiveIterator(): com.oddlyclever.kucene.store.index.DocIdSetIterator? = null
 }
 
 /**
@@ -79,6 +93,9 @@ public interface Collector {
 
     /** Indicates whether scores and exhaustive iteration are required. */
     public fun scoreMode(): ScoreMode
+
+    /** Receives the [weight] about to be searched, like Lucene's `Collector.setWeight`; ignored by default. */
+    public fun setWeight(weight: Weight) {}
 }
 
 /**

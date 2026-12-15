@@ -2,6 +2,7 @@ package com.oddlyclever.kucene
 
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.IndexReader
+import com.oddlyclever.kucene.store.index.StoredFields
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.PostingsEnum
@@ -1019,7 +1020,7 @@ public class IndexSearcher(
         }
         if (df == 0) return null
         val weight = foldBoost * bm25Idf(df, stats.docCount)
-        val gen = generic?.scorer(foldBoost, collectionStatistics(field), listOf(TermStatistics("synonym pseudo-term", df.toLong(), ttf)))
+        val gen = generic?.scorer(foldBoost, fieldCollectionStatistics(field), listOf(TermStatistics("synonym pseudo-term", df.toLong(), ttf)))
         val k1f = k1.toFloat()
         val bf = b.toFloat()
         val avgdl = stats.avgdl
@@ -1337,7 +1338,7 @@ public class IndexSearcher(
         }
         val gen = generic?.scorer(
             foldBoost,
-            collectionStatistics(field),
+            fieldCollectionStatistics(field),
             scoring.map { (f, t, df) -> TermStatistics(t, df.toLong(), globalTotalTermFreq(f, t)) },
         )
         return SpanScoring(field, stats, combinedIdf.toFloat(), details, collectSpanFieldTerms(query, termsOf, includeExcludeTerms = true), gen)
@@ -1615,7 +1616,7 @@ public class IndexSearcher(
         var idfSum = 0.0
         for (ts in termStats) idfSum += bm25Idf(ts.docFreq.toInt(), fstats.docCount).toDouble()
         val phraseIdf = idfSum.toFloat()
-        val gen = generic?.scorer(1f, collectionStatistics(field), termStats)
+        val gen = generic?.scorer(1f, fieldCollectionStatistics(field), termStats)
         val k1f = k1.toFloat()
         val bf = b.toFloat()
         val relOffsets = IntArray(query.terms.size) { it }
@@ -1914,17 +1915,45 @@ public class IndexSearcher(
         return result
     }
 
-    /** Index-wide statistics for [field], as Lucene's `IndexSearcher.collectionStatistics`. */
-    private fun collectionStatistics(field: String): CollectionStatistics {
+    /** Index-wide statistics for [field], for similarities; [collectionStatistics] is the public, nullable form. */
+    private fun fieldCollectionStatistics(field: String): CollectionStatistics {
         var docCount = 0L
         var sumTotalTermFreq = 0L
+        var sumDocFreq = 0L
         for (ctx in leaves) {
             val terms = ctx.reader.terms(field) ?: continue
             docCount += terms.docCount()
             sumTotalTermFreq += terms.sumTotalTermFreq()
+            sumDocFreq += terms.sumDocFreq()
         }
-        return CollectionStatistics(field, reader.maxDoc.toLong(), docCount, sumTotalTermFreq, -1)
+        return CollectionStatistics(field, reader.maxDoc.toLong(), docCount, sumTotalTermFreq, sumDocFreq)
     }
+
+    /**
+     * Index-wide statistics for [field], or `null` when no document has a term in it, matching Lucene's
+     * `IndexSearcher.collectionStatistics`. A custom [Weight] reads them to score with a [Similarity].
+     */
+    public fun collectionStatistics(field: String): CollectionStatistics? =
+        fieldCollectionStatistics(field).takeIf { it.docCount > 0 }
+
+    /**
+     * Index-wide statistics for [term] in [field], or `null` when no document contains it, matching Lucene's
+     * `IndexSearcher.termStatistics`.
+     */
+    public fun termStatistics(field: String, term: String): TermStatistics? {
+        val df = globalDocFreq(field, term)
+        if (df == 0) return null
+        return TermStatistics(term, df.toLong(), globalTotalTermFreq(field, term))
+    }
+
+    /** The reader this searcher searches, matching Lucene's `IndexSearcher.getIndexReader`. */
+    public fun getIndexReader(): IndexReader = reader
+
+    /** The segments this searcher searches, matching Lucene's `IndexSearcher.getLeafContexts`. */
+    public fun getLeafContexts(): List<LeafReaderContext> = leaves
+
+    /** Stored fields of the searched reader, matching Lucene's `IndexSearcher.storedFields`. */
+    public fun storedFields(): StoredFields = reader.storedFields()
 
     private fun globalTotalTermFreq(field: String, term: String): Long {
         statsOverride[field to term]?.let { return it.second }
@@ -1939,7 +1968,7 @@ public class IndexSearcher(
     /** A scorer for [terms] in [field] from the non-BM25 [similarity], or null when scoring with BM25. */
     private fun genericScorer(field: String, terms: List<String>, boost: Float = foldBoost): SimScorer? {
         val sim = generic ?: return null
-        return sim.scorer(boost, collectionStatistics(field), terms.map { TermStatistics(it, globalDocFreq(field, it).toLong(), globalTotalTermFreq(field, it)) })
+        return sim.scorer(boost, fieldCollectionStatistics(field), terms.map { TermStatistics(it, globalDocFreq(field, it).toLong(), globalTotalTermFreq(field, it)) })
     }
 
     private data class FieldStatsSnapshot(val docCount: Int, val avgdl: Float)

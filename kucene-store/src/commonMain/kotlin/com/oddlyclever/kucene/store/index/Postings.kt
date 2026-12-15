@@ -298,6 +298,17 @@ public abstract class Terms {
     /** Sum of term frequencies across all documents for this field, or `-1` if unknown. */
     public abstract fun sumTotalTermFreq(): Long
 
+    /**
+     * Sum of [TermsEnum.docFreq] over every term of the field, like Lucene's `Terms.getSumDocFreq`. The default
+     * walks the terms; readers that store the sum override it.
+     */
+    public open fun sumDocFreq(): Long {
+        val te = iterator()
+        var sum = 0L
+        while (te.next() != null) sum += te.docFreq()
+        return sum
+    }
+
     /** Returns a fresh [TermsEnum] positioned before the first term. */
     public abstract fun iterator(): TermsEnum
 

@@ -468,6 +468,12 @@ public enum class SortedSetSelector {
  * Ordered list of [SortField] criteria applied to search results, matching Lucene's `Sort`.
  */
 public data class Sort(public val fields: List<SortField>) {
+    /** The sort fields, like Lucene's `Sort.getSort`. */
+    public fun getSort(): List<SortField> = fields
+
+    /** Whether any field sorts by score, like Lucene's `Sort.needsScores`. */
+    public fun needsScores(): Boolean = fields.any { it.unwrapPruning() is SortField.Score }
+
     init {
         require(fields.isNotEmpty()) { "Sort requires at least one SortField" }
     }

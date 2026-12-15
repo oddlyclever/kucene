@@ -80,11 +80,24 @@ class LuceneMoreLikeThisParityTest {
                         // Doc ids line up on both sides: documents were added in order, with no deletes.
                         assertEquals(theirs(lmlt.like(doc)), ours(kmlt.like(doc)), "doc $doc boost=$boost max=$maxTerms")
                     }
+                    for (doc in listOf(0, 333)) {
+                        assertEquals(lmlt.retrieveInterestingTerms(doc).toList(), kmlt.retrieveInterestingTerms(doc), "interesting terms doc $doc")
+                    }
+                    assertEquals(
+                        lmlt.retrieveInterestingTerms(java.io.StringReader(texts[7]), "body").toList(),
+                        kmlt.retrieveInterestingTerms(texts[7], "body"),
+                        "interesting terms of text",
+                    )
+                    assertEquals(lmlt.describeParams(), kmlt.describeParams(), "describeParams")
                     val text = texts[42] + " " + texts[43]
                     assertEquals(theirs(lmlt.like("body", java.io.StringReader(text))), ours(kmlt.like("body", text)), "text boost=$boost")
                     val lHits = LuceneSearcher(lr).search(lmlt.like(5), 10).scoreDocs.map { lr.storedFields().document(it.doc).get("id") }
                     val kHits = ks.search(kmlt.like(5), 10).scoreDocs.map { ks.storedDocument(it.docId).fields.first { f -> f.name == "id" }.value }
                     assertEquals(lHits, kHits, "hits boost=$boost max=$maxTerms")
+                    lmlt.setMaxDocFreqPct(10)
+                    kmlt.setMaxDocFreqPct(10)
+                    assertEquals(lmlt.maxDocFreq, kmlt.maxDocFreq, "maxDocFreqPct")
+                    assertEquals(theirs(lmlt.like(17)), ours(kmlt.like(17)), "like with maxDocFreqPct")
                 }
             }
         }
