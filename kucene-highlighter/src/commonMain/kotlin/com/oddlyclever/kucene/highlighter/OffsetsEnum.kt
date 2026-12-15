@@ -1,6 +1,10 @@
 package com.oddlyclever.kucene.highlighter
 
 import com.oddlyclever.kucene.MatchSpan
+import com.oddlyclever.kucene.MatchesIterator
+import com.oddlyclever.kucene.Query
+import com.oddlyclever.kucene.QueryTerm
+import com.oddlyclever.kucene.QueryVisitor
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.PostingsEnum
 import kotlin.math.max
@@ -227,6 +231,128 @@ public abstract class OffsetsEnum : Comparable<OffsetsEnum>, AutoCloseable {
         override fun startOffset(): Int = spans[index].startOffset
 
         override fun endOffset(): Int = spans[index].endOffset
+    }
+
+    /**
+     * [OffsetsEnum] backed by a [MatchesIterator] without inspecting submatches, mirroring Apache
+     * Lucene's `OffsetsEnum.OfMatchesIterator`.
+     */
+    public class OfMatchesIterator(
+        internal val matchesIterator: MatchesIterator,
+        private val termSupplier: () -> String?,
+    ) : OffsetsEnum() {
+        override fun nextPosition(): Boolean = matchesIterator.next()
+
+        override fun freq(): Int = 1
+
+        override fun getTerm(): String? = termSupplier()
+
+        override fun startOffset(): Int = matchesIterator.startOffset()
+
+        override fun endOffset(): Int = matchesIterator.endOffset()
+    }
+
+    /**
+     * [OffsetsEnum] backed by a [MatchesIterator] that expands leaf submatches when present,
+     * mirroring Apache Lucene's `OffsetsEnum.OfMatchesIteratorWithSubs`.
+     */
+    public class OfMatchesIteratorWithSubs(
+        matchesIterator: MatchesIterator,
+    ) : OffsetsEnum() {
+        private val pendingQueue = OffsetsMinHeap(8)
+        private val queryToTermMap = HashMap<Query, String>()
+
+        init {
+            pendingQueue.add(OfMatchesIterator(matchesIterator) { queryToTerm(matchesIterator.getQuery()) })
+        }
+
+        override fun nextPosition(): Boolean {
+            if (!pendingQueue.isNotEmpty()) return false
+            val formerHeadOE = pendingQueue.poll()
+            if (formerHeadOE is CachedOE) {
+                val newHeadOE = if (pendingQueue.isNotEmpty()) pendingQueue.peek() else null
+                if (newHeadOE is OfMatchesIterator) {
+                    nextWhenMatchesIterator(newHeadOE)
+                }
+            } else if (formerHeadOE is OfMatchesIterator) {
+                if (formerHeadOE.nextPosition()) {
+                    nextWhenMatchesIterator(formerHeadOE)
+                }
+            }
+            return pendingQueue.isNotEmpty()
+        }
+
+        private fun nextWhenMatchesIterator(miOE: OfMatchesIterator) {
+            val isHead = pendingQueue.isNotEmpty() && miOE === pendingQueue.peek()
+            val subMatches = miOE.matchesIterator.getSubMatches()
+            if (subMatches != null) {
+                if (isHead) {
+                    pendingQueue.poll()
+                }
+                enqueueCachedMatches(subMatches)
+                if (miOE.nextPosition()) {
+                    pendingQueue.add(miOE)
+                }
+            } else if (!isHead) {
+                pendingQueue.add(miOE)
+            }
+        }
+
+        private fun enqueueCachedMatches(thisMI: MatchesIterator?): Boolean {
+            if (thisMI == null) return false
+            while (thisMI.next()) {
+                if (!enqueueCachedMatches(thisMI.getSubMatches())) {
+                    pendingQueue.add(
+                        CachedOE(
+                            term = queryToTerm(thisMI.getQuery()),
+                            startOffset = thisMI.startOffset(),
+                            endOffset = thisMI.endOffset(),
+                        ),
+                    )
+                }
+            }
+            return true
+        }
+
+        private fun queryToTerm(query: Query): String =
+            queryToTermMap.getOrPut(query) {
+                val sb = StringBuilder()
+                query.visit(
+                    object : QueryVisitor() {
+                        override fun consumeTerms(query: Query, vararg terms: QueryTerm) {
+                            for (t in terms) {
+                                if (sb.isNotEmpty()) sb.append(' ')
+                                sb.append(t.text)
+                            }
+                        }
+                    },
+                )
+                if (sb.isNotEmpty()) sb.toString() else query.toString()
+            }
+
+        override fun freq(): Int = pendingQueue.peek().freq()
+
+        override fun getTerm(): String? = pendingQueue.peek().getTerm()
+
+        override fun startOffset(): Int = pendingQueue.peek().startOffset()
+
+        override fun endOffset(): Int = pendingQueue.peek().endOffset()
+
+        private class CachedOE(
+            private val term: String,
+            private val startOffset: Int,
+            private val endOffset: Int,
+        ) : OffsetsEnum() {
+            override fun nextPosition(): Boolean = false
+
+            override fun freq(): Int = 1
+
+            override fun getTerm(): String = term
+
+            override fun startOffset(): Int = startOffset
+
+            override fun endOffset(): Int = endOffset
+        }
     }
 
     /**

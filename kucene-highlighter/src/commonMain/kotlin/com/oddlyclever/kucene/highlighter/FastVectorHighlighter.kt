@@ -1607,18 +1607,24 @@ public class ScoreOrderFragmentsBuilder : BaseFragmentsBuilder {
 
     override fun getWeightedFragInfoList(
         src: List<FieldFragList.WeightedFragInfo>,
-    ): List<FieldFragList.WeightedFragInfo> = src.sortedWith(SCORE_COMPARATOR)
+    ): List<FieldFragList.WeightedFragInfo> = src.sortedWith(ScoreComparator())
+
+    /** Comparator ordering [FieldFragList.WeightedFragInfo] by boost descending, then startOffset ascending. */
+    public class ScoreComparator : Comparator<FieldFragList.WeightedFragInfo> {
+        override fun compare(
+            a: FieldFragList.WeightedFragInfo,
+            b: FieldFragList.WeightedFragInfo,
+        ): Int = when {
+            a.totalBoost > b.totalBoost -> -1
+            a.totalBoost < b.totalBoost -> 1
+            a.startOffset < b.startOffset -> -1
+            a.startOffset > b.startOffset -> 1
+            else -> 0
+        }
+    }
 
     public companion object {
-        private val SCORE_COMPARATOR: Comparator<FieldFragList.WeightedFragInfo> = Comparator { o1, o2 ->
-            when {
-                o1.totalBoost > o2.totalBoost -> -1
-                o1.totalBoost < o2.totalBoost -> 1
-                o1.startOffset < o2.startOffset -> -1
-                o1.startOffset > o2.startOffset -> 1
-                else -> 0
-            }
-        }
+        private val SCORE_COMPARATOR: Comparator<FieldFragList.WeightedFragInfo> = ScoreComparator()
     }
 }
 

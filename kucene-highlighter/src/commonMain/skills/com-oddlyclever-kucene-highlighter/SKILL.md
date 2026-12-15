@@ -32,7 +32,7 @@ val spans = highlighter.findSpans("body", text, query)               // MatchedS
 val snippets = highlighter.bestFragments("body", text, query, 3)    // ranked HighlightFragments
 ```
 
-Lucene's `UnifiedHighlighter`, the classic `Highlighter` with scorers and formatters, and `FastVectorHighlighter` are also available for code that follows Lucene's APIs.
+Lucene's `UnifiedHighlighter` (`UnifiedHighlighter.builder(searcher, analyzer)` and `UnifiedHighlighter.builderWithoutSearcher(analyzer)`), the classic `ClassicHighlighter` with scorers (`QueryScorer`, `QueryTermScorer`) and formatters, and `FastVectorHighlighter` (`ScoreOrderFragmentsBuilder` with `ScoreComparator`) are also available for code that follows Lucene's APIs.
 
 ## Invariants and traps
 

@@ -45,6 +45,7 @@ import com.oddlyclever.kucene.PhraseWildcardQuery
 import com.oddlyclever.kucene.PhraseWildcardTerm
 import com.oddlyclever.kucene.PrefixQuery
 import com.oddlyclever.kucene.Query
+import com.oddlyclever.kucene.QueryVisitor
 import com.oddlyclever.kucene.RangeFieldQuery
 import com.oddlyclever.kucene.RegexpQuery
 import com.oddlyclever.kucene.SortedDocValuesMultiRangeQuery
@@ -98,6 +99,10 @@ public data class HighlightFragment(
 /**
  * Extracts matched token spans, inline highlights, and ranked snippets for [Query] matches
  * against a field's source text.
+ *
+ * This is Kucene's ergonomic high-level highlighter; for direct parity with Apache Lucene's
+ * `org.apache.lucene.search.highlight.Highlighter` (`getBestFragment`, `getBestTextFragments`,
+ * `encoder`, `fragmentScorer`, `maxDocCharsToAnalyze`, `textFragmenter`), use [ClassicHighlighter].
  *
  * Pass the same [analyzer] used when indexing the field so highlighted spans align with indexed
  * terms and positions.
@@ -548,6 +553,29 @@ internal fun collectQueryMatchedTokens(
             for (clause in query.clauses) {
                 if (clause.occur != Occur.MustNot) {
                     collectQueryMatchedTokens(field, tokens, clause.query, out, highlightPhrasesStrictly, handleMultiTermQuery, fieldMatcher, onWeightedSpan)
+                }
+            }
+        }
+        else -> {
+            val mtqMatchers = ArrayList<(String) -> Boolean>()
+            query.visit(
+                object : QueryVisitor() {
+                    override fun acceptField(field: String): Boolean = matchesField(field)
+
+                    override fun consumeTermsMatching(
+                        query: Query,
+                        field: String,
+                        matcher: (String) -> Boolean,
+                    ) {
+                        if (handleMultiTermQuery && matchesField(field)) {
+                            mtqMatchers.add(matcher)
+                        }
+                    }
+                },
+            )
+            if (mtqMatchers.isNotEmpty()) {
+                for (token in tokens) {
+                    if (mtqMatchers.any { it(token.term) }) out.add(token)
                 }
             }
         }

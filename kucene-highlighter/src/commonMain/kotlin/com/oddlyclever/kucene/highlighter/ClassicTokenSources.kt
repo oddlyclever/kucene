@@ -36,6 +36,7 @@ import com.oddlyclever.kucene.Token
 import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.PostingsEnum
+import com.oddlyclever.kucene.store.index.StoredDocument
 import com.oddlyclever.kucene.store.index.Terms
 import kotlin.math.ln
 
@@ -259,6 +260,74 @@ public object TokenSources {
         text: String,
         analyzer: Analyzer,
     ): List<Token> = analyzer.tokenize(field, text)
+
+    /**
+     * Returns tokens for document [docId] and [field] in [reader] from term vectors if present
+     * (throwing [IllegalArgumentException] if the term vector lacks offsets), or else analyzes
+     * the stored field text loaded from [reader].
+     */
+    public fun getAnyTokenStream(
+        reader: LeafReader,
+        docId: Int,
+        field: String,
+        analyzer: Analyzer,
+    ): List<Token> {
+        reader.termVectors().get(docId)?.get(field)?.let { tvTerms ->
+            return getTokenStream(tvTerms).tokens()
+        }
+        return getAnyTokenStream(reader, docId, field, reader.storedFields().document(docId), analyzer)
+    }
+
+    /**
+     * Returns tokens for document [docId] and [field] in [reader] from term vectors if present
+     * (throwing [IllegalArgumentException] if the term vector lacks offsets), or else analyzes
+     * the stored value of [field] from [doc].
+     */
+    public fun getAnyTokenStream(
+        reader: LeafReader,
+        docId: Int,
+        field: String,
+        doc: StoredDocument,
+        analyzer: Analyzer,
+    ): List<Token> {
+        reader.termVectors().get(docId)?.get(field)?.let { tvTerms ->
+            return getTokenStream(tvTerms).tokens()
+        }
+        val contents = doc.get(field)
+            ?: throw IllegalArgumentException("Field $field does not have a stored value.")
+        return getTokenStream(field, contents, analyzer)
+    }
+
+    /**
+     * Returns tokens for global document [docId] and [field] in [reader] from term vectors if
+     * present, or else analyzes the stored field text loaded from [reader].
+     */
+    public fun getAnyTokenStream(
+        reader: IndexReader,
+        docId: Int,
+        field: String,
+        analyzer: Analyzer,
+    ): List<Token> {
+        val leaves = reader.leaves()
+        val ctx = leaves[IndexReader.findLeafIndex(leaves, docId)]
+        return getAnyTokenStream(ctx.reader, docId - ctx.docBase, field, analyzer)
+    }
+
+    /**
+     * Returns tokens for global document [docId] and [field] in [reader] from term vectors if
+     * present, or else analyzes the stored value of [field] from [doc].
+     */
+    public fun getAnyTokenStream(
+        reader: IndexReader,
+        docId: Int,
+        field: String,
+        doc: StoredDocument,
+        analyzer: Analyzer,
+    ): List<Token> {
+        val leaves = reader.leaves()
+        val ctx = leaves[IndexReader.findLeafIndex(leaves, docId)]
+        return getAnyTokenStream(ctx.reader, docId - ctx.docBase, field, doc, analyzer)
+    }
 }
 
 /**
@@ -279,7 +348,40 @@ public open class WeightedSpanTermExtractor(
     /** Whether payloads are preserved during extraction (parity toggle). */
     public var usePayloads: Boolean = false
 
+    /** Tracks whether the last evaluated stream was already cached per Lucene's parity flag. */
+    protected var cachedTokenStream: Boolean = false
+
     private var activeFieldName: String? = defaultField
+
+    /**
+     * Returns `true` if the token stream inspected for span extraction was treated as cached.
+     *
+     * Kucene operates over eager `List<Token>` pipelines per RAD-0002, so this returns
+     * [cachedTokenStream] for parity with callers checking Lucene's `WeightedSpanTermExtractor`.
+     */
+    public fun isCachedTokenStream(): Boolean = cachedTokenStream
+
+    /**
+     * Map ensuring that once a term is inserted as position-insensitive, subsequent insertions with
+     * the same key keep `positionSensitive = false`, matching Lucene's `PositionCheckingMap`.
+     */
+    public open class PositionCheckingMap<K>(
+        private val delegate: MutableMap<K, WeightedSpanTerm> = LinkedHashMap(),
+    ) : MutableMap<K, WeightedSpanTerm> by delegate {
+        override fun putAll(from: Map<out K, WeightedSpanTerm>) {
+            for ((k, v) in from) {
+                put(k, v)
+            }
+        }
+
+        override fun put(key: K, value: WeightedSpanTerm): WeightedSpanTerm? {
+            val prevTerm = delegate.put(key, value)
+            if (prevTerm != null && !prevTerm.positionSensitive) {
+                value.positionSensitive = false
+            }
+            return prevTerm
+        }
+    }
 
     /** Returns `true` when [fieldNameToCheck] should contribute highlighted terms. */
     protected open fun fieldNameComparator(fieldNameToCheck: String): Boolean = when {
@@ -355,7 +457,8 @@ public open class WeightedSpanTermExtractor(
         val prevField = activeFieldName
         activeFieldName = fieldName
         try {
-            val out = LinkedHashMap<String, WeightedSpanTerm>()
+            cachedTokenStream = !wrapIfNotCachingTokenFilter
+            val out = PositionCheckingMap<String>()
             val byTerm = HashMap<String, MutableList<Token>>()
             for (t in tokens) {
                 byTerm.getOrPut(t.term) { ArrayList() }.add(t)

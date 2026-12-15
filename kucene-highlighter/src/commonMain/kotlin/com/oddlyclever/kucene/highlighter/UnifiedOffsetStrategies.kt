@@ -193,7 +193,28 @@ public object MultiTermHighlighting {
             is SpanQuery -> if (lookInSpan && fieldMatcher(query.field)) {
                 walkSpan(query, fieldMatcher, out)
             }
-            else -> Unit
+            else -> query.visit(
+                object : QueryVisitor() {
+                    override fun acceptField(field: String): Boolean = fieldMatcher(field)
+
+                    override fun consumeTermsMatching(
+                        query: Query,
+                        field: String,
+                        matcher: (String) -> Boolean,
+                    ) {
+                        if (fieldMatcher(field)) {
+                            out.add(
+                                LabelledCharArrayMatcher.wrap(
+                                    label = query.toString(),
+                                    matcher = CharArrayMatcher { s, off, len ->
+                                        matcher(s.concatToString(off, off + len))
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                },
+            )
         }
     }
 
