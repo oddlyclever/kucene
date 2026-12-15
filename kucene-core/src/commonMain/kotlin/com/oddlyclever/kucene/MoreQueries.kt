@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
+
 /**
  * Splits [terms] into rare and common ones by document frequency and requires the rare ones, like Lucene's
  * `CommonTermsQuery`: a term whose document frequency exceeds [maxTermFrequency] (an absolute count when at
@@ -19,6 +21,11 @@ public data class CommonTermsQuery(
     public val lowFreqBoost: Float = 1f,
     public val highFreqBoost: Float = 1f,
 ) : Query {
+    /** Scores as the boolean query it builds from the index's document frequencies, as Lucene's rewrite does. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(rewrite({ searcher.globalDocFreq(field, it) }, searcher.reader.maxDoc), scoreMode, boost)
+
+
     init {
         require(highFreqOccur != Occur.MustNot) { "highFreqOccur should be MUST or SHOULD but was MUST_NOT" }
         require(lowFreqOccur != Occur.MustNot) { "lowFreqOccur should be MUST or SHOULD but was MUST_NOT" }
@@ -128,13 +135,29 @@ public data class DoublePointRange(public val min: Double, public val max: Doubl
  * Matches documents whose 64-bit integer point in [field] lies in any of [ranges], with constant score `1.0`, like
  * Lucene's sandbox `LongPointMultiRangeBuilder` query for one dimension.
  */
-public data class LongMultiRangeQuery(public val field: String, public val ranges: List<LongPointRange>) : Query
+public data class LongMultiRangeQuery(public val field: String, public val ranges: List<LongPointRange>) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx ->
+            ranges.flatMap { r ->
+                val it = ctx.reader.longPointRange(field, r.min, r.max) ?: return@flatMap emptyList<Int>()
+                generateSequence { it.nextDoc().takeIf { d -> d != DocIdSetIterator.NO_MORE_DOCS } }.toList()
+            }.asSequence()
+        }
+}
 
 /**
  * Matches documents whose double point in [field] lies in any of [ranges], with constant score `1.0`, like
  * Lucene's sandbox `DoublePointMultiRangeBuilder` query for one dimension.
  */
-public data class DoubleMultiRangeQuery(public val field: String, public val ranges: List<DoublePointRange>) : Query
+public data class DoubleMultiRangeQuery(public val field: String, public val ranges: List<DoublePointRange>) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx ->
+            ranges.flatMap { r ->
+                val it = ctx.reader.doublePointRange(field, r.min, r.max) ?: return@flatMap emptyList<Int>()
+                generateSequence { it.nextDoc().takeIf { d -> d != DocIdSetIterator.NO_MORE_DOCS } }.toList()
+            }.asSequence()
+        }
+}
 
 /** One position of a [PhraseWildcardQuery]: a single term, or a multi-term query expanded to its terms. */
 public sealed interface PhraseWildcardTerm {
@@ -183,13 +206,19 @@ public fun matchesPhraseWildcard(position: PhraseWildcardTerm.Multi, term: Strin
  * Matches documents with a numeric or sorted-numeric doc value in [field] inside any of [ranges] (inclusive), with
  * constant score `1.0`, like Lucene's sandbox `DocValuesMultiRangeQuery.SortedNumericStabbingBuilder`.
  */
-public data class NumericDocValuesMultiRangeQuery(public val field: String, public val ranges: List<LongPointRange>) : Query
+public data class NumericDocValuesMultiRangeQuery(public val field: String, public val ranges: List<LongPointRange>) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx -> ranges.flatMap { r -> searcher.docValuesRangeLeafDocs(DocValuesRangeQuery(field, r.min, r.max))(ctx).toList() }.asSequence() }
+}
 
 /**
  * Matches documents with a sorted or sorted-set doc value in [field] inside any of [ranges] (inclusive bounds, UTF-8
  * byte order), with constant score `1.0`, like Lucene's sandbox `DocValuesMultiRangeQuery.SortedSetStabbingBuilder`.
  */
-public data class SortedDocValuesMultiRangeQuery(public val field: String, public val ranges: List<Pair<String, String>>) : Query
+public data class SortedDocValuesMultiRangeQuery(public val field: String, public val ranges: List<Pair<String, String>>) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx -> ranges.flatMap { (lo, hi) -> searcher.sortedDocValuesRangeLeafDocs(SortedDocValuesRangeQuery(field, lo, hi))(ctx).toList() }.asSequence() }
+}
 
 /**
  * Union of multiple long ranges evaluated against a `SortedNumericDocValues` (or `NumericDocValues`)
@@ -201,6 +230,10 @@ public class SortedNumericDocValuesMultiRangeQuery(
     public val fieldName: String,
     clauses: List<LongPointRange>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx -> sortedClauses.flatMap { r -> searcher.docValuesRangeLeafDocs(DocValuesRangeQuery(fieldName, r.min, r.max))(ctx).toList() }.asSequence() }
+
+
     /** Sorted non-overlapping normalized inclusive ranges evaluated by this query. */
     public val sortedClauses: List<LongPointRange> = resolveOverlaps(clauses)
 
@@ -273,6 +306,10 @@ public class SortedSetDocValuesMultiRangeQuery(
     public val fieldName: String,
     clauses: List<Pair<String, String>>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx -> rangeClauses.flatMap { (lo, hi) -> searcher.sortedDocValuesRangeLeafDocs(SortedDocValuesRangeQuery(fieldName, lo, hi))(ctx).toList() }.asSequence() }
+
+
     /** Inclusive dictionary ordinal interval resolved for one or more merged clauses. */
     public class OrdRange(
         /** Lower dictionary ordinal (inclusive). */

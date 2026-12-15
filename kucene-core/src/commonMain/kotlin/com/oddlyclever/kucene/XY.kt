@@ -106,6 +106,12 @@ public sealed interface XYShape {
  * 4-byte point field encoded as [XYEncoding] describes.
  */
 public data class XYPointQuery(public val field: String, public val shape: XYShape) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val (boxes, test) = matcher()
+        return ConstantIteratorWeight(this, boost, toString()) { ctx -> ctx.reader.latLonPoints(field, boxes, test) }
+    }
+
+
     /** Encoded `(minX, maxX, minY, maxY)` boxes to prune with, and the exact test on decoded coordinates. */
     internal fun matcher(): Pair<List<IntArray>, (Int, Int) -> Boolean> = when (val s = shape) {
         is XYShape.Rectangle -> {
@@ -165,4 +171,9 @@ internal fun xyDistanceSortKey(values: LongArray?, x: Float, y: Float): Double {
  * `XYDocValuesField.newSlowBoxQuery`, `newSlowDistanceQuery` and `newSlowPolygonQuery`. It reads doc values
  * instead of points, and a document matches when any of its values does.
  */
-public data class XYDocValuesQuery(public val field: String, public val shape: XYShape) : Query
+public data class XYDocValuesQuery(public val field: String, public val shape: XYShape) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val test = XYPointQuery(field, shape).matcher().second
+        return constantLeafWeight(this, boost, searcher.docValuesLeafDocs(field) { values -> values.any { v -> test((v ushr 32).toInt(), v.toInt()) } })
+    }
+}

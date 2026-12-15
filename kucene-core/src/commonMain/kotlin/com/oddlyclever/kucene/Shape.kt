@@ -51,6 +51,10 @@ public sealed interface LatLonShapeGeometry {
  * `newPointQuery`. Index shapes with [LatLonShapeEncoding], or read ones Lucene wrote.
  */
 public data class LatLonShapeQuery(public val field: String, public val relation: ShapeRelation, public val geometry: LatLonShapeGeometry) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeLeafDocs(field) { ShapeSearch.matches(this, it) })
+
+
     init {
         if (geometry is LatLonShapeGeometry.Box && relation == ShapeRelation.Contains) {
             require(geometry.minLongitude <= geometry.maxLongitude) { "CONTAINS with a dateline-crossing box is not supported" }
@@ -85,7 +89,10 @@ public sealed interface XYShapeGeometry {
  * Matches documents whose `XYShape` in [field] has [relation] to [geometry], with constant score `1.0`, like
  * Lucene's `XYShape.newBoxQuery`, `newPolygonQuery` and `newPointQuery`. Index shapes with [XYShapeEncoding].
  */
-public data class XYShapeQuery(public val field: String, public val relation: ShapeRelation, public val geometry: XYShapeGeometry) : Query
+public data class XYShapeQuery(public val field: String, public val relation: ShapeRelation, public val geometry: XYShapeGeometry) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeLeafDocs(field) { ShapeSearch.matches(this, it) })
+}
 
 // ---- Component2D ports (x = longitude, y = latitude) ----
 

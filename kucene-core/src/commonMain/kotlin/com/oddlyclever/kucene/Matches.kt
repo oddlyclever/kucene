@@ -67,7 +67,11 @@ public class Matches internal constructor(
  * Wraps [query] under [name] so that its matches can be found again with [Matches.findNamedMatches], like
  * Lucene's `NamedMatches.wrapQuery`. It matches and scores exactly as [query].
  */
-public data class NamedQuery(public val name: String, public val query: Query) : Query
+public data class NamedQuery(public val name: String, public val query: Query) : Query {
+    /** Scores as the wrapped query; the name only labels its matches. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(query, scoreMode, boost)
+}
 
 /**
  * Where [query] matches document [docId], like Lucene's `IndexSearcher.createWeight(...).matches(...)`, or

@@ -899,6 +899,11 @@ public class HumanReadableQuery(
     public val wrappedQuery: Query,
     public val description: String,
 ) : Query {
+    /** Scores as the wrapped query; the description only labels it. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(wrappedQuery, scoreMode, boost)
+
+
     override fun toString(): String = "$description:$wrappedQuery"
 
     override fun equals(other: Any?): Boolean =

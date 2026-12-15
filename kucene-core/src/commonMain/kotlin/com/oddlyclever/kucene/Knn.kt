@@ -320,6 +320,11 @@ public class SeededKnnVectorQuery(
     public val delegate: Query,
     public val seed: Query,
 ) : Query {
+    /** Scores as the wrapped vector query. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(delegate, scoreMode, boost)
+
+
     init {
         require(delegate is KnnFloatVectorQuery || delegate is KnnByteVectorQuery || delegate is KnnFloat16VectorQuery) {
             "SeededKnnVectorQuery delegate must be KnnFloatVectorQuery, KnnByteVectorQuery, or KnnFloat16VectorQuery, got $delegate"
@@ -386,6 +391,11 @@ public class PatienceKnnVectorQuery(
     public val saturationThreshold: Double = DEFAULT_SATURATION_THRESHOLD,
     public val patience: Int = defaultPatience(delegate),
 ) : Query {
+    /** Scores as the wrapped vector query. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(delegate, scoreMode, boost)
+
+
     init {
         require(
             delegate is KnnFloatVectorQuery ||

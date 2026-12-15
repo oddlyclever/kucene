@@ -91,16 +91,39 @@ class LuceneCustomQueryParityTest {
                         1.75f,
                     ),
                 )
-                for ((kq, lq) in cases) {
+                val lPhrase = { slop: Int -> org.apache.lucene.search.PhraseQuery(slop, "body", "socket", "timeout") }
+                val boostCases: List<Pair<Query, LuceneQuery>> = listOf(
+                    BoostQuery(PhraseQuery("body", listOf("socket", "timeout")), 2.5f) to LuceneBoostQuery(lPhrase(0), 2.5f),
+                    BoostQuery(PhraseQuery("body", listOf("socket", "timeout"), slop = 2), 1.5f) to LuceneBoostQuery(lPhrase(2), 1.5f),
+                    BooleanQuery(
+                        listOf(
+                            BooleanClause(BoostQuery(PhraseQuery("body", listOf("socket", "timeout"), slop = 1), 3f), Occur.Should),
+                            BooleanClause(TermQuery("body", "handshake"), Occur.Should),
+                        ),
+                    ) to LuceneBooleanQuery.Builder()
+                        .add(LuceneBoostQuery(lPhrase(1), 3f), LuceneBooleanClause.Occur.SHOULD)
+                        .add(LuceneTermQuery(Term("body", "handshake")), LuceneBooleanClause.Occur.SHOULD)
+                        .build(),
+                    BoostQuery(SpanNearQuery(listOf(SpanTermQuery("body", "socket"), SpanTermQuery("body", "timeout")), slop = 1), 2f) to
+                        LuceneBoostQuery(
+                            org.apache.lucene.queries.spans.SpanNearQuery(
+                                arrayOf(
+                                    org.apache.lucene.queries.spans.SpanTermQuery(Term("body", "socket")),
+                                    org.apache.lucene.queries.spans.SpanTermQuery(Term("body", "timeout")),
+                                ),
+                                1,
+                                true,
+                            ),
+                            2f,
+                        ),
+                )
+                for ((kq, lq) in cases + boostCases) {
                     val lHits = lSearcher.search(lq, 10).scoreDocs
                     val kHits = kSearcher.search(kq, 10).scoreDocs
                     val lStored = lSearcher.storedFields()
                     assertEquals(lHits.map { lStored.document(it.doc).get("id") }, kHits.map { kIndex.document(it.docId).get("id") }, "hit order for $kq")
-                    // Exact, except where a boost reaches a built-in term query through the temporary adapter: Lucene folds
-                    // the boost into the term's BM25 weight, which arrives with the native TermQuery weight (ADR-0004 slice 2).
-                    val tolerance = if (kq is BoostQuery) 1e-6f else 0f
                     for (i in lHits.indices) {
-                        assertEquals(lHits[i].score, kHits[i].score, tolerance, "score at rank $i for $kq")
+                        assertEquals(lHits[i].score, kHits[i].score, "score at rank $i for $kq")
                     }
                     for (hit in kHits) {
                         assertEquals(hit.score.toDouble(), kSearcher.explain(kq, hit.docId).value, "explain for $kq doc ${hit.docId}")

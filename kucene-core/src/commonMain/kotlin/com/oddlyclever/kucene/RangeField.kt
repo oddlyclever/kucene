@@ -91,6 +91,10 @@ public class RangeFieldQuery(
     public val bytesPerDim: Int,
     public val relation: RangeRelation,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.rangeFieldLeafDocs(this))
+
+
     init {
         require(bytesPerDim == 4 || bytesPerDim == 8 || bytesPerDim == 16) { "bytesPerDim must be 4, 8, or 16" }
         require(packedRange.size % (2 * bytesPerDim) == 0) { "packed range does not match bytesPerDim" }

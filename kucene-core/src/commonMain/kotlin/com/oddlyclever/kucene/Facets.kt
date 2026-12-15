@@ -1836,6 +1836,11 @@ public class DrillDownQuery(
     public val config: FacetsConfig = FacetsConfig(),
     public val baseQuery: Query? = null,
 ) : Query {
+    /** Scores as the boolean query this drill-down builds. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(toQuery(), scoreMode, boost)
+
+
     private val drillDownDims: LinkedHashMap<String, Int> = LinkedHashMap()
     private val dimClauses: ArrayList<MutableList<BooleanClause>> = ArrayList()
 

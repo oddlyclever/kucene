@@ -1159,6 +1159,14 @@ public abstract class MultiRangeQuery(
     public val bytesPerDim: Int,
     clauses: List<RangeClause>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx ->
+            val docs = HashSet<Int>()
+            ctx.reader.visitPoints(field) { d, packed -> if (matches(packed)) docs.add(d) }
+            docs.asSequence()
+        }
+
+
     /** Single packed N-dimensional inclusive `[lowerValue, upperValue]` clause. */
     public class RangeClause(
         lowerValue: ByteArray,

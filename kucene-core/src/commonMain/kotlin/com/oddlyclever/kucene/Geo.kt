@@ -194,6 +194,12 @@ public sealed interface GeoShape {
  * bounding boxes, haversine ([SloppyMath]) and point-in-polygon rules.
  */
 public data class LatLonQuery(public val field: String, public val shape: GeoShape) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val m = matcher()
+        return ConstantIteratorWeight(this, boost, toString()) { ctx -> ctx.reader.latLonPoints(field, m.boxes, m.test) }
+    }
+
+
     /** The encoded-point test for [shape] and the encoded boxes that bound it. */
     internal fun matcher(): GeoMatcher = GeoMatcher.of(shape)
 }

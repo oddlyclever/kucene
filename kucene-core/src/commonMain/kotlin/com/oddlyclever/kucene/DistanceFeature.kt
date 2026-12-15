@@ -95,6 +95,10 @@ public class PointInSetQuery(
     packedPoints: Collection<ByteArray>,
     public val bytesPerDim: Int,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.pointInSetLeafDocs(this))
+
+
     /** The distinct packed points, in sorted unsigned byte order. */
     public val packedPoints: List<ByteArray> = packedPoints.map { it.copyOf() }
         .sortedWith { a, b -> compareUnsigned(a, b) }
@@ -154,10 +158,19 @@ public class PointInSetQuery(
  * `newSlowPolygonQuery`. It reads doc values instead of points, so it suits filtering a small set of
  * documents; a document matches when any of its values does.
  */
-public data class LatLonDocValuesQuery(public val field: String, public val shape: GeoShape) : Query
+public data class LatLonDocValuesQuery(public val field: String, public val shape: GeoShape) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val test = GeoMatcher.of(shape).test
+        return constantLeafWeight(this, boost, searcher.docValuesLeafDocs(field) { values -> values.any { v -> test((v shr 32).toInt(), v.toInt()) } })
+    }
+}
 
 /**
  * Runs [indexQuery], which [dvQuery] must match identically, like Lucene's `IndexOrDocValuesQuery`.
  * Lucene picks whichever is cheaper per segment; this implementation always evaluates [indexQuery].
  */
-public data class IndexOrDocValuesQuery(public val indexQuery: Query, public val dvQuery: Query) : Query
+public data class IndexOrDocValuesQuery(public val indexQuery: Query, public val dvQuery: Query) : Query {
+    /** Scores through the index query; both queries match the same documents, as Lucene requires. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(indexQuery, scoreMode, boost)
+}

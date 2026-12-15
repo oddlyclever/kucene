@@ -255,7 +255,7 @@ private data class WandClauseSpec(
     val clauseIndex: Int,
     val field: String,
     val term: String,
-    val boost: Double,
+    val boost: Float,
 )
 
 private data class WandPlan(
@@ -265,14 +265,15 @@ private data class WandPlan(
 
 private fun extractWandPlan(query: Query): WandPlan? = when (query) {
     is TermQuery -> WandPlan(
-        clauses = listOf(WandClauseSpec(0, query.field, query.term, 1.0)),
+        clauses = listOf(WandClauseSpec(0, query.field, query.term, 1f)),
         outerBoost = 1.0,
     )
     is BoostQuery -> {
         val inner = extractWandPlan(query.query) ?: return null
+        // Lucene passes a boost down into each term's weight, where it multiplies the idf in float.
         WandPlan(
-            clauses = inner.clauses,
-            outerBoost = inner.outerBoost * query.boost.toDouble(),
+            clauses = inner.clauses.map { it.copy(boost = query.boost * it.boost) },
+            outerBoost = inner.outerBoost,
         )
     }
     is BooleanQuery -> {
@@ -290,9 +291,9 @@ private fun extractWandPlan(query: Query): WandPlan? = when (query) {
 
 private fun extractBoostedTerm(query: Query, clauseIndex: Int): WandClauseSpec? {
     var cur: Query = query
-    var factor = 1.0
+    var factor = 1f
     while (cur is BoostQuery) {
-        factor *= cur.boost.toDouble()
+        factor = cur.boost * factor
         cur = cur.query
     }
     return if (cur is TermQuery) {
@@ -354,9 +355,9 @@ private class ResolvedClause(
     val term: String,
     val idf: Float,
     val avgdl: Float,
-    val boost: Double,
+    val boost: Float,
 ) {
-    val globalMaxScore: Double = idf.toDouble() * boost
+    val globalMaxScore: Double = (boost * idf).toDouble()
 }
 
 private class ClauseCursor(
@@ -383,7 +384,7 @@ private class ClauseCursor(
         } else {
             DEFAULT_NORM_BYTE
         }
-        return bm25ScoreValue(spec.idf, freq.toFloat(), normByte, spec.avgdl, k1f, bf) * spec.boost
+        return bm25ScoreValue(spec.boost * spec.idf, freq.toFloat(), normByte, spec.avgdl, k1f, bf)
     }
 
     private fun maxBlockScore(blockImpacts: List<Impact>): Double {
@@ -394,13 +395,13 @@ private class ClauseCursor(
                 spec.globalMaxScore
             } else {
                 bm25ScoreValue(
-                    spec.idf,
+                    spec.boost * spec.idf,
                     imp.freq.toFloat(),
                     imp.norm.toByte(),
                     spec.avgdl,
                     k1f,
                     bf,
-                ) * spec.boost
+                )
             }
             if (s > maxScore) maxScore = s
         }

@@ -476,21 +476,22 @@ public class IndexSearcher(
     internal fun matchingScores(query: Query): Map<Int, Double> = scoreQuery(query)
 
     internal fun scoreQuery(query: Query): Map<Int, Double> = when (query) {
-        is MatchAllDocsQuery -> scoreMatchAll()
-        is TermQuery -> scoreTerm(query.field, query.term)
-        is PrefixQuery -> scorePrefix(query.field, query.prefix)
-        is WildcardQuery -> scoreWildcard(query.field, query.pattern)
-        is TermRangeQuery -> scoreTermRange(query)
-        is PhraseQuery -> scorePhrase(query)
-        is MultiPhraseQuery -> scoreMultiPhrase(query)
+        is MatchAllDocsQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is TermQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, foldBoost))
+        is PrefixQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is WildcardQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is TermRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        // The phrase weight reads the boost already folded in by an enclosing withFoldedBoost.
+        is PhraseQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is MultiPhraseQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is BoostQuery -> scoreBoost(query)
         is ConstantScoreQuery -> scoreQuery(query.query).keys.associateWith { 1.0 }
-        is BooleanQuery -> scoreBoolean(query)
-        is FuzzyQuery -> scoreFuzzy(query)
+        is BooleanQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is FuzzyQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is DisjunctionMaxQuery -> disjunctionMaxScores(query.disjuncts.map { scoreQuery(it) }, query.tieBreakerMultiplier)
-        is LongRangeQuery -> scorePointRange { leaf -> leaf.longPointRange(query.field, query.minValue, query.maxValue) }
-        is DoubleRangeQuery -> scorePointRange { leaf -> leaf.doublePointRange(query.field, query.minValue, query.maxValue) }
-        is LatLonQuery -> query.matcher().let { m -> scorePointRange { leaf -> leaf.latLonPoints(query.field, m.boxes, m.test) } }
+        is LongRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is DoubleRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is LatLonQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is KnnFloatVectorQuery -> scoreKnn(query, query.k, query.filter)
         is KnnByteVectorQuery -> scoreKnn(query, query.k, query.filter)
         is KnnFloat16VectorQuery -> scoreKnn(query, query.k, query.filter)
@@ -500,97 +501,74 @@ public class IndexSearcher(
         is JoinQuery -> JoinSearch.termJoin(leaves, query, scoreQuery(query.fromQuery))
         is ToParentBlockJoinQuery -> JoinSearch.toParent(leaves, query, scoreQuery(query.childQuery), scoreQuery(query.parentsFilter).keys)
         is ToChildBlockJoinQuery -> JoinSearch.toChild(leaves, scoreQuery(query.parentQuery), scoreQuery(query.parentsFilter).keys)
-        is IntervalQuery -> IntervalSearch.score(leaves, query)
+        is IntervalQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is MatchNoDocsQuery -> emptyMap()
         is FeatureQuery -> scoreFeature(query, query.weight)
-        is LatLonShapeQuery -> scoreShape(query.field) { ShapeSearch.matches(query, it) }
-        is XYShapeQuery -> scoreShape(query.field) { ShapeSearch.matches(query, it) }
-        is RangeFieldQuery -> scoreRangeField(query)
+        is LatLonShapeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is XYShapeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is RangeFieldQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is PhraseWildcardQuery -> scorePhraseWildcard(query)
-        is NumericDocValuesMultiRangeQuery -> HashMap<Int, Double>().apply {
-            for (r in query.ranges) putAll(scoreDocValuesRange(DocValuesRangeQuery(query.field, r.min, r.max)))
-        }
-        is SortedDocValuesMultiRangeQuery -> HashMap<Int, Double>().apply {
-            for ((lo, hi) in query.ranges) putAll(scoreSortedDocValuesRange(SortedDocValuesRangeQuery(query.field, lo, hi)))
-        }
-        is SortedNumericDocValuesMultiRangeQuery -> HashMap<Int, Double>().apply {
-            for (r in query.sortedClauses) putAll(scoreDocValuesRange(DocValuesRangeQuery(query.fieldName, r.min, r.max)))
-        }
-        is SortedSetDocValuesMultiRangeQuery -> HashMap<Int, Double>().apply {
-            for ((lo, hi) in query.rangeClauses) putAll(scoreSortedDocValuesRange(SortedDocValuesRangeQuery(query.fieldName, lo, hi)))
-        }
-        is MultiRangeQuery -> constantScores { ctx ->
-            val docs = HashSet<Int>()
-            ctx.reader.visitPoints(query.field) { d, packed -> if (query.matches(packed)) docs.add(d) }
-            docs.asSequence()
-        }
-        is XYPointQuery -> query.matcher().let { (boxes, test) -> scorePointRange { leaf -> leaf.latLonPoints(query.field, boxes, test) } }
-        is CommonTermsQuery -> scoreQuery(query.rewrite({ globalDocFreq(query.field, it) }, reader.maxDoc))
+        is NumericDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is SortedDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is SortedNumericDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is SortedSetDocValuesMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is MultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is XYPointQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is CommonTermsQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is CoveringQuery -> scoreCovering(query)
-        is LongMultiRangeQuery -> scorePointRanges(query.ranges.map { r -> { leaf: LeafReader -> leaf.longPointRange(query.field, r.min, r.max) } })
-        is DoubleMultiRangeQuery -> scorePointRanges(query.ranges.map { r -> { leaf: LeafReader -> leaf.doublePointRange(query.field, r.min, r.max) } })
-        is TermInSetQuery -> scoreTermInSet(query)
-        is FieldExistsQuery -> scoreFieldExists(query.field)
-        is DocValuesRangeQuery -> scoreDocValuesRange(query)
-        is SortedDocValuesRangeQuery -> scoreSortedDocValuesRange(query)
+        is LongMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is DoubleMultiRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is TermInSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is FieldExistsQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is DocValuesRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is SortedDocValuesRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is CombinedFieldQuery -> scoreCombinedField(query)
         is FunctionQuery -> functionValues.functionQuery(query)
         is FunctionScoreQuery -> functionValues.functionScores(query)
         is FunctionMatchQuery -> functionValues.functionMatch(query)
         is FunctionRangeQuery -> functionValues.functionRange(query)
         is TermAutomatonQuery -> scoreTermAutomaton(query)
-        is DrillDownQuery -> scoreQuery(query.toQuery())
-        is RegexpQuery -> scoreRegexp(query)
-        is AutomatonQuery -> scoreAutomaton(query)
-        is SpanQuery -> scoreSpan(query)
-        is SynonymQuery -> scoreSynonym(query)
-        is BlendedTermQuery -> scoreBlended(query)
+        is DrillDownQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is RegexpQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is AutomatonQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is SpanQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is SynonymQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is BlendedTermQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is LongDistanceFeatureQuery -> scoreLongDistanceFeature(query, query.weight)
         is LatLonPointDistanceFeatureQuery -> scoreLatLonDistanceFeature(query, query.weight)
-        is PointInSetQuery -> scorePointInSet(query)
-        is LatLonDocValuesQuery -> query.shape.let { shape ->
-            val test = GeoMatcher.of(shape).test
-            scoreDocValues(query.field) { values -> if (values.any { v -> test((v shr 32).toInt(), v.toInt()) }) 1.0 else null }
-        }
-        is IndexOrDocValuesQuery -> scoreQuery(query.indexQuery)
+        is PointInSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is LatLonDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is IndexOrDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is MultiTermScoringQuery -> scoreQuery(multiTermRewrite(query))
-        is NGramPhraseQuery -> scoreQuery(query.rewrite())
+        is NGramPhraseQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is RescoreTopNQuery -> scoreRescoreTopN(query)
         is BayesianScoreQuery -> scoreBayesian(query, boost = 1.0f)
         is LogOddsFusionQuery -> scoreLogOddsFusion(query, boost = 1.0f)
         is FloatVectorSimilarityQuery -> scoreVectorSimilarity(query, query.filter)
         is ByteVectorSimilarityQuery -> scoreVectorSimilarity(query, query.filter)
         is Float16VectorSimilarityQuery -> scoreVectorSimilarity(query, query.filter)
-        is SeededKnnVectorQuery -> scoreQuery(query.delegate)
-        is PatienceKnnVectorQuery -> scoreQuery(query.delegate)
-        is NamedQuery -> scoreQuery(query.query)
-        is HumanReadableQuery -> scoreQuery(query.wrappedQuery)
+        is SeededKnnVectorQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is PatienceKnnVectorQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is NamedQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is HumanReadableQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is NumericJoinQuery -> JoinSearch.numericJoin(leaves, query, scoreQuery(query.fromQuery))
         is TermsIncludingScoreQuery -> JoinSearch.scoreTermsIncludingScore(leaves, query)
         is PointInSetIncludingScoreQuery -> JoinSearch.scorePointInSetIncludingScore(leaves, query)
         is ParentChildrenBlockJoinQuery -> JoinSearch.parentChildren(leaves, query, scoreQuery(query.childQuery), scoreQuery(query.parentFilter).keys)
         is ParentsChildrenBlockJoinQuery -> scoreParentsChildren(query, boost = 1.0f)
-        is PointPredicateQuery -> constantScores { ctx ->
-            val docs = HashSet<Int>()
-            ctx.reader.visitPoints(query.field) { d, packed -> if (query.test(packed)) docs.add(d) }
-            docs.sorted().asSequence()
-        }
-        is XYDocValuesQuery -> XYPointQuery(query.field, query.shape).matcher().second.let { test ->
-            scoreDocValues(query.field) { values -> if (values.any { v -> test((v ushr 32).toInt(), v.toInt()) }) 1.0 else null }
-        }
-        is XYDocValuesPointInGeometryQuery -> scoreDocValues(query.field) { values ->
-            if (values.any { v -> query.matches((v ushr 32).toInt(), v.toInt()) }) 1.0 else null
-        }
+        is PointPredicateQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is XYDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is XYDocValuesPointInGeometryQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         is IndriAndQuery -> scoreIndriAnd(query)
         is DocAndScoreQuery -> scoreDocAndScore(query)
         is IndexSortSortedNumericDocValuesRangeQuery -> scoreIndexSortNumericRange(query)
         is FuzzyLikeThisQuery -> scoreQuery(query.rewrite(this))
         is MoreLikeThisQuery -> scoreQuery(query.rewrite(this))
-        is SortedNumericDocValuesSetQuery -> scoreSortedNumericDocValuesSet(query)
-        is SortedDocValuesSetQuery -> scoreSortedDocValuesSet(query)
-        is BinaryRangeFieldRangeQuery -> scoreBinaryRangeFieldRange(query)
-        is LatLonShapeDocValuesQuery -> scoreShapeDocValues(query.field, query::matches)
-        is XYShapeDocValuesQuery -> scoreShapeDocValues(query.field, query::matches)
+        is SortedNumericDocValuesSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is SortedDocValuesSetQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is BinaryRangeFieldRangeQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is LatLonShapeDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
+        is XYShapeDocValuesQuery -> collectScores(createWeight(query, ScoreMode.COMPLETE, 1f))
         else -> scoreThroughWeight(query)
     }
 
@@ -933,6 +911,20 @@ public class IndexSearcher(
         return result
     }
 
+    /** The documents of one segment whose numeric doc values in [field] satisfy [test]. */
+    internal fun docValuesLeafDocs(field: String, test: (LongArray) -> Boolean): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
+        val multi = ctx.reader.sortedNumericDocValues(field)
+        val single = if (multi == null) ctx.reader.numericDocValues(field) ?: return@leafDocs emptySequence() else null
+        val out = ArrayList<Int>()
+        while (true) {
+            val d = (multi ?: single!!).nextDoc()
+            if (d == DocIdSetIterator.NO_MORE_DOCS) break
+            val values = multi?.longValues() ?: longArrayOf(single!!.longValue())
+            if (values.isNotEmpty() && test(values)) out.add(d)
+        }
+        out.asSequence()
+    }
+
     private fun scoreDocValues(field: String, score: (LongArray) -> Double?): Map<Int, Double> {
         val result = HashMap<Int, Double>()
         for (ctx in leaves) {
@@ -971,7 +963,7 @@ public class IndexSearcher(
     private fun scoreLatLonDistanceFeature(query: LatLonPointDistanceFeatureQuery, boost: Float): Map<Int, Double> =
         scoreDocValues(query.field) { query.score(it, boost) }
 
-    private fun scorePointInSet(query: PointInSetQuery): Map<Int, Double> = constantScores { ctx ->
+    internal fun pointInSetLeafDocs(query: PointInSetQuery): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
         val docs = HashSet<Int>()
         ctx.reader.visitPoints(query.field) { d, packed -> if (query.contains(packed)) docs.add(d) }
         docs.sorted().asSequence()
@@ -1027,15 +1019,57 @@ public class IndexSearcher(
         }
     }
 
-    private fun scoreBlended(query: BlendedTermQuery): Map<Int, Double> {
-        if (query.terms.isEmpty()) return emptyMap()
-        return withBlendedStats(query) { scoreQuery(blendedRewrite(query)) }
+    /**
+     * [BlendedTermQuery]'s weight: the rewritten boolean or dis-max query's weight, created while every term
+     * reports the blended statistics, so each term weight fixes them as Lucene's blended `TermStates` do.
+     */
+    internal fun blendedWeight(query: BlendedTermQuery, scoreMode: ScoreMode, boost: Float): Weight {
+        if (query.terms.isEmpty()) return createWeight(MatchNoDocsQuery, scoreMode, boost)
+        val stats = blendedStats(query)
+        return StatsOverrideWeight(query, this, stats, withStatsOverride(stats) { createWeight(blendedRewrite(query), scoreMode, boost) })
     }
 
-    private fun scoreSynonym(query: SynonymQuery): Map<Int, Double> {
+    /**
+     * [FuzzyQuery]'s weight, as Lucene's `TopTermsBlendedFreqScoringRewrite` builds it: a disjunction of the top
+     * expansions, each a term query boosted by its similarity and scored with the highest document frequency and the
+     * summed total term frequency of all expansions.
+     */
+    internal fun fuzzyWeight(query: FuzzyQuery, scoreMode: ScoreMode, boost: Float): Weight {
+        if (query.maxEdits == 0) return createWeight(TermQuery(query.field, query.term), scoreMode, boost)
+        val globalTerms = mutableMapOf<String, Int>()
+        for (ctx in leaves) {
+            val te = ctx.reader.terms(query.field)?.iterator() ?: continue
+            while (true) {
+                val t = te.next() ?: break
+                val df = te.docFreq()
+                if (df > 0) globalTerms[t] = (globalTerms[t] ?: 0) + df
+            }
+        }
+        val topTerms = selectTopFuzzyTerms(globalTerms.entries.asSequence().map { (t, df) -> t to df }, query)
+        if (topTerms.isEmpty() || fieldStats(query.field) == null) return createWeight(MatchNoDocsQuery, scoreMode, boost)
+        val maxDf = topTerms.maxOf { it.docFreq }
+        val sumTtf = topTerms.sumOf { globalTotalTermFreq(query.field, it.term) }
+        val stats = topTerms.associate { (query.field to it.term) to (maxDf to sumTtf) }
+        val disjunction = BooleanQuery(topTerms.map { BooleanClause(BoostQuery(TermQuery(query.field, it.term), it.boost), Occur.Should) })
+        return StatsOverrideWeight(query, this, stats, withStatsOverride(stats) { createWeight(disjunction, scoreMode, boost) })
+    }
+
+    /** Runs [block] with [stats] standing in for the index's document and total term frequencies of their terms. */
+    internal fun <T> withStatsOverride(stats: Map<Pair<String, String>, Pair<Int, Long>>, block: () -> T): T {
+        val saved = statsOverride
+        statsOverride = saved + stats
+        try {
+            return block()
+        } finally {
+            statsOverride = saved
+        }
+    }
+
+    /** Per-segment scoring for [SynonymQuery]'s weight: one pseudo-term with the highest document frequency, as in Lucene. */
+    internal fun synonymLeafScoring(query: SynonymQuery): ((LeafReaderContext) -> Map<Int, Float>)? {
         val field = query.field
-        if (query.terms.isEmpty()) return emptyMap()
-        val stats = fieldStats(field) ?: return emptyMap()
+        if (query.terms.isEmpty()) return null
+        val stats = fieldStats(field) ?: return null
         var df = 0
         var ttf = 0L
         for (t in query.terms.keys) {
@@ -1045,16 +1079,15 @@ public class IndexSearcher(
                 ttf += globalTotalTermFreq(field, t)
             }
         }
-        if (df == 0) return emptyMap()
-        val idf = bm25Idf(df, stats.docCount)
-        val gen = generic?.scorer(1f, collectionStatistics(field), listOf(TermStatistics("synonym pseudo-term", df.toLong(), ttf)))
+        if (df == 0) return null
+        val weight = foldBoost * bm25Idf(df, stats.docCount)
+        val gen = generic?.scorer(foldBoost, collectionStatistics(field), listOf(TermStatistics("synonym pseudo-term", df.toLong(), ttf)))
         val k1f = k1.toFloat()
         val bf = b.toFloat()
-        val result = HashMap<Int, Double>()
-        for (ctx in leaves) {
+        val avgdl = stats.avgdl
+        return leaf@{ ctx ->
             val leaf = ctx.reader
-            val te = leaf.terms(field)?.iterator() ?: continue
-            val live = leaf.liveDocs
+            val te = leaf.terms(field)?.iterator() ?: return@leaf emptyMap()
             val freqs = HashMap<Int, Float>()
             for ((t, boost) in query.terms) {
                 if (!te.seekExact(t)) continue
@@ -1062,200 +1095,57 @@ public class IndexSearcher(
                 while (true) {
                     val d = pe.nextDoc()
                     if (d == DocIdSetIterator.NO_MORE_DOCS) break
-                    if (live != null && !live.get(d)) continue
                     val f = if (boost == 1f) pe.freq().toFloat() else boost * pe.freq()
                     freqs[d] = (freqs[d] ?: 0f) + f
                 }
             }
             val norms = leaf.norms(field)
+            val out = HashMap<Int, Float>()
             for ((d, f) in freqs) {
                 val normByte = readNormByte(norms, d)
-                result[ctx.docBase + d] = gen?.score(f, normByte.toLong())?.toDouble() ?: bm25Score(idf, f, normByte, stats.avgdl, k1f, bf)
-            }
-        }
-        return result
-    }
-
-    private fun scoreMatchAll(): Map<Int, Double> {
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val live = leaf.liveDocs
-            for (localDoc in 0 until leaf.maxDoc) {
-                if (live == null || live.get(localDoc)) {
-                    result[ctx.docBase + localDoc] = 1.0
+                out[d] = gen?.score(f, normByte.toLong()) ?: run {
+                    val dl = SmallFloat.LENGTH_TABLE[normByte.toInt() and 0xFF]
+                    val normInverse = 1.0f / (k1f * ((1.0f - bf) + bf * dl / avgdl))
+                    weight - weight / (1.0f + f * normInverse)
                 }
             }
+            out
         }
-        return result
     }
 
-    private fun scoreTerm(field: String, term: String): Map<Int, Double> {
-        val stats = fieldStats(field) ?: return emptyMap()
-        val df = globalDocFreq(field, term)
-        if (df == 0) return emptyMap()
-        val idf = bm25Idf(df, stats.docCount)
-        val avgdl = stats.avgdl
-        val k1f = k1.toFloat()
-        val bf = b.toFloat()
-        val gen = genericScorer(field, listOf(term))
-
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val terms = leaf.terms(field) ?: continue
-            val te = terms.iterator()
-            if (!te.seekExact(term)) continue
-            val postings = te.postings(PostingsEnum.FREQS)
-            val norms = leaf.norms(field)
-            val live = leaf.liveDocs
-            while (true) {
-                val localDoc = postings.nextDoc()
-                if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                if (live != null && !live.get(localDoc)) continue
-                val normByte = readNormByte(norms, localDoc)
-                result[ctx.docBase + localDoc] = gen?.score(postings.freq().toFloat(), normByte.toLong())?.toDouble()
-                    ?: bm25Score(idf, postings.freq().toFloat(), normByte, avgdl, k1f, bf)
-            }
-        }
-        return result
-    }
-
-    private fun scorePrefix(field: String, prefix: String): Map<Int, Double> {
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val terms = leaf.terms(field) ?: continue
-            val te = terms.iterator()
-            if (prefix.isNotEmpty()) {
-                if (te.seekCeil(prefix) == SeekStatus.END) continue
-            } else {
-                if (te.next() == null) continue
-            }
-            val live = leaf.liveDocs
-            while (true) {
-                val current = te.term()
-                if (!current.startsWith(prefix)) break
-                val postings = te.postings(PostingsEnum.NONE)
-                while (true) {
-                    val localDoc = postings.nextDoc()
-                    if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                    if (live == null || live.get(localDoc)) {
-                        result[ctx.docBase + localDoc] = 1.0
-                    }
-                }
-                if (te.next() == null) break
-            }
-        }
-        return result
-    }
-
-    private fun scoreWildcard(field: String, pattern: String): Map<Int, Double> {
-        val literalPrefix = extractWildcardPrefix(pattern)
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val terms = leaf.terms(field) ?: continue
-            val te = terms.iterator()
-            if (literalPrefix.isNotEmpty()) {
-                if (te.seekCeil(literalPrefix) == SeekStatus.END) continue
-            } else {
-                if (te.next() == null) continue
-            }
-            val live = leaf.liveDocs
-            while (true) {
-                val current = te.term()
-                if (literalPrefix.isNotEmpty() && !current.startsWith(literalPrefix)) break
-                if (matchesWildcardPattern(current, pattern)) {
-                    val postings = te.postings(PostingsEnum.NONE)
-                    while (true) {
-                        val localDoc = postings.nextDoc()
-                        if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                        if (live == null || live.get(localDoc)) {
-                            result[ctx.docBase + localDoc] = 1.0
-                        }
-                    }
-                }
-                if (te.next() == null) break
-            }
-        }
-        return result
-    }
-
-    private fun scoreTermRange(query: TermRangeQuery): Map<Int, Double> {
-        val lower = query.lowerTerm
-        val upper = query.upperTerm
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val terms = leaf.terms(query.field) ?: continue
-            val te = terms.iterator()
-            if (lower != null) {
-                if (te.seekCeil(lower) == SeekStatus.END) continue
-            } else {
-                if (te.next() == null) continue
-            }
-            val live = leaf.liveDocs
-            while (true) {
-                val current = te.term()
-                if (upper != null) {
-                    val cmp = current.compareTo(upper)
-                    if (if (query.includeUpper) cmp > 0 else cmp >= 0) break
-                }
-                if (matchesTermRange(current, lower, upper, query.includeLower, query.includeUpper)) {
-                    val postings = te.postings(PostingsEnum.NONE)
-                    while (true) {
-                        val localDoc = postings.nextDoc()
-                        if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                        if (live == null || live.get(localDoc)) {
-                            result[ctx.docBase + localDoc] = 1.0
-                        }
-                    }
-                }
-                if (te.next() == null) break
-            }
-        }
-        return result
-    }
-
-    private fun scorePhrase(query: PhraseQuery): Map<Int, Double> {
-        if (query.terms.isEmpty()) return emptyMap()
-        if (query.terms.size == 1) return scoreTerm(query.field, query.terms[0])
-        val stats = fieldStats(query.field) ?: return emptyMap()
-
+    /**
+     * Per-segment scoring of [query] for [PhraseQuery]'s weight: statistics, the similarity and the folded boost
+     * are fixed now, and each call scores one segment, keyed by segment-local doc id. Returns `null` when the
+     * phrase cannot match anywhere.
+     */
+    internal fun phraseLeafScoring(query: PhraseQuery): ((LeafReaderContext) -> Map<Int, Float>)? {
+        if (query.terms.isEmpty()) return null
+        val stats = fieldStats(query.field) ?: return null
         var idfSum = 0.0
         for (term in query.terms) {
             val df = globalDocFreq(query.field, term)
-            if (df == 0) return emptyMap()
+            if (df == 0) return null
             idfSum += bm25Idf(df, stats.docCount).toDouble()
         }
-        val phraseIdf = idfSum.toFloat()
+        val weight = foldBoost * idfSum.toFloat()
         val avgdl = stats.avgdl
         val k1f = k1.toFloat()
         val bf = b.toFloat()
         val gen = genericScorer(query.field, query.terms)
         val baseQueryPos = query.positions[0]
         val relOffsets = IntArray(query.positions.size) { query.positions[it] - baseQueryPos }
-
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
+        return leaf@{ ctx ->
             val leaf = ctx.reader
-            val terms = leaf.terms(query.field) ?: continue
+            val terms = leaf.terms(query.field) ?: return@leaf emptyMap()
             val postingsEnums = ArrayList<PostingsEnum>(query.terms.size)
-            var allFound = true
             for (term in query.terms) {
                 val te = terms.iterator()
-                if (!te.seekExact(term)) {
-                    allFound = false
-                    break
-                }
+                if (!te.seekExact(term)) return@leaf emptyMap()
                 postingsEnums.add(te.postings(PostingsEnum.POSITIONS))
             }
-            if (!allFound) continue
-
             val norms = leaf.norms(query.field)
-            val live = leaf.liveDocs
-            forEachCommonDoc(postingsEnums, live) { localDoc ->
+            val out = HashMap<Int, Float>()
+            forEachCommonDoc(postingsEnums, leaf.liveDocs) { localDoc ->
                 val posLists = postingsEnums.map { readPositions(it) }
                 val freq = if (query.slop == 0) {
                     exactPhraseFreq(posLists, relOffsets)
@@ -1264,20 +1154,21 @@ public class IndexSearcher(
                 }
                 if (freq > 0.0f) {
                     val normByte = readNormByte(norms, localDoc)
-                    result[ctx.docBase + localDoc] = gen?.score(freq, normByte.toLong())?.toDouble()
-                        ?: bm25Score(phraseIdf, freq, normByte, avgdl, k1f, bf)
+                    out[localDoc] = gen?.score(freq, normByte.toLong()) ?: run {
+                        val dl = SmallFloat.LENGTH_TABLE[normByte.toInt() and 0xFF]
+                        val normInverse = 1.0f / (k1f * ((1.0f - bf) + bf * dl / avgdl))
+                        weight - weight / (1.0f + freq * normInverse)
+                    }
                 }
             }
+            out
         }
-        return result
     }
 
-    private fun scoreMultiPhrase(query: MultiPhraseQuery): Map<Int, Double> {
-        if (query.termArrays.isEmpty() || query.termArrays.any { it.isEmpty() }) return emptyMap()
-        if (query.termArrays.size == 1) {
-            return scoreQuery(BooleanQuery(query.termArrays[0].map { BooleanClause(TermQuery(query.field, it), Occur.Should) }))
-        }
-        val stats = fieldStats(query.field) ?: return emptyMap()
+    /** Per-segment scoring for [MultiPhraseQuery]'s weight, as [phraseLeafScoring] does for [PhraseQuery]. */
+    internal fun multiPhraseLeafScoring(query: MultiPhraseQuery): ((LeafReaderContext) -> Map<Int, Float>)? {
+        if (query.termArrays.isEmpty() || query.termArrays.any { it.isEmpty() }) return null
+        val stats = fieldStats(query.field) ?: return null
         var idfSum = 0.0
         for (slotTerms in query.termArrays) {
             var slotHasGlobalTerm = false
@@ -1288,9 +1179,9 @@ public class IndexSearcher(
                     idfSum += bm25Idf(df, stats.docCount).toDouble()
                 }
             }
-            if (!slotHasGlobalTerm) return emptyMap()
+            if (!slotHasGlobalTerm) return null
         }
-        val phraseIdf = idfSum.toFloat()
+        val weight = foldBoost * idfSum.toFloat()
         val avgdl = stats.avgdl
         val k1f = k1.toFloat()
         val bf = b.toFloat()
@@ -1299,10 +1190,9 @@ public class IndexSearcher(
         val relOffsets = IntArray(query.positions.size) { query.positions[it] - baseQueryPos }
         val slotKeys = multiPhraseSlotKeys(query.termArrays)
 
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
+        return leaf@{ ctx ->
             val leaf = ctx.reader
-            val terms = leaf.terms(query.field) ?: continue
+            val terms = leaf.terms(query.field) ?: return@leaf emptyMap()
             val slotEnums = ArrayList<PostingsEnum>(query.termArrays.size)
             var allSlotsPresent = true
             for (slotTerms in query.termArrays) {
@@ -1319,7 +1209,8 @@ public class IndexSearcher(
                 }
                 slotEnums.add(if (subs.size == 1) subs[0] else SlotUnionEnum(subs))
             }
-            if (!allSlotsPresent) continue
+            if (!allSlotsPresent) return@leaf emptyMap()
+            val out = HashMap<Int, Float>()
 
             val norms = leaf.norms(query.field)
             val live = leaf.liveDocs
@@ -1332,64 +1223,15 @@ public class IndexSearcher(
                 }
                 if (freq > 0.0f) {
                     val normByte = readNormByte(norms, localDoc)
-                    result[ctx.docBase + localDoc] = gen?.score(freq, normByte.toLong())?.toDouble()
-                        ?: bm25Score(phraseIdf, freq, normByte, avgdl, k1f, bf)
+                    out[localDoc] = gen?.score(freq, normByte.toLong()) ?: run {
+                        val dl = SmallFloat.LENGTH_TABLE[normByte.toInt() and 0xFF]
+                        val normInverse = 1.0f / (k1f * ((1.0f - bf) + bf * dl / avgdl))
+                        weight - weight / (1.0f + freq * normInverse)
+                    }
                 }
             }
+            out
         }
-        return result
-    }
-
-    private fun scoreFuzzy(query: FuzzyQuery): Map<Int, Double> {
-        if (query.maxEdits == 0) return scoreTerm(query.field, query.term)
-        val stats = fieldStats(query.field) ?: return emptyMap()
-        val globalTerms = mutableMapOf<String, Int>()
-        for (ctx in leaves) {
-            val te = ctx.reader.terms(query.field)?.iterator() ?: continue
-            while (true) {
-                val t = te.next() ?: break
-                val df = te.docFreq()
-                if (df > 0) {
-                    globalTerms[t] = (globalTerms[t] ?: 0) + df
-                }
-            }
-        }
-        val topTerms = selectTopFuzzyTerms(
-            candidates = globalTerms.entries.asSequence().map { (t, df) -> t to df },
-            query = query,
-        )
-        if (topTerms.isEmpty()) return emptyMap()
-        val maxDf = topTerms.maxOf { it.docFreq }
-        val blendedIdf = bm25Idf(maxDf, stats.docCount)
-        val sumTtf = topTerms.sumOf { globalTotalTermFreq(query.field, it.term) }
-        val avgdl = stats.avgdl
-        val k1f = k1.toFloat()
-        val bf = b.toFloat()
-
-        val disjunctScores = topTerms.map { cand ->
-            val termScores = mutableMapOf<Int, Double>()
-            val weightIdf = blendedIdf * cand.boost
-            val gen = generic?.scorer(cand.boost, collectionStatistics(query.field), listOf(TermStatistics(cand.term, maxDf.toLong(), sumTtf)))
-            for (ctx in leaves) {
-                val leaf = ctx.reader
-                val terms = leaf.terms(query.field) ?: continue
-                val te = terms.iterator()
-                if (!te.seekExact(cand.term)) continue
-                val postings = te.postings(PostingsEnum.FREQS)
-                val norms = leaf.norms(query.field)
-                val live = leaf.liveDocs
-                while (true) {
-                    val localDoc = postings.nextDoc()
-                    if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                    if (live != null && !live.get(localDoc)) continue
-                    val normByte = readNormByte(norms, localDoc)
-                    termScores[ctx.docBase + localDoc] = gen?.score(postings.freq().toFloat(), normByte.toLong())?.toDouble()
-                        ?: bm25Score(weightIdf, postings.freq().toFloat(), normByte, avgdl, k1f, bf)
-                }
-            }
-            termScores
-        }
-        return sumScoreMaps(disjunctScores)
     }
 
     /**
@@ -1516,116 +1358,6 @@ public class IndexSearcher(
         return out
     }
 
-    private fun scorePointRange(iteratorForLeaf: (LeafReader) -> DocIdSetIterator?): Map<Int, Double> {
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val it = iteratorForLeaf(leaf) ?: continue
-            val live = leaf.liveDocs
-            while (true) {
-                val localDoc = it.nextDoc()
-                if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                if (live == null || live.get(localDoc)) {
-                    result[ctx.docBase + localDoc] = 1.0
-                }
-            }
-        }
-        return result
-    }
-
-    private fun scoreRegexp(query: RegexpQuery): Map<Int, Double> {
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val terms = leaf.terms(query.field) ?: continue
-            val te = terms.iterator()
-            val live = leaf.liveDocs
-            while (true) {
-                val term = te.next() ?: break
-                if (query.matches(term)) {
-                    val postings = te.postings(PostingsEnum.NONE)
-                    while (true) {
-                        val localDoc = postings.nextDoc()
-                        if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                        if (live == null || live.get(localDoc)) {
-                            result[ctx.docBase + localDoc] = 1.0
-                        }
-                    }
-                }
-            }
-        }
-        return result
-    }
-
-    private fun scoreAutomaton(query: AutomatonQuery): Map<Int, Double> {
-        val compiled = query.compiled
-        when (compiled.type) {
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.NONE -> return emptyMap()
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.SINGLE -> {
-                val targetBytes = compiled.term ?: return emptyMap()
-                val singleTerm = targetBytes.decodeToString()
-                if (!query.isAutomatonBinary || singleTerm.encodeToByteArray().contentEquals(targetBytes)) {
-                    val result = mutableMapOf<Int, Double>()
-                    for (ctx in leaves) {
-                        val leaf = ctx.reader
-                        val te = leaf.terms(query.field)?.iterator() ?: continue
-                        if (!te.seekExact(singleTerm)) continue
-                        val live = leaf.liveDocs
-                        val postings = te.postings(PostingsEnum.NONE)
-                        while (true) {
-                            val localDoc = postings.nextDoc()
-                            if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                            if (live == null || live.get(localDoc)) {
-                                result[ctx.docBase + localDoc] = 1.0
-                            }
-                        }
-                    }
-                    return result
-                }
-            }
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.ALL -> {
-                val result = mutableMapOf<Int, Double>()
-                for (ctx in leaves) {
-                    val leaf = ctx.reader
-                    val te = leaf.terms(query.field)?.iterator() ?: continue
-                    val live = leaf.liveDocs
-                    while (te.next() != null) {
-                        val postings = te.postings(PostingsEnum.NONE)
-                        while (true) {
-                            val localDoc = postings.nextDoc()
-                            if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                            if (live == null || live.get(localDoc)) {
-                                result[ctx.docBase + localDoc] = 1.0
-                            }
-                        }
-                    }
-                }
-                return result
-            }
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.NORMAL -> Unit
-        }
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
-            val leaf = ctx.reader
-            val te = leaf.terms(query.field)?.iterator() ?: continue
-            val live = leaf.liveDocs
-            while (true) {
-                val term = te.next() ?: break
-                if (query.matches(term)) {
-                    val postings = te.postings(PostingsEnum.NONE)
-                    while (true) {
-                        val localDoc = postings.nextDoc()
-                        if (localDoc == DocIdSetIterator.NO_MORE_DOCS) break
-                        if (live == null || live.get(localDoc)) {
-                            result[ctx.docBase + localDoc] = 1.0
-                        }
-                    }
-                }
-            }
-        }
-        return result
-    }
-
     /** Statistics shared by span scoring and explanation: Lucene's `SpanWeight` sim weight over its (field, term) pairs. */
     private class SpanScoring(
         val field: String,
@@ -1666,7 +1398,7 @@ public class IndexSearcher(
             details.add(explainIdf("$f:$t", df, stats.docCount))
         }
         val gen = generic?.scorer(
-            1f,
+            foldBoost,
             collectionStatistics(field),
             scoring.map { (f, t, df) -> TermStatistics(t, df.toLong(), globalTotalTermFreq(f, t)) },
         )
@@ -1759,27 +1491,35 @@ public class IndexSearcher(
     }
 
     /** The score of one document's [spans] for [query]: BM25 (or the configured similarity) over the sloppy frequency, with payload scoring for a [PayloadScoreQuery]. */
-    private fun spanDocScore(query: SpanQuery, sc: SpanScoring, spans: List<SpanMatch>, normByte: Byte): Double? {
+    private fun spanDocScore(query: SpanQuery, sc: SpanScoring, spans: List<SpanMatch>, normByte: Byte, boost: Float = foldBoost): Double? {
         val freq = spanSloppyFreq(spans)
         if (freq <= 0.0f) return null
-        val spanScore = sc.gen?.score(freq, normByte.toLong()) ?: bm25Score(sc.idf, freq, normByte, sc.stats.avgdl, k1.toFloat(), b.toFloat()).toFloat()
+        val spanScore = sc.gen?.score(freq, normByte.toLong()) ?: run {
+            val weight = boost * sc.idf
+            val dl = SmallFloat.LENGTH_TABLE[normByte.toInt() and 0xFF]
+            val normInverse = 1.0f / (k1.toFloat() * ((1.0f - b.toFloat()) + b.toFloat() * dl / sc.stats.avgdl))
+            weight - weight / (1.0f + freq * normInverse)
+        }
         if (query !is PayloadScoreQuery) return spanScore.toDouble()
         val payload = query.payloadScore(spans)
         return (if (query.includeSpanScore) spanScore * payload else payload).toDouble()
     }
 
-    private fun scoreSpan(query: SpanQuery): Map<Int, Double> {
-        val sc = spanScoring(query) ?: return emptyMap()
-        val result = mutableMapOf<Int, Double>()
-        for (ctx in leaves) {
+    /** Per-segment scoring for a span query's weight, with statistics and the folded boost fixed now. */
+    internal fun spanLeafScoring(query: SpanQuery): ((LeafReaderContext) -> Map<Int, Float>)? {
+        val sc = spanScoring(query) ?: return null
+        val boost = foldBoost
+        return { ctx ->
+            val out = HashMap<Int, Float>()
             val docs = leafSpans(query, sc, ctx)
-            if (docs.isEmpty()) continue
-            val norms = ctx.reader.norms(sc.field)
-            for ((localDoc, spans) in docs) {
-                spanDocScore(query, sc, spans, readNormByte(norms, localDoc))?.let { result[ctx.docBase + localDoc] = it }
+            if (docs.isNotEmpty()) {
+                val norms = ctx.reader.norms(sc.field)
+                for ((localDoc, spans) in docs) {
+                    spanDocScore(query, sc, spans, readNormByte(norms, localDoc), boost)?.let { out[localDoc] = it.toFloat() }
+                }
             }
+            out
         }
-        return result
     }
 
     private fun scoreBoost(query: BoostQuery): Map<Int, Double> {
@@ -1794,7 +1534,7 @@ public class IndexSearcher(
         (query.query as? LatLonPointDistanceFeatureQuery)?.let { return scoreLatLonDistanceFeature(it, it.weight * query.boost) }
         // A query with its own weight takes the boost into its weight, as Lucene's BoostQuery passes it to createWeight.
         val weight = createWeight(rewrite(query.query), ScoreMode.COMPLETE, query.boost)
-        if (weight !is LegacyQueryWeight) return collectScores(weight)
+        if (weight !is LegacyQueryWeight || weight.folds) return collectScores(weight)
         val inner = scoreQuery(query.query)
         if (inner.isEmpty()) return emptyMap()
         val boost = query.boost.toDouble()
@@ -1811,98 +1551,6 @@ public class IndexSearcher(
             childScores = scoreQuery(cQ),
             parents = scoreQuery(query.parentsFilter).keys,
         )
-    }
-
-    private fun scoreBoolean(query: BooleanQuery): Map<Int, Double> {
-        if (query.minimumNumberShouldMatch > 0) {
-            val shouldMatches = HashMap<Int, Int>()
-            for (c in query.clauses) if (c.occur == Occur.Should) for (d in scoreQuery(c.query).keys) shouldMatches[d] = (shouldMatches[d] ?: 0) + 1
-            val required = query.minimumNumberShouldMatch
-            val shoulds = query.clauses.filter { it.occur == Occur.Should }
-            if (query.clauses.none { it.occur == Occur.Must || it.occur == Occur.Filter }) {
-                return scoreBoolean(query.copy(minimumNumberShouldMatch = 0)).filterKeys { (shouldMatches[it] ?: 0) >= required }
-            }
-            // Lucene makes the SHOULD clauses required: one conjunction when all must match, otherwise a
-            // min-should-match scorer whose float score joins the required clauses' sum.
-            val base = scoreBoolean(BooleanQuery(query.clauses.filter { it.occur != Occur.Should }))
-            val shouldSums = HashMap<Int, Double>()
-            for (c in shoulds) for ((d, sc) in scoreQuery(c.query)) shouldSums[d] = (shouldSums[d] ?: 0.0) + sc
-            val result = HashMap<Int, Double>()
-            for ((d, sc) in base) {
-                if ((shouldMatches[d] ?: 0) < required) continue
-                val opt = shouldSums[d] ?: 0.0
-                result[d] = if (required >= shoulds.size) sc + opt else sc + opt.toFloat().toDouble()
-            }
-            return result
-        }
-        val musts = query.clauses.filter { it.occur == Occur.Must }
-        val filters = query.clauses.filter { it.occur == Occur.Filter }
-        val shoulds = query.clauses.filter { it.occur == Occur.Should }
-        val mustNots = query.clauses.filter { it.occur == Occur.MustNot }
-
-        val excluded = mutableSetOf<Int>()
-        for (clause in mustNots) {
-            excluded.addAll(scoreQuery(clause.query).keys)
-        }
-
-        val scores = mutableMapOf<Int, Double>()
-        if (musts.isNotEmpty() || filters.isNotEmpty()) {
-            if (musts.isNotEmpty()) {
-                val first = scoreQuery(musts[0].query)
-                for ((docId, s) in first) {
-                    if (docId !in excluded) scores[docId] = s
-                }
-                for (i in 1 until musts.size) {
-                    val next = scoreQuery(musts[i].query)
-                    val iter = scores.entries.iterator()
-                    while (iter.hasNext()) {
-                        val entry = iter.next()
-                        val s = next[entry.key]
-                        if (s == null) iter.remove() else entry.setValue(entry.value + s)
-                    }
-                }
-                for (clause in filters) {
-                    val allowed = scoreQuery(clause.query).keys
-                    val iter = scores.entries.iterator()
-                    while (iter.hasNext()) {
-                        if (iter.next().key !in allowed) iter.remove()
-                    }
-                }
-            } else {
-                val firstFilter = scoreQuery(filters[0].query).keys
-                for (docId in firstFilter) {
-                    if (docId !in excluded) scores[docId] = 0.0
-                }
-                for (i in 1 until filters.size) {
-                    val allowed = scoreQuery(filters[i].query).keys
-                    val iter = scores.entries.iterator()
-                    while (iter.hasNext()) {
-                        if (iter.next().key !in allowed) iter.remove()
-                    }
-                }
-            }
-            // Lucene's ReqOptSumScorer: the required score and the optional disjunction's score, each a float.
-            val optional = HashMap<Int, Double>()
-            for (clause in shoulds) {
-                val next = scoreQuery(clause.query)
-                for ((docId, s) in next) {
-                    if (docId in scores) optional[docId] = (optional[docId] ?: 0.0) + s
-                }
-            }
-            if (shoulds.isNotEmpty()) {
-                for (entry in scores.entries) {
-                    val opt = optional[entry.key] ?: continue
-                    entry.setValue((entry.value.toFloat().toDouble() + opt.toFloat().toDouble()).toFloat().toDouble())
-                }
-            }
-        } else if (shoulds.isNotEmpty()) {
-            for (clause in shoulds) {
-                for ((docId, s) in scoreQuery(clause.query)) {
-                    if (docId !in excluded) scores[docId] = (scores[docId] ?: 0.0) + s
-                }
-            }
-        }
-        return scores
     }
 
     /** Lucene's sandbox `TermAutomatonQuery`: rewrites linear automata or executes multi-term DFA over positions. */
@@ -2077,38 +1725,21 @@ public class IndexSearcher(
     }
 
     /** Lucene's `RangeFieldQuery`: documents with any indexed range matching. */
-    private fun scoreRangeField(query: RangeFieldQuery): Map<Int, Double> {
-        val result = HashMap<Int, Double>()
-        for (ctx in leaves) {
-            val matched = HashSet<Int>()
-            ctx.reader.visitPoints(query.field) { doc, packed ->
-                if (packed.size == query.packedRange.size && doc !in matched && query.matches(packed)) matched += doc
-            }
-            val live = ctx.reader.liveDocs
-            for (d in matched) if (live == null || live.get(d)) result[ctx.docBase + d] = 1.0
+    internal fun rangeFieldLeafDocs(query: RangeFieldQuery): (LeafReaderContext) -> Sequence<Int> = { ctx ->
+        val matched = HashSet<Int>()
+        ctx.reader.visitPoints(query.field) { doc, packed ->
+            if (packed.size == query.packedRange.size && doc !in matched && query.matches(packed)) matched += doc
         }
-        return result
+        matched.asSequence()
     }
 
     /** Lucene's shape queries: each document's triangles in [field] tested by [match]. */
-    private fun scoreShape(field: String, match: (Map<Int, List<DecodedTriangle>>) -> Set<Int>): Map<Int, Double> {
-        val result = HashMap<Int, Double>()
-        for (ctx in leaves) {
-            val byDoc = HashMap<Int, MutableList<DecodedTriangle>>()
-            val found = ctx.reader.visitPoints(field) { doc, packed ->
-                if (packed.size == 28) byDoc.getOrPut(doc) { ArrayList() } += DecodedTriangle.decode(packed)
-            }
-            if (!found) continue
-            val live = ctx.reader.liveDocs
-            for (d in match(byDoc)) if (live == null || live.get(d)) result[ctx.docBase + d] = 1.0
+    internal fun shapeLeafDocs(field: String, match: (Map<Int, List<DecodedTriangle>>) -> Set<Int>): (LeafReaderContext) -> Sequence<Int> = { ctx ->
+        val byDoc = HashMap<Int, MutableList<DecodedTriangle>>()
+        val found = ctx.reader.visitPoints(field) { doc, packed ->
+            if (packed.size == 28) byDoc.getOrPut(doc) { ArrayList() } += DecodedTriangle.decode(packed)
         }
-        return result
-    }
-
-    private fun scorePointRanges(iterators: List<(LeafReader) -> DocIdSetIterator?>): Map<Int, Double> {
-        val result = HashMap<Int, Double>()
-        for (it in iterators) result.putAll(scorePointRange(it))
-        return result
+        if (found) match(byDoc).asSequence() else emptySequence()
     }
 
     /** Lucene's sandbox `CoveringQuery`: at least a per-document number of [CoveringQuery.queries] must match. */
@@ -2186,27 +1817,18 @@ public class IndexSearcher(
         return result
     }
 
-    private fun constantScores(docsForLeaf: (LeafReaderContext) -> Sequence<Int>): Map<Int, Double> {
-        val result = HashMap<Int, Double>()
-        for (ctx in leaves) {
-            val live = ctx.reader.liveDocs
-            for (d in docsForLeaf(ctx)) if (live == null || live.get(d)) result[ctx.docBase + d] = 1.0
-        }
-        return result
-    }
-
     private fun DocIdSetIterator.docs(): Sequence<Int> = generateSequence { nextDoc().takeIf { it != DocIdSetIterator.NO_MORE_DOCS } }
 
-    private fun scoreTermInSet(query: TermInSetQuery): Map<Int, Double> = constantScores { ctx ->
-        val te = ctx.reader.terms(query.field)?.iterator() ?: return@constantScores emptySequence()
+    internal fun termInSetLeafDocs(query: TermInSetQuery): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
+        val te = ctx.reader.terms(query.field)?.iterator() ?: return@leafDocs emptySequence()
         val docs = HashSet<Int>()
         for (t in query.terms) if (te.seekExact(t)) docs.addAll(te.postings(PostingsEnum.NONE).docs())
         docs.sorted().asSequence()
     }
 
-    private fun scoreFieldExists(field: String): Map<Int, Double> = constantScores { ctx ->
+    internal fun fieldExistsLeafDocs(field: String): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
         val r = ctx.reader
-        val info = r.fieldInfos.fieldInfo(field) ?: return@constantScores emptySequence()
+        val info = r.fieldInfos.fieldInfo(field) ?: return@leafDocs emptySequence()
         when {
             info.hasNorms -> r.norms(field)?.docs() ?: emptySequence()
             info.vectorDimension > 0 -> r.floatVectorValues(field)?.let { v -> (0 until v.size()).asSequence().map { v.ordToDoc(it) } }
@@ -2219,67 +1841,63 @@ public class IndexSearcher(
         }
     }
 
-    private fun scoreDocValuesRange(query: DocValuesRangeQuery): Map<Int, Double> = constantScores { ctx ->
+    internal fun docValuesRangeLeafDocs(query: DocValuesRangeQuery): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
         val multi = ctx.reader.sortedNumericDocValues(query.field)
         if (multi != null) {
             multi.docs().filter { multi.longValues().any { v -> v in query.minValue..query.maxValue } }
         } else {
-            val single = ctx.reader.numericDocValues(query.field) ?: return@constantScores emptySequence()
+            val single = ctx.reader.numericDocValues(query.field) ?: return@leafDocs emptySequence()
             single.docs().filter { single.longValue() in query.minValue..query.maxValue }
         }
     }
 
-    private fun scoreSortedDocValuesRange(query: SortedDocValuesRangeQuery): Map<Int, Double> {
+    internal fun sortedDocValuesRangeLeafDocs(query: SortedDocValuesRangeQuery): (LeafReaderContext) -> Sequence<Int> {
         fun inRange(v: String): Boolean =
             (query.lowerValue == null || compareStringsUtf8(v, query.lowerValue).let { if (query.lowerInclusive) it >= 0 else it > 0 }) &&
                 (query.upperValue == null || compareStringsUtf8(v, query.upperValue).let { if (query.upperInclusive) it <= 0 else it < 0 })
-        return constantScores { ctx ->
+        return leafDocs@{ ctx ->
             val multi = ctx.reader.sortedSetDocValues(query.field)
             if (multi != null) {
                 multi.docs().filter { multi.stringValues().any(::inRange) }
             } else {
-                val single = ctx.reader.sortedDocValues(query.field) ?: return@constantScores emptySequence()
+                val single = ctx.reader.sortedDocValues(query.field) ?: return@leafDocs emptySequence()
                 single.docs().filter { inRange(single.stringValue()) }
             }
         }
     }
 
-    private fun scoreSortedNumericDocValuesSet(query: SortedNumericDocValuesSetQuery): Map<Int, Double> {
-        if (query.numbers.isEmpty()) return emptyMap()
-        return constantScores { ctx ->
-            val multi = ctx.reader.sortedNumericDocValues(query.field)
-            if (multi != null) {
-                multi.docs().filter { multi.longValues().any { it in query.numberSet } }
-            } else {
-                val single = ctx.reader.numericDocValues(query.field) ?: return@constantScores emptySequence()
-                single.docs().filter { single.longValue() in query.numberSet }
-            }
+    internal fun sortedNumericDocValuesSetLeafDocs(query: SortedNumericDocValuesSetQuery): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
+        if (query.numbers.isEmpty()) return@leafDocs emptySequence()
+        val multi = ctx.reader.sortedNumericDocValues(query.field)
+        if (multi != null) {
+            multi.docs().filter { multi.longValues().any { it in query.numberSet } }
+        } else {
+            val single = ctx.reader.numericDocValues(query.field) ?: return@leafDocs emptySequence()
+            single.docs().filter { single.longValue() in query.numberSet }
         }
     }
 
-    private fun scoreSortedDocValuesSet(query: SortedDocValuesSetQuery): Map<Int, Double> {
-        if (query.values.isEmpty()) return emptyMap()
-        return constantScores { ctx ->
-            val multi = ctx.reader.sortedSetDocValues(query.field)
-            if (multi != null) {
-                multi.docs().filter { multi.stringValues().any { it in query.valueSet } }
-            } else {
-                val single = ctx.reader.sortedDocValues(query.field) ?: return@constantScores emptySequence()
-                single.docs().filter { single.stringValue() in query.valueSet }
-            }
+    internal fun sortedDocValuesSetLeafDocs(query: SortedDocValuesSetQuery): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
+        if (query.values.isEmpty()) return@leafDocs emptySequence()
+        val multi = ctx.reader.sortedSetDocValues(query.field)
+        if (multi != null) {
+            multi.docs().filter { multi.stringValues().any { it in query.valueSet } }
+        } else {
+            val single = ctx.reader.sortedDocValues(query.field) ?: return@leafDocs emptySequence()
+            single.docs().filter { single.stringValue() in query.valueSet }
         }
     }
 
-    private fun scoreBinaryRangeFieldRange(query: BinaryRangeFieldRangeQuery): Map<Int, Double> = constantScores { ctx ->
-        val dv = ctx.reader.binaryDocValues(query.field) ?: return@constantScores emptySequence()
+    internal fun binaryRangeFieldRangeLeafDocs(query: BinaryRangeFieldRangeQuery): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
+        val dv = ctx.reader.binaryDocValues(query.field) ?: return@leafDocs emptySequence()
         dv.docs().filter { query.matches(dv.binaryValue()) }
     }
 
-    private fun scoreShapeDocValues(
+    internal fun shapeDocValuesLeafDocs(
         field: String,
         matches: (ByteArray) -> Boolean,
-    ): Map<Int, Double> = constantScores { ctx ->
-        val dv = ctx.reader.binaryDocValues(field) ?: return@constantScores emptySequence()
+    ): (LeafReaderContext) -> Sequence<Int> = leafDocs@{ ctx ->
+        val dv = ctx.reader.binaryDocValues(field) ?: return@leafDocs emptySequence()
         dv.docs().filter { matches(dv.binaryValue()) }
     }
 
@@ -2386,7 +2004,7 @@ public class IndexSearcher(
     }
 
     /** A scorer for [terms] in [field] from the non-BM25 [similarity], or null when scoring with BM25. */
-    private fun genericScorer(field: String, terms: List<String>, boost: Float = 1f): SimScorer? {
+    private fun genericScorer(field: String, terms: List<String>, boost: Float = foldBoost): SimScorer? {
         val sim = generic ?: return null
         return sim.scorer(boost, collectionStatistics(field), terms.map { TermStatistics(it, globalDocFreq(field, it).toLong(), globalTotalTermFreq(field, it)) })
     }
@@ -2415,7 +2033,7 @@ public class IndexSearcher(
     /** Documents with at least one term in [field] (Lucene's `IndexReader.getDocCount`). */
     internal fun docCount(field: String): Int = fieldStats(field)?.docCount ?: 0
 
-    private fun globalDocFreq(field: String, term: String): Int {
+    internal fun globalDocFreq(field: String, term: String): Int {
         statsOverride[field to term]?.let { return it.first }
         var df = 0
         for (ctx in leaves) {
@@ -2441,10 +2059,28 @@ public class IndexSearcher(
     ): Double {
         val dl = SmallFloat.LENGTH_TABLE[normByte.toInt() and 0xFF]
         val normInverse = 1.0f / (k1f * ((1.0f - bf) + bf * dl / avgdl))
-        return (idf - idf / (1.0f + freq * normInverse)).toDouble()
+        val weight = foldBoost * idf
+        return (weight - weight / (1.0f + freq * normInverse)).toDouble()
     }
 
-    private fun readNormByte(norms: com.oddlyclever.kucene.store.index.NumericDocValues?, docId: Int): Byte {
+    /**
+     * The boost that similarity-scored queries evaluated by the old evaluator fold into their weight, as Lucene's
+     * similarities fold `boost * idf`; set by [withFoldedBoost] and otherwise `1`.
+     */
+    private var foldBoost: Float = 1f
+
+    /** Runs [block] with [boost] folded into every similarity weight it computes, then restores the previous boost. */
+    internal fun <T> withFoldedBoost(boost: Float, block: () -> T): T {
+        val saved = foldBoost
+        foldBoost = saved * boost
+        try {
+            return block()
+        } finally {
+            foldBoost = saved
+        }
+    }
+
+    internal fun readNormByte(norms: com.oddlyclever.kucene.store.index.NumericDocValues?, docId: Int): Byte {
         if (norms == null) return SmallFloat.intToByte4(1)
         return if (norms.advanceExact(docId)) norms.longValue().toByte() else SmallFloat.intToByte4(1)
     }
@@ -2482,7 +2118,7 @@ public class IndexSearcher(
         }
     }
 
-    private fun extractWildcardPrefix(pattern: String): String {
+    internal fun extractWildcardPrefix(pattern: String): String {
         val sb = StringBuilder()
         var i = 0
         while (i < pattern.length) {
@@ -2526,7 +2162,7 @@ public class IndexSearcher(
         else Explanation.match(score, "score($query) with ${generic::class.simpleName}")
     } else when (query) {
         is MatchAllDocsQuery -> Explanation.match(1.0, "MatchAllDocsQuery")
-        is TermQuery -> explainTerm(query.field, query.term, ctx, localDoc, docId)
+        is TermQuery -> explainTerm(query.field, query.term, ctx, localDoc, docId, foldBoost)
         is PrefixQuery -> explainMatchingTerms(
             field = query.field,
             ctx = ctx,
@@ -2712,7 +2348,7 @@ public class IndexSearcher(
         is MultiPhraseQuery -> explainMultiPhrase(query, ctx, localDoc, docId)
         is BoostQuery -> {
             val weight = createWeight(rewrite(query.query), ScoreMode.COMPLETE, query.boost)
-            if (weight !is LegacyQueryWeight) {
+            if (weight !is LegacyQueryWeight || weight.folds) {
                 weight.explain(ctx, localDoc)
             } else {
                 val inner = explainLiveDoc(query.query, ctx, localDoc, docId)
@@ -2846,12 +2482,14 @@ public class IndexSearcher(
         normByte: Byte,
         stats: FieldStatsSnapshot,
         idfDetails: List<Explanation>,
+        boost: Float = foldBoost,
     ): Explanation {
         val k1f = k1.toFloat()
         val bf = b.toFloat()
         val dl = SmallFloat.LENGTH_TABLE[normByte.toInt() and 0xFF]
         val normInverse = 1.0f / (k1f * ((1.0f - bf) + bf * dl / stats.avgdl))
-        val score = (idf - idf / (1.0f + freq * normInverse)).toDouble()
+        val weight = boost * idf
+        val score = (weight - weight / (1.0f + freq * normInverse)).toDouble()
         val tf = (1.0f - 1.0f / (1.0f + freq * normInverse)).toDouble()
         val tfExpl = Explanation.match(
             tf,
@@ -2862,16 +2500,27 @@ public class IndexSearcher(
             Explanation.match(dl.toDouble(), "dl, length of field"),
             Explanation.match(stats.avgdl.toDouble(), "avgdl, average length of field"),
         )
-        return Explanation.match(score, description, idfDetails + tfExpl)
+        val boostExpl = if (boost == 1f) emptyList() else listOf(Explanation.match(boost.toDouble(), "boost"))
+        return Explanation.match(score, description, boostExpl + idfDetails + tfExpl)
     }
 
-    private fun explainTerm(
+    internal fun explainTerm(
         field: String,
         term: String,
         ctx: LeafReaderContext,
         localDoc: Int,
         docId: Int,
+        boost: Float,
     ): Explanation {
+        if (generic != null) {
+            val scoring = termScoring(field, term, boost) ?: return Explanation.noMatch("term($field:$term) not found in index")
+            val te = ctx.reader.terms(field)?.iterator()
+            if (te == null || !te.seekExact(term)) return Explanation.noMatch("no matching term($field:$term) in doc $docId")
+            val postings = te.postings(PostingsEnum.FREQS)
+            if (postings.advance(localDoc) != localDoc) return Explanation.noMatch("no matching term($field:$term) in doc $docId")
+            val score = scoring(postings.freq().toFloat(), readNormByte(ctx.reader.norms(field), localDoc))
+            return Explanation.match(score.toDouble(), "score(${TermQuery(field, term)}) with ${generic::class.simpleName}")
+        }
         val stats = fieldStats(field) ?: return Explanation.noMatch("field \"$field\" has no indexed terms")
         val df = globalDocFreq(field, term)
         if (df == 0) return Explanation.noMatch("term($field:$term) not found in index")
@@ -2890,7 +2539,30 @@ public class IndexSearcher(
             normByte = normByte,
             stats = stats,
             idfDetails = listOf(explainIdf("$field:$term", df, stats.docCount)),
+            boost = boost,
         )
+    }
+
+    /**
+     * The per-document score of [term] in [field] with [boost] folded into the weight, as Lucene's similarity
+     * scorers do, or `null` when the term does not occur. Statistics are read now, as Lucene's `TermWeight`
+     * reads them when it is created.
+     */
+    internal fun termScoring(field: String, term: String, boost: Float): ((Float, Byte) -> Float)? {
+        val stats = fieldStats(field) ?: return null
+        val df = globalDocFreq(field, term)
+        if (df == 0) return null
+        val gen = genericScorer(field, listOf(term), boost)
+        if (gen != null) return { freq, norm -> gen.score(freq, norm.toLong()) }
+        val weight = boost * bm25Idf(df, stats.docCount)
+        val k1f = k1.toFloat()
+        val bf = b.toFloat()
+        val avgdl = stats.avgdl
+        return { freq, norm ->
+            val dl = SmallFloat.LENGTH_TABLE[norm.toInt() and 0xFF]
+            val normInverse = 1.0f / (k1f * ((1.0f - bf) + bf * dl / avgdl))
+            weight - weight / (1.0f + freq * normInverse)
+        }
     }
 
     private fun explainMatchingTerms(
@@ -2945,7 +2617,7 @@ public class IndexSearcher(
         docId: Int,
     ): Explanation {
         if (query.terms.isEmpty()) return Explanation.noMatch("empty PhraseQuery")
-        if (query.terms.size == 1) return explainTerm(query.field, query.terms[0], ctx, localDoc, docId)
+        if (query.terms.size == 1) return explainTerm(query.field, query.terms[0], ctx, localDoc, docId, foldBoost)
         val stats = fieldStats(query.field) ?: return Explanation.noMatch("field \"${query.field}\" has no indexed terms")
         var idfSum = 0.0
         val idfDetails = ArrayList<Explanation>(query.terms.size)
@@ -3044,7 +2716,7 @@ public class IndexSearcher(
         localDoc: Int,
         docId: Int,
     ): Explanation {
-        if (query.maxEdits == 0) return explainTerm(query.field, query.term, ctx, localDoc, docId)
+        if (query.maxEdits == 0) return explainTerm(query.field, query.term, ctx, localDoc, docId, foldBoost)
         val stats = fieldStats(query.field) ?: return Explanation.noMatch("field \"${query.field}\" has no indexed terms")
         val globalTerms = mutableMapOf<String, Int>()
         for (leafCtx in leaves) {
@@ -3169,7 +2841,8 @@ public class IndexSearcher(
                 else -> (required.toFloat().toDouble() + optional.toFloat().toDouble()).toFloat().toDouble()
             }
         }
-        return Explanation.match(sum, "sum of:", subDetails)
+        // A boolean scorer's score is a float, as is Lucene's explanation of it.
+        return Explanation.match(sum.toFloat().toDouble(), "sum of:", subDetails)
     }
 
     private fun explainDisjunctionMax(

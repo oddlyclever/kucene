@@ -36,7 +36,10 @@ public data class IntervalQuery(
     public val field: String,
     public val source: IntervalsSource,
     public val scoreFunction: IntervalScoreFunction = IntervalScoreFunction.Saturation(1f),
-) : Query
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost) { IntervalSearch.leafScores(it, this, boost) }
+}
 
 /**
  * A source of position intervals within a document, like Lucene's `IntervalsSource`. Build them with
@@ -1397,33 +1400,40 @@ internal object IntervalSearch {
         }
     }
 
-    fun score(leaves: List<LeafReaderContext>, query: IntervalQuery): Map<Int, Double> {
+    /** Every match of [query] in one segment, keyed by segment-local doc id, scored with [boost] as Lucene's weight. */
+    fun leafScores(ctx: LeafReaderContext, query: IntervalQuery, boost: Float): Map<Int, Float> {
         val minExtent = query.source.minExtent
-        val result = HashMap<Int, Double>()
-        for (ctx in leaves) {
-            val (candidates, doc) = prepareContext(query.source, query.field, ctx)
-            val live = ctx.reader.liveDocs
-            for (d in candidates) {
-                if (live != null && !live.get(d)) continue
-                doc.doc = d
-                val it = query.source.iterator(doc, query.field) ?: continue
-                if (it.nextInterval() == NO_MORE_INTERVALS) continue
-                var freq = 0f
-                do {
-                    val length = it.end() - it.start() + 1
-                    freq = (freq + 1.0 / maxOf(length - minExtent + 1, 1)).toFloat()
-                } while (it.nextInterval() != NO_MORE_INTERVALS)
-                result[ctx.docBase + d] = scoreOf(query.scoreFunction, freq).toDouble()
-            }
+        val result = HashMap<Int, Float>()
+        val (candidates, doc) = prepareContext(query.source, query.field, ctx)
+        for (d in candidates) {
+            doc.doc = d
+            val it = query.source.iterator(doc, query.field) ?: continue
+            if (it.nextInterval() == NO_MORE_INTERVALS) continue
+            var freq = 0f
+            do {
+                val length = it.end() - it.start() + 1
+                freq = (freq + 1.0 / maxOf(length - minExtent + 1, 1)).toFloat()
+            } while (it.nextInterval() != NO_MORE_INTERVALS)
+            result[d] = scoreOf(query.scoreFunction, freq, boost)
         }
         return result
     }
 
-    fun scoreOf(function: IntervalScoreFunction, freq: Float): Float = when (function) {
-        is IntervalScoreFunction.Saturation -> f32(1.0f - f32(function.pivot / f32(function.pivot + freq)))
+    fun score(leaves: List<LeafReaderContext>, query: IntervalQuery): Map<Int, Double> {
+        val result = HashMap<Int, Double>()
+        for (ctx in leaves) {
+            val live = ctx.reader.liveDocs
+            for ((d, sc) in leafScores(ctx, query, 1f)) if (live == null || live.get(d)) result[ctx.docBase + d] = sc.toDouble()
+        }
+        return result
+    }
+
+    /** The score for sloppy frequency [freq], with [weight] (the boost) applied where Lucene's score functions apply it. */
+    fun scoreOf(function: IntervalScoreFunction, freq: Float, weight: Float = 1f): Float = when (function) {
+        is IntervalScoreFunction.Saturation -> f32(weight * f32(1.0f - f32(function.pivot / f32(function.pivot + freq))))
         is IntervalScoreFunction.Sigmoid -> {
             val pivotPa = function.pivot.toDouble().pow(function.exp.toDouble())
-            (1.0 * (1.0 - pivotPa / (freq.toDouble().pow(function.exp.toDouble()) + pivotPa))).toFloat()
+            (weight * (1.0 - pivotPa / (freq.toDouble().pow(function.exp.toDouble()) + pivotPa))).toFloat()
         }
     }
 

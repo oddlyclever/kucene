@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
+
 /**
  * A query, matching Apache Lucene's `org.apache.lucene.search.Query`.
  *
@@ -38,27 +40,42 @@ public interface Query {
 }
 
 /** Matches every indexed document with constant score `1.0`. */
-public data object MatchAllDocsQuery : Query
+public data object MatchAllDocsQuery : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        ConstantIteratorWeight(this, boost, "MatchAllDocsQuery") { DocIdSetIterator.all(it.reader.maxDoc) }
+}
 
 /** Matches no documents, like Lucene's `MatchNoDocsQuery`. */
-public data object MatchNoDocsQuery : Query
+public data object MatchNoDocsQuery : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        ConstantIteratorWeight(this, boost, "MatchNoDocsQuery") { null }
+}
 
 /** Matches documents containing any of [terms] in [field], with constant score `1.0`, like Lucene's `TermInSetQuery`. */
-public data class TermInSetQuery(public val field: String, public val terms: Set<String>) : Query
+public data class TermInSetQuery(public val field: String, public val terms: Set<String>) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.termInSetLeafDocs(this))
+}
 
 /**
  * Matches documents that have a value in [field], with constant score `1.0`, like Lucene's `FieldExistsQuery`:
  * read from norms when the field has them, otherwise from its vectors or doc values. Searching throws
  * [IllegalStateException] for a field with none of these, as Lucene does.
  */
-public data class FieldExistsQuery(public val field: String) : Query
+public data class FieldExistsQuery(public val field: String) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.fieldExistsLeafDocs(field))
+}
 
 /**
  * Matches documents with a numeric or sorted-numeric doc value in [field] within `[minValue, maxValue]`, with
  * constant score `1.0`, like Lucene's `NumericDocValuesField.newSlowRangeQuery` and
  * `SortedNumericDocValuesField.newSlowRangeQuery` (any of a document's values may match).
  */
-public data class DocValuesRangeQuery(public val field: String, public val minValue: Long, public val maxValue: Long) : Query
+public data class DocValuesRangeQuery(public val field: String, public val minValue: Long, public val maxValue: Long) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.docValuesRangeLeafDocs(this))
+}
 
 /**
  * Matches documents with a sorted or sorted-set doc value in [field] between [lowerValue] and [upperValue] in
@@ -71,19 +88,28 @@ public data class SortedDocValuesRangeQuery(
     public val upperValue: String?,
     public val lowerInclusive: Boolean = true,
     public val upperInclusive: Boolean = true,
-) : Query
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.sortedDocValuesRangeLeafDocs(this))
+}
 
 /** Matches documents containing the exact [term] in [field]. */
 public data class TermQuery(
     public val field: String,
     public val term: String,
-) : Query
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        TermWeight(this, searcher, boost)
+}
 
 /** Matches documents containing any term in [field] starting with [prefix] (constant score `1.0`). */
 public data class PrefixQuery(
     public val field: String,
     public val prefix: String,
-) : Query
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        multiTermConstantWeight(this, boost, field, prefix, { !it.startsWith(prefix) }, { it.startsWith(prefix) })
+}
 
 /**
  * Matches documents containing any term in [field] matching [pattern] (constant score `1.0`),
@@ -92,7 +118,15 @@ public data class PrefixQuery(
 public data class WildcardQuery(
     public val field: String,
     public val pattern: String,
-) : Query
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val literal = searcher.extractWildcardPrefix(pattern)
+        return multiTermConstantWeight(
+            this, boost, field, literal.takeIf { it.isNotEmpty() },
+            { literal.isNotEmpty() && !it.startsWith(literal) }, { matchesWildcardPattern(it, pattern) },
+        )
+    }
+}
 
 /**
  * Matches documents containing any term in [field] within the lexicographical bounds
@@ -104,7 +138,14 @@ public data class TermRangeQuery(
     public val upperTerm: String?,
     public val includeLower: Boolean = true,
     public val includeUpper: Boolean = true,
-) : Query
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        multiTermConstantWeight(
+            this, boost, field, lowerTerm,
+            { term -> upperTerm != null && term.compareTo(upperTerm).let { if (includeUpper) it > 0 else it >= 0 } },
+            { matchesTermRange(it, lowerTerm, upperTerm, includeLower, includeUpper) },
+        )
+}
 
 /** Wraps [query] and multiplies its document scores by [boost]. */
 public data class BoostQuery(
@@ -116,12 +157,19 @@ public data class BoostQuery(
             "boost must be finite and non-negative, got $boost"
         }
     }
+
+    /** Passes this boost, multiplied into [boost], to the wrapped query's weight, as Lucene's `BoostQuery` does. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(query, scoreMode, this.boost * boost)
 }
 
 /** Wraps [query] and assigns a constant score of `1.0` to every matching document, stripping inner scores. */
 public data class ConstantScoreQuery(
     public val query: Query,
-) : Query
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        ConstantScoreQueryWeight(this, searcher.createWeight(query, ScoreMode.COMPLETE_NO_SCORES, 1f), boost)
+}
 
 /**
  * Matches documents where [terms] appear in [field] at relative [positions] within [slop] edit
@@ -136,6 +184,15 @@ public data class PhraseQuery(
     public val slop: Int = 0,
     public val positions: List<Int> = List(terms.size) { it },
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        if (terms.size == 1) return searcher.createWeight(TermQuery(field, terms[0]), scoreMode, boost)
+        return searcher.withFoldedBoost(boost) {
+            LeafScoresWeight(this, searcher.phraseLeafScoring(this)) { ctx, doc ->
+                searcher.withFoldedBoost(boost) { searcher.explainLeafDoc(this, ctx, doc) }
+            }
+        }
+    }
+
     init {
         require(slop >= 0) { "slop must be non-negative" }
         require(positions.size == terms.size) {
@@ -162,6 +219,18 @@ public data class MultiPhraseQuery(
     public val slop: Int = 0,
     public val positions: List<Int> = List(termArrays.size) { it },
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        if (termArrays.size == 1 && termArrays[0].isNotEmpty()) {
+            val disjunction = BooleanQuery(termArrays[0].map { BooleanClause(TermQuery(field, it), Occur.Should) })
+            return searcher.createWeight(disjunction, scoreMode, boost)
+        }
+        return searcher.withFoldedBoost(boost) {
+            LeafScoresWeight(this, searcher.multiPhraseLeafScoring(this)) { ctx, doc ->
+                searcher.withFoldedBoost(boost) { searcher.explainLeafDoc(this, ctx, doc) }
+            }
+        }
+    }
+
     init {
         require(slop >= 0) { "slop must be non-negative" }
         require(positions.size == termArrays.size) {
@@ -184,6 +253,11 @@ public data class NGramPhraseQuery(
     public val n: Int,
     public val phraseQuery: PhraseQuery,
 ) : Query {
+    /** Scores as the phrase query of n-grams it rewrites to. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(rewrite(), scoreMode, boost)
+
+
     /** Terms from the underlying [phraseQuery]. */
     public val terms: List<String> get() = phraseQuery.terms
 
@@ -259,6 +333,33 @@ public data class BooleanQuery(
         /** Builds a [BooleanQuery] from the given [clauses]. */
         public fun of(vararg clauses: BooleanClause): BooleanQuery = BooleanQuery(clauses.toList())
     }
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        BooleanWeight(flattened(), searcher, scoreMode, boost)
+
+    /**
+     * Rewrites each clause, then inlines nested pure disjunctions into a pure disjunction, as Lucene's
+     * `BooleanQuery.rewrite` does, so their scores add in one sum.
+     */
+    override fun rewrite(searcher: IndexSearcher): Query {
+        val rewritten = copy(clauses = clauses.map { it.copy(query = it.query.rewrite(searcher)) })
+        return if (rewritten == this) flattened() else rewritten
+    }
+
+    /** This query with nested pure disjunctions inlined when it is itself a pure disjunction, as Lucene flattens them. */
+    internal fun flattened(): BooleanQuery {
+        if (minimumNumberShouldMatch != 0 || clauses.any { it.occur != Occur.Should }) return this
+        if (clauses.none { isPureDisjunction(it.query) }) return this
+        val out = ArrayList<BooleanClause>()
+        for (c in clauses) {
+            val q = c.query
+            if (q is BooleanQuery && isPureDisjunction(q)) out.addAll(q.flattened().clauses) else out.add(c)
+        }
+        return BooleanQuery(out)
+    }
+
+    private fun isPureDisjunction(q: Query): Boolean =
+        q is BooleanQuery && q.minimumNumberShouldMatch == 0 && q.clauses.isNotEmpty() && q.clauses.all { it.occur == Occur.Should }
 }
 
 /**
@@ -277,6 +378,10 @@ public data class FuzzyQuery(
     public val maxExpansions: Int = DEFAULT_MAX_EXPANSIONS,
     public val transpositions: Boolean = DEFAULT_TRANSPOSITIONS,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.fuzzyWeight(this, scoreMode, boost)
+
+
     init {
         require(maxEdits in 0..DEFAULT_MAX_EDITS) { "maxEdits must be in 0..$DEFAULT_MAX_EDITS, got $maxEdits" }
         require(prefixLength >= 0) { "prefixLength must be >= 0, got $prefixLength" }
@@ -343,6 +448,10 @@ public data class LongRangeQuery(
     public val minValue: Long,
     public val maxValue: Long,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        ConstantIteratorWeight(this, boost, toString()) { it.reader.longPointRange(field, minValue, maxValue) }
+
+
     public companion object {
         /** Exact-value 64-bit integer point query matching `point == value`. */
         public fun newExactQuery(field: String, value: Long): LongRangeQuery =
@@ -367,6 +476,10 @@ public data class DoubleRangeQuery(
     public val minValue: Double,
     public val maxValue: Double,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        ConstantIteratorWeight(this, boost, toString()) { it.reader.doublePointRange(field, minValue, maxValue) }
+
+
     public companion object {
         /** Exact-value double point query matching `point == value`. */
         public fun newExactQuery(field: String, value: Double): DoubleRangeQuery =
@@ -387,6 +500,9 @@ public data class RegexpQuery(
 
     /** Returns `true` if the entire [candidate] term matches [pattern]. */
     public fun matches(candidate: String): Boolean = compiled.matches(candidate)
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        multiTermConstantWeight(this, boost, field, null, { false }, ::matches)
 }
 
 /**
@@ -410,6 +526,14 @@ public class SynonymQuery(
     public val field: String,
     terms: Map<String, Float>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.withFoldedBoost(boost) {
+            LeafScoresWeight(this, searcher.synonymLeafScoring(this)) { ctx, doc ->
+                searcher.withFoldedBoost(boost) { searcher.explainLeafDoc(this, ctx, doc) }
+            }
+        }
+
+
     /** The terms and their boosts, sorted by term. */
     public val terms: Map<String, Float>
 
@@ -449,6 +573,10 @@ public class BlendedTermQuery(
     terms: List<Pair<TermQuery, Float>>,
     public val rewrite: BlendedRewrite = BlendedRewrite.DisjunctionMax(),
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.blendedWeight(this, scoreMode, boost)
+
+
     /** The terms and their boosts, sorted by field then term. */
     public val terms: List<Pair<TermQuery, Float>> = terms.sortedWith(compareBy<Pair<TermQuery, Float>> { it.first.field }.thenBy { it.first.term })
 
@@ -524,5 +652,13 @@ public open class PointPredicateQuery(
     public val description: String,
     public val test: (packedValue: ByteArray) -> Boolean,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx ->
+            val docs = HashSet<Int>()
+            ctx.reader.visitPoints(field) { d, packed -> if (test(packed)) docs.add(d) }
+            docs.asSequence()
+        }
+
+
     override fun toString(): String = "PointPredicateQuery($field, $description)"
 }

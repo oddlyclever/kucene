@@ -14,14 +14,28 @@ internal class LegacyQueryWeight(
     private val searcher: IndexSearcher,
     private val boost: Float,
 ) : Weight(query) {
+    /**
+     * Whether [boost] folds into this query's similarity weight, as Lucene's similarity-scored queries fold it,
+     * rather than multiplying a finished score.
+     */
+    internal val folds: Boolean = boost != 1f && (
+        query is CombinedFieldQuery
+        )
+
     /** The query the evaluator scores: the query itself, or the query wrapped in its boost. */
-    private val scored: Query = if (boost == 1f) query else BoostQuery(query, boost)
+    private val scored: Query = if (boost == 1f || folds) query else BoostQuery(query, boost)
 
     /** Every match in the index, keyed by global doc id, computed on first use. */
-    internal val scores: Map<Int, Double> by lazy { searcher.scoreQuery(scored) }
+    internal val scores: Map<Int, Double> by lazy {
+        if (folds) searcher.withFoldedBoost(boost) { searcher.scoreQuery(scored) } else searcher.scoreQuery(scored)
+    }
 
     override fun explain(context: LeafReaderContext, doc: Int): Explanation =
-        searcher.explainLeafDoc(scored, context, doc)
+        if (folds) {
+            searcher.withFoldedBoost(boost) { searcher.explainLeafDoc(scored, context, doc) }
+        } else {
+            searcher.explainLeafDoc(scored, context, doc)
+        }
 
     override fun scorerSupplier(context: LeafReaderContext): ScorerSupplier? {
         val start = context.docBase
@@ -29,7 +43,7 @@ internal class LegacyQueryWeight(
         val local = scores.entries.filter { it.key in start until end }.sortedBy { it.key }
         if (local.isEmpty()) return null
         val docs = IntArray(local.size) { local[it].key - start }
-        val values = FloatArray(local.size) { local[it].value.toFloat() }
+        val values = DoubleArray(local.size) { local[it].value }
         return object : ScorerSupplier() {
             override fun get(leadCost: Long): Scorer = ArrayScorer(docs, values)
 
@@ -46,10 +60,14 @@ internal class LegacyQueryWeight(
     override fun isCacheable(ctx: LeafReaderContext): Boolean = false
 }
 
-/** A [Scorer] over precomputed, ascending segment-local [docs] and their [scores]. */
+/**
+ * A [Scorer] over precomputed, ascending segment-local [docs] and their [scores]. Scores are held as doubles so
+ * that Kotlin/JS, where `Float` arithmetic stays in double precision, reports them exactly as they were computed
+ * rather than rounded by a 32-bit `FloatArray`.
+ */
 internal class ArrayScorer(
     private val docs: IntArray,
-    private val scores: FloatArray,
+    private val scores: DoubleArray,
 ) : Scorer() {
     private var index = -1
 
@@ -77,7 +95,8 @@ internal class ArrayScorer(
 
     override fun iterator(): DocIdSetIterator = iterator
 
-    override fun score(): Float = scores[index]
+    override fun score(): Float = scores[index].toFloat()
 
-    override fun getMaxScore(upTo: Int): Float = scores.maxOrNull() ?: 0f
+    override fun getMaxScore(upTo: Int): Float = (scores.maxOrNull() ?: 0.0).toFloat()
 }
+

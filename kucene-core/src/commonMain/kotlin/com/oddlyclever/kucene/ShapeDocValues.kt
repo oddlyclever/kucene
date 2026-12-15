@@ -1060,6 +1060,10 @@ public data class LatLonShapeDocValuesQuery(
     public val relation: ShapeRelation,
     public val geometry: LatLonShapeGeometry,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeDocValuesLeafDocs(field, ::matches))
+
+
     init {
         require(relation != ShapeRelation.Contains) {
             "ShapeDocValuesQuery does not yet support CONTAINS queries"
@@ -1086,6 +1090,10 @@ public data class XYShapeDocValuesQuery(
     public val relation: ShapeRelation,
     public val geometry: XYShapeGeometry,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeDocValuesLeafDocs(field, ::matches))
+
+
     init {
         require(relation != ShapeRelation.Contains) {
             "ShapeDocValuesQuery does not yet support CONTAINS queries"

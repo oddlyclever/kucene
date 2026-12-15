@@ -1319,6 +1319,10 @@ public open class XYDocValuesPointInGeometryQuery(
     /** Geometries compiled into the matching [Component2D] tree. */
     public val geometries: List<XYGeometry>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.docValuesLeafDocs(field) { values -> values.any { v -> matches((v ushr 32).toInt(), v.toInt()) } })
+
+
     /** Convenience constructor accepting vararg [xyGeometries]. */
     public constructor(field: String, vararg xyGeometries: XYGeometry) : this(field, xyGeometries.toList())
 

@@ -5,6 +5,14 @@ package com.oddlyclever.kucene
  * All clauses combined inside a composite [SpanQuery] must operate on the same [field].
  */
 public sealed interface SpanQuery : Query {
+    /** Scores each segment's span matches with the span similarity, folding [boost] into its weight as Lucene does. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.withFoldedBoost(boost) {
+            LeafScoresWeight(this, searcher.spanLeafScoring(this)) { ctx, doc ->
+                searcher.withFoldedBoost(boost) { searcher.explainLeafDoc(this, ctx, doc) }
+            }
+        }
+
     /** Indexed field searched by this span query. */
     public val field: String
 }
