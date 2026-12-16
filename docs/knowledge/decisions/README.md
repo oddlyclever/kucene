@@ -13,3 +13,4 @@ One hard-to-reverse choice per record, with the forces behind it and the alterna
 | [ADR-0007](ADR-0007-lucene-api-left-out.md) | Lucene API that Kucene leaves out | accepted |
 | [ADR-0008](ADR-0008-lucene-writer-takes-core-documents.md) | The Lucene-format writer takes core documents and column batches | accepted |
 | [ADR-0009](ADR-0009-spatial-extras-shape-model.md) | Spatial shape model and prefix-tree indexing for kucene-spatial-extras | accepted |
+| [ADR-0010](ADR-0010-opennlp-analysis-architecture.md) | Pure-Kotlin OpenNLP model inference and pipeline architecture for kucene-analysis-opennlp | accepted |

@@ -30,6 +30,10 @@ Apache Lucene. In particular:
     Database.
   - Encodings such as SmallFloat norms, and the Lucene index formats that
     Kucene reads and writes, are implemented to Lucene's specification.
+  - The OpenNLP test model archives, lemma dictionary, and regression fixtures
+    in kucene-analysis-opennlp (src/jvmTest/resources/org/apache/lucene/analysis/opennlp/)
+    are test resources carried over from Apache Lucene's analysis/opennlp module
+    (originally derived from Apache OpenNLP® under the Apache License, Version 2.0).
 
 The Kucene source files derived from Apache Lucene are modified works: they were
 translated from Java to Kotlin and adapted for Kotlin Multiplatform, and do not

@@ -38,6 +38,7 @@ All modules share the group `com.oddlyclever`. [docs/modules.md](docs/modules.md
 | `kucene-store` | Storage I/O with no dependencies: directories, inputs and outputs, file-system and browser (OPFS) backends, and core index utilities. |
 | `kucene-core` | Documents, fields, analysis basics, queries, BM25 and other similarities, sorting, facets, grouping, joins and the in-memory index. |
 | `kucene-analysis` | Language analysis: Lucene's common analyzers, plus Japanese, Korean, Chinese, Polish, phonetic and Morfologik support. |
+| `kucene-analysis-opennlp` | Pure-Kotlin OpenNLP sentence detection, statistical tokenization, POS tagging, chunking, lemmatization and NER over standard `.bin` models. |
 | `kucene-queryparser` | Query parsers: classic, complex-phrase, simple, surround, XML and the flexible parser. |
 | `kucene-highlighter` | Snippets and highlighting: unified, classic and fast-vector highlighters. |
 | `kucene-suggest` | Autocomplete and spelling suggestions. |
