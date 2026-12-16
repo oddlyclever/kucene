@@ -202,6 +202,27 @@ public data class PhraseWildcardQuery(
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         precomputedWeight(searcher, this, 1f, searcher.withFoldedBoost(boost) { searcher.scorePhraseWildcard(this) })
 
+    /** Builds a [PhraseWildcardQuery] one position at a time, like Lucene's `PhraseWildcardQuery.Builder`. */
+    public class Builder(
+        private val field: String,
+        private val maxMultiTermExpansions: Int,
+        private val segmentOptimizationEnabled: Boolean = true,
+    ) {
+        private val terms = ArrayList<PhraseWildcardTerm>()
+        private var slop = 0
+
+        /** Adds an exact [term] at the next position. */
+        public fun addTerm(term: String): Builder = apply { terms += PhraseWildcardTerm.Single(term) }
+
+        /** Adds a multi-term [query] on this builder's field at the next position. */
+        public fun addMultiTerm(query: Query): Builder = apply { terms += PhraseWildcardTerm.Multi(query) }
+
+        /** Sets the phrase slop. */
+        public fun setSlop(slop: Int): Builder = apply { this.slop = slop }
+
+        /** The query built so far. */
+        public fun build(): PhraseWildcardQuery = PhraseWildcardQuery(field, terms.toList(), slop, maxMultiTermExpansions, segmentOptimizationEnabled)
+    }
 
     init {
         require(slop >= 0) { "slop value cannot be negative" }

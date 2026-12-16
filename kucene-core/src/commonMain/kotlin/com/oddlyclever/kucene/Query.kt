@@ -534,6 +534,21 @@ public data class RegexpQuery(
  * frequency is the highest of any field's. The fields must all have norms, or all omit them.
  */
 public data class CombinedFieldQuery(public val terms: Set<String>, public val fields: Map<String, Float>) : Query {
+    /** Builds a [CombinedFieldQuery], like Lucene's `CombinedFieldQuery.Builder`. */
+    public class Builder {
+        private val fields = LinkedHashMap<String, Float>()
+        private val terms = LinkedHashSet<String>()
+
+        /** Adds [field] with [weight] (at least `1`). */
+        public fun addField(field: String, weight: Float = 1f): Builder = apply { fields[field] = weight }
+
+        /** Adds [term] to search for in every field. */
+        public fun addTerm(term: String): Builder = apply { terms += term }
+
+        /** The query built so far. */
+        public fun build(): CombinedFieldQuery = CombinedFieldQuery(terms.toSet(), fields.toMap())
+    }
+
     /** Scores BM25F with the boost folded into the similarity weight. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         precomputedWeight(searcher, this, 1f, searcher.withFoldedBoost(boost) { searcher.scoreCombinedField(this) })

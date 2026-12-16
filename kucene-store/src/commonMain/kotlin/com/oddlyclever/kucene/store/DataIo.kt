@@ -136,6 +136,53 @@ public abstract class DataInput {
     }
 
     /** Advances past [numBytes] bytes. */
+    /** Reads [length] little-endian ints into [dst] from [offset], like Lucene's `DataInput.readInts`. */
+    public open fun readInts(dst: IntArray, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset + length <= dst.size) { "Invalid range: offset=$offset length=$length size=${dst.size}" }
+        for (i in 0 until length) dst[offset + i] = readInt()
+    }
+
+    /** Reads [length] little-endian longs into [dst] from [offset], like Lucene's `DataInput.readLongs`. */
+    public open fun readLongs(dst: LongArray, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset + length <= dst.size) { "Invalid range: offset=$offset length=$length size=${dst.size}" }
+        for (i in 0 until length) dst[offset + i] = readLong()
+    }
+
+    /** Reads [length] floats, each stored as its int bits, into [dst] from [offset], like Lucene's `DataInput.readFloats`. */
+    public open fun readFloats(dst: FloatArray, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset + length <= dst.size) { "Invalid range: offset=$offset length=$length size=${dst.size}" }
+        for (i in 0 until length) dst[offset + i] = Float.fromBits(readInt())
+    }
+
+    /**
+     * Reads one group of four group-varint ints into [dst] from [offset], like Lucene's `DataInput.readGroupVInt`:
+     * a flag byte holding each int's byte count minus one, two bits each, then the ints in little-endian order.
+     */
+    public open fun readGroupVInt(dst: IntArray, offset: Int) {
+        val flag = readByte().toInt() and 0xFF
+        dst[offset] = readIntInGroup(flag ushr 6)
+        dst[offset + 1] = readIntInGroup((flag ushr 4) and 0x03)
+        dst[offset + 2] = readIntInGroup((flag ushr 2) and 0x03)
+        dst[offset + 3] = readIntInGroup(flag and 0x03)
+    }
+
+    /** Reads [limit] ints written by [DataOutput.writeGroupVInts], like Lucene's `GroupVIntUtil.readGroupVInts`. */
+    public fun readGroupVInts(dst: IntArray, limit: Int) {
+        var i = 0
+        while (i <= limit - 4) {
+            readGroupVInt(dst, i)
+            i += 4
+        }
+        while (i < limit) dst[i++] = readVInt()
+    }
+
+    private fun readIntInGroup(numBytesMinus1: Int): Int = when (numBytesMinus1) {
+        0 -> readByte().toInt() and 0xFF
+        1 -> readShort().toInt() and 0xFFFF
+        2 -> (readShort().toInt() and 0xFFFF) or ((readByte().toInt() and 0xFF) shl 16)
+        else -> readInt()
+    }
+
     public open fun skipBytes(numBytes: Long) {
         require(numBytes >= 0) { "numBytes must be non-negative: $numBytes" }
         var remaining = numBytes
@@ -256,6 +303,29 @@ public abstract class DataOutput {
     }
 
     /** Copies [numBytes] from [input] into this output. */
+    /**
+     * Writes the first [limit] of [values] with group-varint encoding, like Lucene's `DataOutput.writeGroupVInts`:
+     * each full group of four as a flag byte and the ints' low bytes little-endian, and any tail as vints.
+     */
+    public open fun writeGroupVInts(values: IntArray, limit: Int) {
+        val scratch = ByteArray(17)
+        var readPos = 0
+        while (limit - readPos >= 4) {
+            var writePos = 1
+            var flag = 0
+            for (k in 0 until 4) {
+                val v = values[readPos++]
+                val n = 4 - ((v or 1).countLeadingZeroBits() ushr 3)
+                flag = flag or ((n - 1) shl (6 - 2 * k))
+                for (b in 0 until n) scratch[writePos + b] = (v ushr (8 * b)).toByte()
+                writePos += n
+            }
+            scratch[0] = flag.toByte()
+            writeBytes(scratch, 0, writePos)
+        }
+        while (readPos < limit) writeVInt(values[readPos++])
+    }
+
     public open fun copyBytes(input: DataInput, numBytes: Long) {
         require(numBytes >= 0) { "numBytes must be non-negative: $numBytes" }
         var remaining = numBytes

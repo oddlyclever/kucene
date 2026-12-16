@@ -755,12 +755,15 @@ public object ConfusionMatrixGenerator {
         )
         val topDocs = indexSearcher.search(rangeQuery, topN = maxOf(1, reader.maxDoc))
         var counter = 0
+        var classificationMillis = 0L
         for (scoreDoc in topDocs.scoreDocs) {
             val doc = indexSearcher.storedDocument(scoreDoc.docId)
             val correctAnswers = doc.getValues(classFieldName).sorted()
             val text = doc.get(textFieldName)
             if (correctAnswers.isNotEmpty() && text != null) {
+                val started = kotlin.time.TimeSource.Monotonic.markNow()
                 val result = classifier.assignClass(text)
+                classificationMillis += started.elapsedNow().inWholeMilliseconds
                 val assignedClass = result?.assignedClass
                 if (assignedClass != null) {
                     counter++
@@ -772,7 +775,8 @@ public object ConfusionMatrixGenerator {
             }
         }
         val frozen = counts.mapValues { (_, row) -> row.toMap() }
-        return ConfusionMatrix(frozen, counter)
+        val avgMillis = if (counter == 0) 0.0 else classificationMillis.toDouble() / counter
+        return ConfusionMatrix(frozen, counter, avgMillis)
     }
 }
 
@@ -785,7 +789,11 @@ public class ConfusionMatrix internal constructor(
     public val linearizedMatrix: Map<String, Map<String, Long>>,
     /** Total number of labeled documents evaluated. */
     public val numberOfEvaluatedDocs: Int,
+    private val avgClassificationTime: Double = 0.0,
 ) {
+    /** Average milliseconds the classifier spent per evaluated document, like Lucene's `getAvgClassificationTime`. */
+    public fun getAvgClassificationTime(): Double = avgClassificationTime
+
     private var accuracy: Double = -1.0
 
     /** Precision (`TP / (TP + FP)`) for class [klass]. */

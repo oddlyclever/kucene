@@ -247,6 +247,28 @@ public abstract class IndexOutput(
 
     /** Current running CRC-32 checksum over all bytes written so far. */
     public abstract val checksum: Long
+
+    /**
+     * Writes zero bytes until [filePointer] is a multiple of [alignmentBytes], returning the new pointer, like
+     * Lucene's `IndexOutput.alignFilePointer`.
+     */
+    public fun alignFilePointer(alignmentBytes: Int): Long {
+        val aligned = alignOffset(filePointer, alignmentBytes)
+        repeat((aligned - filePointer).toInt()) { writeByte(0) }
+        return aligned
+    }
+
+    public companion object {
+        /**
+         * [offset] rounded up to a multiple of [alignmentBytes], a power of two, like Lucene's
+         * `IndexOutput.alignOffset`.
+         */
+        public fun alignOffset(offset: Long, alignmentBytes: Int): Long {
+            require(offset >= 0L) { "Offset must be positive" }
+            require(alignmentBytes > 0 && alignmentBytes.countOneBits() == 1) { "Alignment must be a power of 2" }
+            return (offset - 1L + alignmentBytes) and (-alignmentBytes).toLong()
+        }
+    }
 }
 
 internal class ByteArrayRandomAccessSource(

@@ -34,6 +34,37 @@ class SearchApiGapsTest {
     }
 
     @Test
+    fun analyzerPositionGapSeparatesValues() {
+        val gapped = object : Analyzer {
+            override fun tokenize(fieldName: String, text: String): List<Token> = StandardAnalyzer.tokenize(fieldName, text)
+
+            override fun getPositionIncrementGap(fieldName: String): Int = 100
+        }
+        val idx = InMemoryIndex(analyzer = gapped).apply {
+            addDocument(Document.of(TextField("f", "red fox"), TextField("f", "blue dog")))
+        }
+        // "fox blue" spans two values: Lucene's 100-position gap keeps it from matching as a phrase.
+        assertEquals(0, idx.search(PhraseQuery("f", listOf("fox", "blue")), 10).totalHits)
+        val plain = InMemoryIndex().apply { addDocument(Document.of(TextField("f", "red fox"), TextField("f", "blue dog"))) }
+        assertEquals(1, plain.search(PhraseQuery("f", listOf("fox", "blue")), 10).totalHits)
+        assertEquals("ÉCOLE", Analyzer { _, _ -> emptyList() }.normalize("f", "ÉCOLE"))
+        assertEquals("école", StandardAnalyzer.normalize("f", "ÉCOLE"))
+        assertEquals(1, StandardAnalyzer.getOffsetGap("f"))
+    }
+
+    @Test
+    fun sandboxBuilders() {
+        assertEquals(
+            CombinedFieldQuery(setOf("fox"), mapOf("title" to 2f, "body" to 1f)),
+            CombinedFieldQuery.Builder().addField("title", 2f).addField("body").addTerm("fox").build(),
+        )
+        assertEquals(
+            PhraseWildcardQuery("body", listOf(PhraseWildcardTerm.Single("red"), PhraseWildcardTerm.Multi(PrefixQuery("body", "fo"))), 1, 10),
+            PhraseWildcardQuery.Builder("body", 10).addTerm("red").addMultiTerm(PrefixQuery("body", "fo")).setSlop(1).build(),
+        )
+    }
+
+    @Test
     fun booleanClausePredicates() {
         val q = TermQuery("body", "fox")
         assertTrue(BooleanClause(q, Occur.Must).let { it.isRequired() && it.isScoring() && !it.isProhibited() })

@@ -164,6 +164,21 @@ public class GeoRectangle(
         public val AXISLAT_ERROR: Double = GeoEncoding.toDegrees(0.1 / 6_371_008.7714)
 
         /**
+         * The latitude at which a circle of [radiusMeters] around [centerLat] touches the meridians of its bounding
+         * box, like Lucene's `Rectangle.axisLat`.
+         */
+        public fun axisLat(centerLat: Double, radiusMeters: Double): Double {
+            val pio2 = kotlin.math.PI / 2.0
+            var l1 = GeoEncoding.toRadians(centerLat)
+            val r = (radiusMeters + 7E-2) / 6_371_008.7714
+            if (kotlin.math.abs(l1) + r >= GeoUtils.MAX_LAT_RADIANS) return if (centerLat >= 0) 90.0 else -90.0
+            l1 = if (centerLat >= 0) pio2 - l1 else l1 + pio2
+            var l2 = kotlin.math.acos(kotlin.math.cos(l1) / kotlin.math.cos(r))
+            l2 = if (centerLat >= 0) pio2 - l2 else l2 - pio2
+            return GeoEncoding.toDegrees(l2)
+        }
+
+        /**
          * Returns `true` if the rectangle defined by `(minLat..maxLat, minLon..maxLon)` contains
          * `(lat, lon)`.
          */

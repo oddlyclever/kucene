@@ -30,6 +30,12 @@ public class BytesRef(
     /** Returns an independent copy of `[offset, offset + length)`. */
     public fun toByteArray(): ByteArray = bytes.copyOfRange(offset, offset + length)
 
+    /** Whether [other] holds the same values, like Lucene's `BytesRef.bytesEquals`. */
+    public fun bytesEquals(other: BytesRef): Boolean = this == other
+
+    /** Always `true`: the slice bounds are checked when it is created; kept for Lucene's `BytesRef.isValid`. */
+    public fun isValid(): Boolean = true
+
     /** Decodes the slice as UTF-8. */
     public fun utf8ToString(): String = bytes.decodeToString(offset, offset + length)
 
@@ -71,6 +77,9 @@ public class BytesRef(
     }
 
     public companion object {
+        /** An independent copy of [other]'s slice, like Lucene's `BytesRef.deepCopyOf`. */
+        public fun deepCopyOf(other: BytesRef): BytesRef = BytesRef(other.toByteArray())
+
         /** Shared empty [BytesRef]. */
         public val EMPTY: BytesRef = BytesRef(ByteArray(0))
 

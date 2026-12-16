@@ -511,14 +511,14 @@ public class ByteBuffersDataInput private constructor(
     }
 
     /** Reads [len] floats (little-endian IEEE 754) sequentially into [floats] at [offset]. */
-    public fun readFloats(floats: FloatArray, offset: Int, len: Int) {
+    override fun readFloats(floats: FloatArray, offset: Int, len: Int) {
         for (i in 0 until len) {
             floats[offset + i] = Float.fromBits(readInt())
         }
     }
 
     /** Reads [len] little-endian longs sequentially into [longs] at [offset]. */
-    public fun readLongs(longs: LongArray, offset: Int, len: Int) {
+    override fun readLongs(longs: LongArray, offset: Int, len: Int) {
         for (i in 0 until len) {
             longs[offset + i] = readLong()
         }

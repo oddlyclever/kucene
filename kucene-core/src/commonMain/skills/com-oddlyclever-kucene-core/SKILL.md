@@ -60,6 +60,8 @@ For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryP
 
 **Write your own query type as in Lucene.** Implement `Query` and override `createWeight(searcher, scoreMode, boost)` to return a `Weight` whose `scorerSupplier(context)` gives a `Scorer` per segment; override `rewrite` if it simplifies into other queries and `visit` if it holds terms or child queries. Get a child query's weight with `searcher.createWeight(child, scoreMode, boost)`. Your query nests inside `BooleanQuery`, `BoostQuery` and the rest, and built-in queries nest inside yours.
 
+**Join, group, monitor and facet queries** mirror Lucene's high-level modules in `com.oddlyclever:kucene-core`: `ToParentBlockJoinQuery`/`ToChildBlockJoinQuery` with `ToParentBlockJoinSortField`, `GroupingSearch` with stateful `GroupSelector.State` collectors and `GroupedFacetResult`, `Monitor` with `MonitorConfiguration`, `CustomQueryHandler.wrapTermStream` and `QueryCacheStats`, and `Facets.getTopDims`, `FacetsConfig.DrillDownTermsIndexing`, `FacetsCollectorManager.search`/`searchAfter` (`MatchingDocs.bits`), `RandomSamplingFacetsCollector.createManager`, and `LongRange`/`DoubleRange.getQuery`.
+
 ## Invariants and traps
 
 **Query terms are not analyzed.** `TermQuery("body", "Brown")` finds nothing, because `StandardAnalyzer` lowercased "Brown" to "brown" when the document was indexed. Lowercase (or otherwise analyze) the term yourself, or let `QueryParser` do it. The symptom is a query that returns zero hits for a word you can see in the document.

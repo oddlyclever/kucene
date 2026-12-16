@@ -45,6 +45,36 @@ public class Polygon(
         require(holes.all { it.holes.isEmpty() }) { "holes may not contain holes: polygons may not nest" }
     }
 
+    /** The number of vertices, including the closing one, like Lucene's `Polygon.numPoints`. */
+    public fun numPoints(): Int = lats.size
+
+    /** A copy of the vertex latitudes, like Lucene's `Polygon.getPolyLats`. */
+    public fun getPolyLats(): DoubleArray = lats.copyOf()
+
+    /** The latitude of [vertex], like Lucene's `Polygon.getPolyLat`. */
+    public fun getPolyLat(vertex: Int): Double = lats[vertex]
+
+    /** A copy of the vertex longitudes, like Lucene's `Polygon.getPolyLons`. */
+    public fun getPolyLons(): DoubleArray = lons.copyOf()
+
+    /** The longitude of [vertex], like Lucene's `Polygon.getPolyLon`. */
+    public fun getPolyLon(vertex: Int): Double = lons[vertex]
+
+    /** The number of holes, like Lucene's `Polygon.numHoles`. */
+    public fun numHoles(): Int = holes.size
+
+    /** The outer ring's winding order from its signed area, like Lucene's `Polygon.getWindingOrder`. */
+    public fun getWindingOrder(): GeoUtils.WindingOrder {
+        var windingSum = 0.0
+        val n = lats.size - 1
+        var j = 0
+        for (i in 1 until n) {
+            windingSum += (lons[j] - lons[n]) * (lats[i] - lats[n]) - (lats[j] - lats[n]) * (lons[i] - lons[n])
+            j = i
+        }
+        return if (windingSum < 0) GeoUtils.WindingOrder.CCW else GeoUtils.WindingOrder.CW
+    }
+
     internal val minLat = lats.min()
     internal val maxLat = lats.max()
     internal val minLon = lons.min()

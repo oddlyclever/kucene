@@ -32,6 +32,36 @@ public class XYPolygon(public val x: FloatArray, public val y: FloatArray, publi
         require(holes.all { it.holes.isEmpty() }) { "holes may not contain holes: polygons may not nest" }
     }
 
+    /** The number of vertices, including the closing one, like Lucene's `XYPolygon.numPoints`. */
+    public fun numPoints(): Int = x.size
+
+    /** A copy of the vertex x values, like Lucene's `XYPolygon.getPolyX`. */
+    public fun getPolyX(): FloatArray = x.copyOf()
+
+    /** The x value of [vertex], like Lucene's `XYPolygon.getPolyX(int)`. */
+    public fun getPolyX(vertex: Int): Float = x[vertex]
+
+    /** A copy of the vertex y values, like Lucene's `XYPolygon.getPolyY`. */
+    public fun getPolyY(): FloatArray = y.copyOf()
+
+    /** The y value of [vertex], like Lucene's `XYPolygon.getPolyY(int)`. */
+    public fun getPolyY(vertex: Int): Float = y[vertex]
+
+    /** The number of holes, like Lucene's `XYPolygon.numHoles`. */
+    public fun numHoles(): Int = holes.size
+
+    /** The outer ring's winding order from its signed area in float arithmetic, like Lucene's `XYPolygon.getWindingOrder`. */
+    public fun getWindingOrder(): GeoUtils.WindingOrder {
+        var windingSum = 0.0
+        val n = x.size - 1
+        var j = 0
+        for (i in 1 until n) {
+            windingSum += ((x[j] - x[n]) * (y[i] - y[n]) - (y[j] - y[n]) * (x[i] - x[n])).toDouble()
+            j = i
+        }
+        return if (windingSum < 0) GeoUtils.WindingOrder.CCW else GeoUtils.WindingOrder.CW
+    }
+
     private val xs = DoubleArray(x.size) { x[it].toDouble() }
     private val ys = DoubleArray(y.size) { y[it].toDouble() }
     internal val minX: Double = xs.min()

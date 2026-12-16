@@ -30,6 +30,12 @@ public class IntsRef(
     /** Returns an independent copy of `[offset, offset + length)`. */
     public fun toIntArray(): IntArray = ints.copyOfRange(offset, offset + length)
 
+    /** Whether [other] holds the same values, like Lucene's `IntsRef.intsEquals`. */
+    public fun intsEquals(other: IntsRef): Boolean = this == other
+
+    /** Always `true`: the slice bounds are checked when it is created; kept for Lucene's `IntsRef.isValid`. */
+    public fun isValid(): Boolean = true
+
     override fun compareTo(other: IntsRef): Int {
         val minLen = minOf(length, other.length)
         for (i in 0 until minLen) {
@@ -67,6 +73,9 @@ public class IntsRef(
     }
 
     public companion object {
+        /** An independent copy of [other]'s slice, like Lucene's `IntsRef.deepCopyOf`. */
+        public fun deepCopyOf(other: IntsRef): IntsRef = IntsRef(other.toIntArray())
+
         /** Shared empty [IntsRef]. */
         public val EMPTY: IntsRef = IntsRef(IntArray(0))
 

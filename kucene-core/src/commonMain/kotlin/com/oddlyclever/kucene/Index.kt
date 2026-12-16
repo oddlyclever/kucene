@@ -301,9 +301,9 @@ public data class TopFieldDocs(
 /**
  * An in-memory inverted index with positional postings and BM25 scoring (`k1 = 1.2`, `b = 0.75`).
  *
- * [positionIncrementGap] (default `0`, matching Apache Lucene's `Analyzer.getPositionIncrementGap`)
- * inserts extra position distance between consecutive values of a multi-valued field within the same
- * document. This class is not thread-safe; callers must synchronize concurrent writes and searches.
+ * [positionIncrementGap] inserts extra position distance between consecutive values of a multi-valued field
+ * within the same document. When it is `0`, the default, the analyzer's [Analyzer.getPositionIncrementGap] for
+ * the field is used, as in Apache Lucene. This class is not thread-safe; callers must synchronize concurrent writes and searches.
  */
 public class InMemoryIndex(
     private val analyzer: Analyzer = StandardAnalyzer,
@@ -314,6 +314,10 @@ public class InMemoryIndex(
     init {
         require(positionIncrementGap >= 0) { "positionIncrementGap must be non-negative" }
     }
+
+    /** The position gap between values of [field]: this index's own, or else the analyzer's. */
+    private fun gapFor(field: String): Int =
+        if (positionIncrementGap > 0) positionIncrementGap else analyzer.getPositionIncrementGap(field)
 
     private val storedDocs = mutableListOf<Document>()
 
@@ -358,7 +362,7 @@ public class InMemoryIndex(
                 is TextField -> {
                     val fieldPostings = postings.getOrPut(field.name) { mutableMapOf() }
                     val prevNext = nextPosByField[field.name]
-                    val basePos = if (prevNext == null) 0 else prevNext + positionIncrementGap
+                    val basePos = if (prevNext == null) 0 else prevNext + gapFor(field.name)
                     val tokens = analyzer.tokenize(field.name, field.value)
                     for (token in tokens) {
                         fieldPostings
@@ -383,7 +387,7 @@ public class InMemoryIndex(
                 is StringField -> {
                     val fieldPostings = postings.getOrPut(field.name) { mutableMapOf() }
                     val prevNext = nextPosByField[field.name]
-                    val basePos = if (prevNext == null) 0 else prevNext + positionIncrementGap
+                    val basePos = if (prevNext == null) 0 else prevNext + gapFor(field.name)
                     fieldPostings
                         .getOrPut(field.value) { mutableMapOf() }
                         .getOrPut(docId) { mutableListOf() }

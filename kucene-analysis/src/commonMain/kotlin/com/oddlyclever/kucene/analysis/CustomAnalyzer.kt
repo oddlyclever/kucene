@@ -56,7 +56,7 @@ public class CustomAnalyzer internal constructor(
      * Normalizes [text] for [fieldName] without tokenization by running each char filter's and token
      * filter's `normalize()` hook, matching Apache Lucene's `Analyzer.normalize` / `CustomAnalyzer`.
      */
-    public fun normalize(fieldName: String, text: String): String {
+    override fun normalize(fieldName: String, text: String): String {
         var currentText = text
         for (factory in charFilterFactoryList) {
             currentText = factory.normalize().filter(currentText).text
