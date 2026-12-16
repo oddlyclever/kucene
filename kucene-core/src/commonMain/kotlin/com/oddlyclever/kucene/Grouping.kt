@@ -1,9 +1,12 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.FixedBitSet
 import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
+import com.oddlyclever.kucene.store.index.NumericDocValues
+import com.oddlyclever.kucene.store.index.SortedDocValues
 import kotlin.math.floor
 
 /**
@@ -80,6 +83,33 @@ public class DoubleRangeFactory(
  * Apache Lucene's `GroupSelector<T>`.
  */
 public sealed class GroupSelector<T> {
+    /** Whether the current document is excluded or included during collector iteration. */
+    public enum class State {
+        /** Skip the current document (e.g. second-pass filter exclusion or missing value). */
+        SKIP,
+
+        /** Accept the current document for the current group value. */
+        ACCEPT,
+    }
+
+    /** Prepares this selector to read documents from segment [readerContext]. */
+    public abstract fun setNextReader(readerContext: LeafReaderContext)
+
+    /** Binds the active segment [scorer] for score-dependent selectors. */
+    public open fun setScorer(scorer: Scorable) {}
+
+    /** Advances this selector to segment-local [doc] and returns [State.ACCEPT] or [State.SKIP]. */
+    public abstract fun advanceTo(doc: Int): State
+
+    /** Returns the group key at the current document, or `null` when absent. */
+    public abstract fun currentValue(): T?
+
+    /** Returns a detached copy of [currentValue], or `null` when absent. */
+    public abstract fun copyValue(): T?
+
+    /** Restricts accepted groups in a second pass to [groups]. */
+    public abstract fun setGroups(groups: Collection<SearchGroup<T>>)
+
     /** Extracts the group key for each global docId in [docs]. */
     internal abstract fun extractGroups(
         searcher: IndexSearcher,
@@ -95,6 +125,53 @@ public sealed class GroupSelector<T> {
 
 /** Groups documents by a `SortedDocValues` [field], matching Lucene's `TermGroupSelector`. */
 public class TermGroupSelector(public val field: String) : GroupSelector<String>() {
+    private var docValues: SortedDocValues? = null
+    private var current: String? = null
+    private var secondPass: Boolean = false
+    private var includeEmpty: Boolean = false
+    private var allowedGroups: HashSet<String>? = null
+
+    override fun setNextReader(readerContext: LeafReaderContext) {
+        docValues = readerContext.reader.sortedDocValues(field)
+        current = null
+    }
+
+    override fun setScorer(scorer: Scorable) {}
+
+    override fun advanceTo(doc: Int): State {
+        val dv = docValues
+        if (dv == null || !dv.advanceExact(doc)) {
+            current = null
+            return if (includeEmpty) State.ACCEPT else State.SKIP
+        }
+        val value = dv.stringValue()
+        val allowed = allowedGroups
+        if (secondPass && (allowed == null || value !in allowed)) {
+            current = value
+            return State.SKIP
+        }
+        current = value
+        return State.ACCEPT
+    }
+
+    override fun currentValue(): String? = current
+
+    override fun copyValue(): String? = current
+
+    override fun setGroups(groups: Collection<SearchGroup<String>>) {
+        secondPass = true
+        includeEmpty = false
+        val set = HashSet<String>(groups.size * 2)
+        for (sg in groups) {
+            if (sg.groupValue == null) {
+                includeEmpty = true
+            } else {
+                set.add(sg.groupValue)
+            }
+        }
+        allowedGroups = set
+    }
+
     internal override fun extractGroups(
         searcher: IndexSearcher,
         docs: Set<Int>,
@@ -131,6 +208,50 @@ public class LongRangeGroupSelector(
     public val field: String,
     public val factory: LongRangeFactory,
 ) : GroupSelector<LongRangeGroup>() {
+    private var docValues: NumericDocValues? = null
+    private var current: LongRangeGroup? = null
+    private var positioned: Boolean = false
+    private var secondPassGroups: HashSet<LongRangeGroup>? = null
+    private var includeEmpty: Boolean = false
+
+    override fun setNextReader(readerContext: LeafReaderContext) {
+        docValues = readerContext.reader.numericDocValues(field)
+        current = null
+        positioned = false
+    }
+
+    override fun setScorer(scorer: Scorable) {}
+
+    override fun advanceTo(doc: Int): State {
+        val dv = docValues
+        positioned = dv != null && dv.advanceExact(doc)
+        if (!positioned) {
+            current = null
+            return if (includeEmpty) State.ACCEPT else State.SKIP
+        }
+        val range = factory.getRange(dv!!.longValue())
+        current = range
+        val allowed = secondPassGroups ?: return State.ACCEPT
+        return if (range in allowed) State.ACCEPT else State.SKIP
+    }
+
+    override fun currentValue(): LongRangeGroup? = if (positioned) current else null
+
+    override fun copyValue(): LongRangeGroup? = current?.let { if (positioned) LongRangeGroup(it.min, it.max) else null }
+
+    override fun setGroups(groups: Collection<SearchGroup<LongRangeGroup>>) {
+        includeEmpty = false
+        val set = HashSet<LongRangeGroup>(groups.size * 2)
+        for (sg in groups) {
+            if (sg.groupValue == null) {
+                includeEmpty = true
+            } else {
+                set.add(sg.groupValue)
+            }
+        }
+        secondPassGroups = set
+    }
+
     internal override fun extractGroups(
         searcher: IndexSearcher,
         docs: Set<Int>,
@@ -171,11 +292,70 @@ public class DoubleRangeGroupSelector(
     public val valuesSource: DoubleValuesSource,
     public val factory: DoubleRangeFactory,
 ) : GroupSelector<DoubleRangeGroup>() {
+    private var leafContext: LeafReaderContext? = null
+    private var leafSearcher: IndexSearcher? = null
+    private var currentScorer: Scorable? = null
+    private var current: DoubleRangeGroup? = null
+    private var positioned: Boolean = false
+    private var secondPassGroups: HashSet<DoubleRangeGroup>? = null
+    private var includeEmpty: Boolean = false
+
     /** Convenience constructor reading a `DoubleDocValuesField` named [field]. */
     public constructor(
         field: String,
         factory: DoubleRangeFactory,
     ) : this(DoubleValuesSource.fromDoubleField(field), factory)
+
+    override fun setNextReader(readerContext: LeafReaderContext) {
+        leafContext = readerContext
+        leafSearcher = leavesIndexSearcher(listOf(readerContext))
+        currentScorer = null
+        current = null
+        positioned = false
+    }
+
+    override fun setScorer(scorer: Scorable) {
+        currentScorer = scorer
+    }
+
+    override fun advanceTo(doc: Int): State {
+        val ctx = checkNotNull(leafContext) { "setNextReader must be called before advanceTo" }
+        val searcher = checkNotNull(leafSearcher)
+        val globalDoc = ctx.docBase + doc
+        val scoreMap = if (valuesSource.needsScores()) {
+            mapOf(globalDoc to (currentScorer?.score()?.toDouble() ?: 0.0))
+        } else {
+            emptyMap()
+        }
+        val value = searcher.functionValues.values(valuesSource, listOf(globalDoc), scoreMap)[globalDoc]
+        if (value == null) {
+            positioned = false
+            current = null
+            return if (includeEmpty) State.ACCEPT else State.SKIP
+        }
+        positioned = true
+        val range = factory.getRange(value)
+        current = range
+        val allowed = secondPassGroups ?: return State.ACCEPT
+        return if (range in allowed) State.ACCEPT else State.SKIP
+    }
+
+    override fun currentValue(): DoubleRangeGroup? = if (positioned) current else null
+
+    override fun copyValue(): DoubleRangeGroup? = current?.let { if (positioned) DoubleRangeGroup(it.min, it.max) else null }
+
+    override fun setGroups(groups: Collection<SearchGroup<DoubleRangeGroup>>) {
+        includeEmpty = false
+        val set = HashSet<DoubleRangeGroup>(groups.size * 2)
+        for (sg in groups) {
+            if (sg.groupValue == null) {
+                includeEmpty = true
+            } else {
+                set.add(sg.groupValue)
+            }
+        }
+        secondPassGroups = set
+    }
 
     internal override fun extractGroups(
         searcher: IndexSearcher,
@@ -211,6 +391,64 @@ public class DoubleRangeGroupSelector(
 public class ValueSourceGroupSelector(
     public val valuesSource: DoubleValuesSource,
 ) : GroupSelector<Double>() {
+    private var leafContext: LeafReaderContext? = null
+    private var leafSearcher: IndexSearcher? = null
+    private var currentScorer: Scorable? = null
+    private var current: Double? = null
+    private var positioned: Boolean = false
+    private var secondPassGroups: HashSet<Double>? = null
+    private var includeEmpty: Boolean = false
+
+    override fun setNextReader(readerContext: LeafReaderContext) {
+        leafContext = readerContext
+        leafSearcher = leavesIndexSearcher(listOf(readerContext))
+        currentScorer = null
+        current = null
+        positioned = false
+    }
+
+    override fun setScorer(scorer: Scorable) {
+        currentScorer = scorer
+    }
+
+    override fun advanceTo(doc: Int): State {
+        val ctx = checkNotNull(leafContext) { "setNextReader must be called before advanceTo" }
+        val searcher = checkNotNull(leafSearcher)
+        val globalDoc = ctx.docBase + doc
+        val scoreMap = if (valuesSource.needsScores()) {
+            mapOf(globalDoc to (currentScorer?.score()?.toDouble() ?: 0.0))
+        } else {
+            emptyMap()
+        }
+        val value = searcher.functionValues.values(valuesSource, listOf(globalDoc), scoreMap)[globalDoc]
+        if (value == null) {
+            positioned = false
+            current = null
+            return if (includeEmpty) State.ACCEPT else State.SKIP
+        }
+        positioned = true
+        current = value
+        val allowed = secondPassGroups ?: return State.ACCEPT
+        return if (value in allowed) State.ACCEPT else State.SKIP
+    }
+
+    override fun currentValue(): Double? = if (positioned) current else null
+
+    override fun copyValue(): Double? = if (positioned) current else null
+
+    override fun setGroups(groups: Collection<SearchGroup<Double>>) {
+        includeEmpty = false
+        val set = HashSet<Double>(groups.size * 2)
+        for (sg in groups) {
+            if (sg.groupValue == null) {
+                includeEmpty = true
+            } else {
+                set.add(sg.groupValue)
+            }
+        }
+        secondPassGroups = set
+    }
+
     internal override fun extractGroups(
         searcher: IndexSearcher,
         docs: Set<Int>,
@@ -752,6 +990,9 @@ public class TypedGroupingSearch<T>(public val groupSelector: GroupSelector<T>) 
     /** Whether to count all matching groups in [TypedTopGroups.totalGroupCount]. */
     public var allGroups: Boolean = false
 
+    /** Whether to include the maximum score across groups and hits in [TypedTopGroups.maxScore]. */
+    public var includeMaxScore: Boolean = true
+
     /** Groups hits of [query] in [searcher], returning [groupLimit] groups after [groupOffset]. */
     public fun search(
         searcher: IndexSearcher,
@@ -793,7 +1034,7 @@ public class TypedGroupingSearch<T>(public val groupSelector: GroupSelector<T>) 
             ).fieldDocs.drop(groupDocsOffset).take(groupDocsLimit)
             TypedGroupDocs(
                 groupValue = g,
-                maxScore = groupScores.values.max(),
+                maxScore = if (includeMaxScore) groupScores.values.max() else Double.NaN,
                 totalHits = docs.size,
                 scoreDocs = withinFields.map { it.toScoreDoc() },
                 groupSortValues = groupSortValues,
@@ -806,7 +1047,7 @@ public class TypedGroupingSearch<T>(public val groupSelector: GroupSelector<T>) 
             totalGroupedHitCount = grouped,
             totalGroupCount = if (allGroups) order.size else null,
             groups = groups,
-            maxScore = groups.maxOfOrNull { it.maxScore } ?: Double.NaN,
+            maxScore = if (includeMaxScore) (groups.maxOfOrNull { it.maxScore } ?: Double.NaN) else Double.NaN,
         )
     }
 
@@ -872,8 +1113,8 @@ public class TypedGroupingSearch<T>(public val groupSelector: GroupSelector<T>) 
             } else {
                 grouped += docs.size
                 val groupScores = docs.associateWith { scores.getValue(it) }
-                val groupMax = groupScores.values.max()
-                overallMax = nonNanMax(overallMax, groupMax)
+                val groupMax = if (includeMaxScore) groupScores.values.max() else Double.NaN
+                overallMax = if (includeMaxScore) nonNanMax(overallMax, groupMax) else Double.NaN
                 val withinFields = sortTopFieldDocsAcrossLeaves(
                     searcher.leaves,
                     groupScores,
@@ -897,7 +1138,7 @@ public class TypedGroupingSearch<T>(public val groupSelector: GroupSelector<T>) 
             totalGroupedHitCount = grouped,
             totalGroupCount = if (allGroups) members.size else null,
             groups = groups,
-            maxScore = overallMax,
+            maxScore = if (includeMaxScore) overallMax else Double.NaN,
         )
     }
 
@@ -961,17 +1202,85 @@ public class GroupingSearch(public val groupField: String) {
     /** Whether to count all matching groups in [TopGroups.totalGroupCount]. */
     public var allGroups: Boolean = false
 
+    /** Whether to include the maximum score across groups in [TopGroups.maxScore]. */
+    public var includeMaxScore: Boolean = true
+
+    /** Whether to collect group head document IDs during [search] for [getAllGroupHeads]. */
+    public var allGroupHeads: Boolean = false
+
+    private var maxCacheRAMMB: Double? = null
+    private var maxDocsToCache: Int? = null
+    private var cacheScores: Boolean = false
+    private var matchingGroups: Collection<String?> = emptyList()
+    private var matchingGroupHeads: Bits = FixedBitSet(0)
+
+    /** Enables document caching for second-pass replay up to [maxDocsToCache] docs, returning `this`. */
+    public fun setCaching(maxDocsToCache: Int, cacheScores: Boolean): GroupingSearch {
+        this.maxDocsToCache = maxDocsToCache
+        this.maxCacheRAMMB = null
+        this.cacheScores = cacheScores
+        return this
+    }
+
+    /** Enables document caching for second-pass replay up to [maxCacheRAMMB] MB, returning `this`. */
+    public fun setCachingInMB(maxCacheRAMMB: Double, cacheScores: Boolean): GroupingSearch {
+        this.maxCacheRAMMB = maxCacheRAMMB
+        this.maxDocsToCache = null
+        this.cacheScores = cacheScores
+        return this
+    }
+
+    /** Disables any enabled first-pass document cache, returning `this`. */
+    public fun disableCaching(): GroupingSearch {
+        this.maxCacheRAMMB = null
+        this.maxDocsToCache = null
+        return this
+    }
+
+    /** Configures [includeMaxScore] and returns `this`, matching Lucene's `GroupingSearch.setIncludeMaxScore`. */
+    public fun setIncludeMaxScore(includeMaxScore: Boolean): GroupingSearch {
+        this.includeMaxScore = includeMaxScore
+        return this
+    }
+
+    /** Configures [allGroupHeads] and returns `this`, matching Lucene's `GroupingSearch.setAllGroupHeads`. */
+    public fun setAllGroupHeads(allGroupHeads: Boolean): GroupingSearch {
+        this.allGroupHeads = allGroupHeads
+        return this
+    }
+
+    /** Returns the collected group heads from the last [search] (empty bitset if [allGroupHeads] was `false`). */
+    public fun getAllGroupHeads(): Bits = matchingGroupHeads
+
+    /** Returns all distinct matching groups from the last [search] (empty if [allGroups] was `false`). */
+    public fun getAllMatchingGroups(): Collection<String?> = matchingGroups
+
     private fun toTyped(): TypedGroupingSearch<String> = TypedGroupingSearch(TermGroupSelector(groupField)).also {
         it.groupSort = groupSort
         it.sortWithinGroup = sortWithinGroup
         it.groupDocsOffset = groupDocsOffset
         it.groupDocsLimit = groupDocsLimit
         it.allGroups = allGroups
+        it.includeMaxScore = includeMaxScore
     }
 
     /** Groups the hits of [query] in [searcher], returning [groupLimit] groups after skipping [groupOffset]. */
-    public fun search(searcher: IndexSearcher, query: Query, groupOffset: Int, groupLimit: Int): TopGroups =
-        toTyped().search(searcher, query, groupOffset, groupLimit).toTopGroups()
+    public fun search(searcher: IndexSearcher, query: Query, groupOffset: Int, groupLimit: Int): TopGroups {
+        val typed = toTyped()
+        val result = typed.search(searcher, query, groupOffset, groupLimit).toTopGroups()
+        val maxDoc = searcher.leaves.sumOf { it.reader.maxDoc }
+        matchingGroups = if (allGroups) typed.collectAllGroups(searcher, query).toList() else emptyList()
+        matchingGroupHeads = if (allGroupHeads) {
+            FixedBitSet(maxDoc).also { bits ->
+                for (docId in typed.collectAllGroupHeads(searcher, query)) {
+                    if (docId in 0 until maxDoc) bits.set(docId)
+                }
+            }
+        } else {
+            FixedBitSet(maxDoc)
+        }
+        return result
+    }
 
     /**
      * Runs the first pass of distributed grouping over [searcher] for [query], returning up to
@@ -1043,12 +1352,6 @@ public fun <G, V> collectDistinctValues(
     return groups.map { g -> GroupDistinctValues(g, perGroup.getValue(g)) }
 }
 
-/** One facet term and the number of distinct groups carrying it, matching `GroupedFacetResult.FacetEntry`. */
-public data class GroupedFacetEntry(
-    public val value: String,
-    public val count: Int,
-)
-
 /**
  * Grouped facet counts across distinct groups, matching Apache Lucene's `GroupedFacetResult`.
  *
@@ -1056,18 +1359,93 @@ public data class GroupedFacetEntry(
  * @property totalMissingCount total distinct `(group, null)` pairs counted (always `0` when a prefix
  * filter is set).
  */
-public class GroupedFacetResult(
+public class GroupedFacetResult private constructor(
     public val totalCount: Int,
     public val totalMissingCount: Int,
-    private val entries: List<GroupedFacetEntry>,
+    private val maxSize: Int,
+    private var currentMin: Int,
+    private val entryComparator: Comparator<FacetEntry>,
+    initialEntries: List<FacetEntry>,
 ) {
+    /** One facet term and the number of distinct groups carrying it, matching `GroupedFacetResult.FacetEntry`. */
+    public data class FacetEntry(
+        public val value: String,
+        public val count: Int,
+    ) {
+        override fun toString(): String = "FacetEntry{value=$value, count=$count}"
+    }
+
+    private val entries: MutableList<FacetEntry> = initialEntries.toMutableList()
+
+    /** Creates an already-populated [GroupedFacetResult] holding [entries]. */
+    public constructor(
+        totalCount: Int,
+        totalMissingCount: Int,
+        entries: List<FacetEntry>,
+    ) : this(
+        totalCount = totalCount,
+        totalMissingCount = totalMissingCount,
+        maxSize = Int.MAX_VALUE,
+        currentMin = 0,
+        entryComparator = Comparator { a, b -> compareGroupingUtf8Unsigned(a.value, b.value) },
+        initialEntries = entries,
+    )
+
+    /**
+     * Creates a bounded [GroupedFacetResult] ready to accept counts via [addFacetCount], matching
+     * Lucene's package-private `GroupedFacetResult(int, int, boolean, int, int)`.
+     */
+    public constructor(
+        size: Int,
+        minCount: Int,
+        orderByCount: Boolean,
+        totalCount: Int,
+        totalMissingCount: Int,
+    ) : this(
+        totalCount = totalCount,
+        totalMissingCount = totalMissingCount,
+        maxSize = size,
+        currentMin = minCount,
+        entryComparator = if (orderByCount) {
+            Comparator { a, b ->
+                val cmp = b.count.compareTo(a.count)
+                if (cmp != 0) cmp else compareGroupingUtf8Unsigned(a.value, b.value)
+            }
+        } else {
+            Comparator { a, b -> compareGroupingUtf8Unsigned(a.value, b.value) }
+        },
+        initialEntries = emptyList(),
+    )
+
+    /** Adds [facetValue] with [count] if it meets [currentMin] and fits within the bounded result size. */
+    public fun addFacetCount(facetValue: String, count: Int) {
+        if (maxSize <= 0 || count < currentMin) return
+        val entry = FacetEntry(facetValue, count)
+        if (entries.size == maxSize && entryComparator.compare(entry, entries.last()) >= 0) {
+            return
+        }
+        var idx = entries.binarySearch(entry, entryComparator)
+        if (idx >= 0) return
+        idx = -idx - 1
+        entries.add(idx, entry)
+        if (entries.size > maxSize) {
+            entries.removeAt(entries.lastIndex)
+        }
+        if (entries.size == maxSize) {
+            currentMin = entries.last().count
+        }
+    }
+
     /** Returns up to [limit] facet entries starting from [offset]. */
-    public fun getFacetEntries(offset: Int, limit: Int): List<GroupedFacetEntry> {
+    public fun getFacetEntries(offset: Int, limit: Int): List<FacetEntry> {
         require(offset >= 0 && limit >= 0) { "offset and limit must be non-negative" }
         if (offset >= entries.size || limit == 0) return emptyList()
         return entries.subList(offset, minOf(offset + limit, entries.size))
     }
 }
+
+/** Alias for [GroupedFacetResult.FacetEntry] preserving existing Kucene source compatibility. */
+public typealias GroupedFacetEntry = GroupedFacetResult.FacetEntry
 
 /**
  * Computes grouped facet counts across distinct [groupField] values on [facetField] for documents
@@ -1329,6 +1707,8 @@ public class TermGroupFacetCollectorManager(
 /**
  * Base [SimpleCollector] accumulating grouped facet counts per leaf and merging them via
  * [mergeSegmentResults], matching Apache Lucene's `org.apache.lucene.search.grouping.GroupFacetCollector`.
+ *
+ * `GroupFacetCollector.FacetEntry` is unified with [GroupedFacetResult.FacetEntry] (as in Lucene 10.6).
  */
 public abstract class GroupFacetCollector protected constructor(
     /** Doc-values field name used for grouping. */
@@ -1338,6 +1718,25 @@ public abstract class GroupFacetCollector protected constructor(
     /** Optional facet term prefix filter. */
     public val facetPrefix: String? = null,
 ) : SimpleCollector() {
+    /** Per-segment facet counts cursor merged by [mergeSegmentResults], matching Lucene's `GroupFacetCollector.SegmentResult`. */
+    public open class SegmentResult(
+        public val mergeCounts: IntArray,
+        public val total: Int,
+        public val missingCount: Int,
+        public val maxTermPos: Int,
+    ) {
+        /** Current facet term at [mergePos], or `null` when exhausted. */
+        public var mergeTerm: String? = null
+
+        /** Current ordinal position within this segment's facet dictionary. */
+        public var mergePos: Int = 0
+
+        /** Advances to the next facet term in this segment; subclasses override when iterating ordinals. */
+        public open fun nextTerm() {
+            mergePos++
+        }
+    }
+
     override fun scoreMode(): ScoreMode = ScoreMode.COMPLETE_NO_SCORES
 
     /**
@@ -1931,6 +2330,33 @@ public class AllGroupHeadsCollector<T>(
     /** Within-group sort choosing the head document per group. */
     public val sort: Sort = Sort.RELEVANCE,
 ) : SimpleCollector() {
+    /**
+     * Tracks the highest-ranked head document collected so far for [groupValue], matching Apache
+     * Lucene's `AllGroupHeadsCollector.GroupHead`.
+     */
+    public abstract class GroupHead<T> protected constructor(
+        public val groupValue: T?,
+        doc: Int,
+        protected var docBase: Int,
+    ) {
+        /** Current global document ID of this group's head document. */
+        public var doc: Int = doc + docBase
+
+        /** Updates [docBase] when advancing into segment [ctx]. */
+        protected open fun setNextReader(ctx: LeafReaderContext) {
+            this.docBase = ctx.docBase
+        }
+
+        /** Binds the active segment [scorer]. */
+        protected abstract fun setScorer(scorer: Scorable)
+
+        /** Compares candidate segment-local [doc] against the stored head at comparator slot [compIDX]. */
+        protected abstract fun compare(compIDX: Int, doc: Int): Int
+
+        /** Replaces the current head document with segment-local [doc]. */
+        protected abstract fun updateDocHead(doc: Int)
+    }
+
     private val needsScores: Boolean = sortNeedsScores(sort) || groupSelector.selectorNeedsScores()
     private val collectedLeaves: ArrayList<LeafReaderContext> = ArrayList()
     private val docScores: LinkedHashMap<Int, Double> = LinkedHashMap()

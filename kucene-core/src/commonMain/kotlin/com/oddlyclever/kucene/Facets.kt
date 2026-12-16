@@ -7,6 +7,7 @@ import com.oddlyclever.kucene.store.index.FilteredDocIdSetIterator
 import com.oddlyclever.kucene.store.index.FixedBitSet
 import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
+import com.oddlyclever.kucene.store.index.SortedSetDocValues
 import kotlin.math.nextDown
 import kotlin.math.nextUp
 
@@ -65,6 +66,18 @@ public interface Facets {
      * descending with dimension name tie-breaking.
      */
     public fun allDims(topN: Int): List<FacetResult>
+
+    /**
+     * Returns up to [dimsTopN] highest-count dimensions with up to [topNChildren] children each,
+     * matching Apache Lucene's `Facets.getTopDims`.
+     */
+    public fun getTopDims(dimsTopN: Int, topNChildren: Int): List<FacetResult> {
+        require(dimsTopN > 0) { "dimsTopN must be > 0 (got: $dimsTopN)" }
+        require(topNChildren > 0) { "topNChildren must be > 0 (got: $topNChildren)" }
+        return allDims(topNChildren)
+            .sortedWith(compareByDescending<FacetResult> { it.value }.thenBy { it.dim })
+            .take(dimsTopN)
+    }
 }
 
 /**
@@ -72,12 +85,31 @@ public interface Facets {
  * Apache Lucene's `FacetsConfig`.
  */
 public class FacetsConfig {
+    /** Controls which drill-down terms [build] indexes for faceted fields, matching Lucene's `FacetsConfig.DrillDownTermsIndexing`. */
+    public enum class DrillDownTermsIndexing {
+        /** Do not index any drill-down terms. */
+        NONE,
+
+        /** Index only the full path drill-down term (excluding bare dimension and intermediate prefixes). */
+        FULL_PATH_ONLY,
+
+        /** Index ancestor sub-paths and the full path, excluding the bare dimension term. */
+        ALL_PATHS_NO_DIM,
+
+        /** Index the bare dimension term and the full path, excluding intermediate sub-paths. */
+        DIMENSION_AND_FULL_PATH,
+
+        /** Index the bare dimension term, all sub-paths, and the full path (default). */
+        ALL,
+    }
+
     /** Per-dimension configuration flags. */
     public data class DimConfig(
         public var indexFieldName: String = DEFAULT_INDEX_FIELD_NAME,
         public var hierarchical: Boolean = false,
         public var multiValued: Boolean = false,
         public var requireDimCount: Boolean = false,
+        public var drillDownTermsIndexing: DrillDownTermsIndexing = DrillDownTermsIndexing.ALL,
     )
 
     private val fieldTypes: HashMap<String, DimConfig> = HashMap()
@@ -128,6 +160,76 @@ public class FacetsConfig {
     /** Returns the indexed field name used by [dimName]. */
     public fun getIndexFieldName(dimName: String): String =
         getDimConfig(dimName).indexFieldName
+
+    /** Configures which drill-down terms are indexed for [dimName]. */
+    public fun setDrillDownTermsIndexing(dimName: String, drillDownTermsIndexing: DrillDownTermsIndexing) {
+        fieldTypes.getOrPut(dimName) { DimConfig() }.drillDownTermsIndexing = drillDownTermsIndexing
+    }
+
+    /** Returns the [DrillDownTermsIndexing] mode configured for [dimName]. */
+    public fun getDrillDownTermsIndexing(dimName: String): DrillDownTermsIndexing =
+        getDimConfig(dimName).drillDownTermsIndexing
+
+    /**
+     * Validates faceted `SortedSetDocValuesField` entries on [doc] against each dimension's
+     * [DimConfig] and appends configured drill-down [StringField] terms according to
+     * [DrillDownTermsIndexing], matching Lucene's `FacetsConfig.build(Document)`.
+     */
+    public fun build(doc: Document): Document {
+        val resultFields = ArrayList<Field>(doc.fields.size)
+        val seenDims = HashSet<String>()
+        val configuredIndexFields = buildSet {
+            add(DEFAULT_INDEX_FIELD_NAME)
+            for (cfg in fieldTypes.values) add(cfg.indexFieldName)
+        }
+        val emittedTerms = HashSet<Pair<String, String>>()
+        for (field in doc.fields) {
+            resultFields.add(field)
+            if (field !is SortedSetDocValuesField || field.name !in configuredIndexFields) continue
+            val parts = stringToPath(field.stringValue)
+            if (parts.isEmpty()) continue
+            val dim = parts[0]
+            val path = parts.drop(1)
+            val dimConfig = getDimConfig(dim)
+            require(field.name == dimConfig.indexFieldName) {
+                "dimension \"$dim\" is configured for index field \"${dimConfig.indexFieldName}\" but field used \"${field.name}\""
+            }
+            require(dimConfig.hierarchical || path.size <= 1) {
+                "dimension \"$dim\" is not hierarchical, yet had path size ${path.size}"
+            }
+            if (!dimConfig.multiValued && !seenDims.add(dim)) {
+                throw IllegalArgumentException(
+                    "dimension \"$dim\" is not multiValued, yet more than one value was supplied",
+                )
+            }
+            fun emit(components: List<String>) {
+                val encoded = pathToString(components)
+                if (emittedTerms.add(dimConfig.indexFieldName to encoded)) {
+                    resultFields.add(StringField(dimConfig.indexFieldName, encoded, stored = false))
+                }
+            }
+            when (dimConfig.drillDownTermsIndexing) {
+                DrillDownTermsIndexing.NONE -> Unit
+                DrillDownTermsIndexing.FULL_PATH_ONLY -> emit(parts)
+                DrillDownTermsIndexing.ALL_PATHS_NO_DIM -> {
+                    for (endIdx in 2..parts.size) {
+                        emit(parts.subList(0, endIdx))
+                    }
+                    if (parts.size == 1) emit(parts)
+                }
+                DrillDownTermsIndexing.DIMENSION_AND_FULL_PATH -> {
+                    emit(listOf(dim))
+                    emit(parts)
+                }
+                DrillDownTermsIndexing.ALL -> {
+                    for (endIdx in 1..parts.size) {
+                        emit(parts.subList(0, endIdx))
+                    }
+                }
+            }
+        }
+        return Document(resultFields)
+    }
 
     /** Configures [dimName] using a fluent block. */
     public fun configure(dimName: String, block: DimConfig.() -> Unit): FacetsConfig {
@@ -271,6 +373,49 @@ public class LongRange(
     /** Returns a [LongRangeQuery] matching documents with points inside this range in [field]. */
     public fun toQuery(field: String): Query = LongRangeQuery(field, min, max)
 
+    /**
+     * Returns a [Query] matching documents whose [valueSource] value falls within `[min, max]`
+     * (optionally pre-filtered by [fastMatchQuery]), matching Lucene's `LongRange.getQuery`.
+     */
+    public fun getQuery(fastMatchQuery: Query?, valueSource: DoubleValuesSource): Query =
+        rangeValueQuery(
+            range = this,
+            fastMatchQuery = fastMatchQuery,
+            matchDoc = { ctx, scores, doc ->
+                val fv = FunctionEvaluator(listOf(ctx), BM25Similarity()) { scores }
+                val v = fv.values(valueSource, listOf(ctx.docBase + doc), scores)[ctx.docBase + doc]
+                v != null && !v.isNaN() && accept(v.toLong())
+            },
+            tag = "LongRange($label:$valueSource)",
+        )
+
+    /**
+     * Returns a [Query] matching documents where at least one value from [valuesSource] falls within
+     * `[min, max]` (optionally pre-filtered by [fastMatchQuery]), matching Lucene's `LongRange.getQuery`.
+     */
+    public fun getQuery(fastMatchQuery: Query?, valuesSource: MultiLongValuesSource): Query =
+        rangeValueQuery(
+            range = this,
+            fastMatchQuery = fastMatchQuery,
+            matchLeaf = { ctx ->
+                val mv = valuesSource.getValues(ctx)
+                val pred: (Int) -> Boolean = { doc ->
+                    if (!mv.advanceExact(doc)) {
+                        false
+                    } else {
+                        val count = mv.getValueCount().toInt()
+                        var hit = false
+                        for (i in 0 until count) {
+                            if (accept(mv.nextValue())) hit = true
+                        }
+                        hit
+                    }
+                }
+                pred
+            },
+            tag = "LongRange($label:$valuesSource)",
+        )
+
     override fun equals(other: Any?): Boolean =
         other is LongRange && label == other.label && min == other.min && max == other.max
 
@@ -325,6 +470,49 @@ public class DoubleRange(
     /** Returns a [DoubleRangeQuery] matching documents with points inside this range in [field]. */
     public fun toQuery(field: String): Query = DoubleRangeQuery(field, min, max)
 
+    /**
+     * Returns a [Query] matching documents whose [valueSource] value falls within `[min, max]`
+     * (optionally pre-filtered by [fastMatchQuery]), matching Lucene's `DoubleRange.getQuery`.
+     */
+    public fun getQuery(fastMatchQuery: Query?, valueSource: DoubleValuesSource): Query =
+        rangeValueQuery(
+            range = this,
+            fastMatchQuery = fastMatchQuery,
+            matchDoc = { ctx, scores, doc ->
+                val fv = FunctionEvaluator(listOf(ctx), BM25Similarity()) { scores }
+                val v = fv.values(valueSource, listOf(ctx.docBase + doc), scores)[ctx.docBase + doc]
+                v != null && !v.isNaN() && accept(v)
+            },
+            tag = "DoubleRange($label:$valueSource)",
+        )
+
+    /**
+     * Returns a [Query] matching documents where at least one value from [valuesSource] falls within
+     * `[min, max]` (optionally pre-filtered by [fastMatchQuery]), matching Lucene's `DoubleRange.getQuery`.
+     */
+    public fun getQuery(fastMatchQuery: Query?, valuesSource: MultiDoubleValuesSource): Query =
+        rangeValueQuery(
+            range = this,
+            fastMatchQuery = fastMatchQuery,
+            matchLeaf = { ctx ->
+                val mv = valuesSource.getValues(ctx)
+                val pred: (Int) -> Boolean = { doc ->
+                    if (!mv.advanceExact(doc)) {
+                        false
+                    } else {
+                        val count = mv.getValueCount().toInt()
+                        var hit = false
+                        for (i in 0 until count) {
+                            if (accept(mv.nextValue())) hit = true
+                        }
+                        hit
+                    }
+                }
+                pred
+            },
+            tag = "DoubleRange($label:$valuesSource)",
+        )
+
     override fun equals(other: Any?): Boolean =
         other is DoubleRange &&
             label == other.label &&
@@ -368,6 +556,21 @@ public abstract class MultiLongValues {
 public abstract class MultiLongValuesSource {
     /** Returns a [MultiLongValues] cursor bound to segment [ctx]. */
     public abstract fun getValues(ctx: LeafReaderContext): MultiLongValues
+
+    /** Converts this source into a [MultiDoubleValuesSource] widening values via `toDouble()`. */
+    public fun toMultiDoubleValuesSource(): MultiDoubleValuesSource {
+        val self = this
+        return object : MultiDoubleValuesSource() {
+            override fun getValues(ctx: LeafReaderContext): MultiDoubleValues {
+                val lv = self.getValues(ctx)
+                return object : MultiDoubleValues() {
+                    override fun advanceExact(doc: Int): Boolean = lv.advanceExact(doc)
+                    override fun getValueCount(): Long = lv.getValueCount()
+                    override fun nextValue(): Double = lv.nextValue().toDouble()
+                }
+            }
+        }
+    }
 
     private class SingleValuedWrapper(val inner: DoubleValuesSource) : MultiLongValuesSource() {
         override fun getValues(ctx: LeafReaderContext): MultiLongValues {
@@ -490,6 +693,9 @@ public abstract class MultiDoubleValuesSource {
             }
         }
     }
+
+    /** Alias matching Lucene 10.6 `MultiDoubleValuesSource.toSortableMultiLongValuesSource()`. */
+    public fun toSortableMultiLongValuesSource(): MultiLongValuesSource = toMultiLongValuesSource()
 
     private class SingleValuedWrapper(val inner: DoubleValuesSource) : MultiDoubleValuesSource() {
         override fun getValues(ctx: LeafReaderContext): MultiDoubleValues {
@@ -1333,6 +1539,9 @@ public abstract class SortedSetDocValuesReaderState protected constructor() {
     /** Returns the encoded facet path string for global ordinal [ord]. */
     public abstract fun lookupOrd(ord: Int): String
 
+    /** Returns a [SortedSetDocValues] view over the underlying sorted-set field across the reader, or `null`. */
+    public abstract fun getDocValues(): SortedSetDocValues?
+
     /** Returns the top-level dimension name for global ordinal [ord]. */
     public fun getDimension(ord: Int): String = FacetsConfig.stringToPath(lookupOrd(ord))[0]
 
@@ -1514,6 +1723,65 @@ public class DefaultSortedSetDocValuesReaderState(
     }
 
     override fun lookupOrd(ord: Int): String = terms[ord]
+
+    override fun getDocValues(): SortedSetDocValues? {
+        val leaves = reader.leaves()
+        val leafDvs = leaves.map { it.reader.sortedSetDocValues(field) }
+        if (leafDvs.all { it == null }) return null
+        return object : SortedSetDocValues() {
+            private var currentGlobalDoc: Int = -1
+            private var currentValues: List<String> = emptyList()
+
+            override fun docID(): Int = currentGlobalDoc
+
+            override fun nextDoc(): Int {
+                val next = currentGlobalDoc + 1
+                val maxGlobal = leaves.sumOf { it.reader.maxDoc }
+                var candidate = next
+                while (candidate < maxGlobal) {
+                    if (advanceExact(candidate)) return candidate
+                    candidate++
+                }
+                currentGlobalDoc = DocIdSetIterator.NO_MORE_DOCS
+                currentValues = emptyList()
+                return DocIdSetIterator.NO_MORE_DOCS
+            }
+
+            override fun advance(target: Int): Int {
+                val maxGlobal = leaves.sumOf { it.reader.maxDoc }
+                var candidate = maxOf(target, currentGlobalDoc + 1)
+                while (candidate < maxGlobal) {
+                    if (advanceExact(candidate)) return candidate
+                    candidate++
+                }
+                currentGlobalDoc = DocIdSetIterator.NO_MORE_DOCS
+                currentValues = emptyList()
+                return DocIdSetIterator.NO_MORE_DOCS
+            }
+
+            override fun advanceExact(target: Int): Boolean {
+                for (i in leaves.indices) {
+                    val ctx = leaves[i]
+                    val local = target - ctx.docBase
+                    if (local in 0 until ctx.reader.maxDoc) {
+                        val sdv = leafDvs[i] ?: return false
+                        return if (sdv.advanceExact(local)) {
+                            currentGlobalDoc = target
+                            currentValues = sdv.stringValues()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                return false
+            }
+
+            override fun cost(): Long = leaves.sumOf { it.reader.maxDoc.toLong() }
+
+            override fun stringValues(): List<String> = currentValues
+        }
+    }
 
     private companion object {
         fun compareUtf8Bytes(a: String, b: String): Int {
@@ -1840,6 +2108,14 @@ public class DrillDownQuery(
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         searcher.createWeight(toQuery(), scoreMode, boost)
 
+    /** Rewrites this drill-down query to its underlying [MatchAllDocsQuery] or [BooleanQuery]. */
+    override fun rewrite(searcher: IndexSearcher): Query = toQuery().rewrite(searcher)
+
+    /** Visits the rewritten drill-down clauses with [visitor]. */
+    override fun visit(visitor: QueryVisitor) {
+        toQuery().visit(visitor)
+    }
+
 
     private val drillDownDims: LinkedHashMap<String, Int> = LinkedHashMap()
     private val dimClauses: ArrayList<MutableList<BooleanClause>> = ArrayList()
@@ -2022,6 +2298,19 @@ public open class DrillSideways(
         public val drillDownResult: T,
         /** Per-dimension results produced by each drill-sideways [CollectorManager]. */
         public val drillSidewaysResults: List<R>,
+    )
+
+    /**
+     * Result of collector-manager-based sideways search, matching Apache Lucene's
+     * `DrillSideways.ConcurrentDrillSidewaysResult`.
+     */
+    public open class ConcurrentDrillSidewaysResult<R>(
+        public val facets: Facets,
+        public val hits: TopDocs,
+        public val collectorResult: R,
+        public val drillDownFacetsCollector: FacetsCollector? = null,
+        public val drillSidewaysFacetsCollector: List<FacetsCollector> = emptyList(),
+        public val drillSidewaysDims: List<String> = emptyList(),
     )
 }
 
@@ -2339,7 +2628,7 @@ public class StringValueFacetCounts private constructor(
 
 /**
  * Creates a term [Query] matching indexed facet path ([dimension], [path]) using [config], matching
- * Apache Lucene's `FacetQuery`.
+ * Apache Lucene's `FacetQuery` (factory returning [TermQuery] directly rather than a subclass).
  */
 public fun FacetQuery(config: FacetsConfig, dimension: String, vararg path: String): TermQuery {
     val indexedField = config.getIndexFieldName(dimension)
@@ -2352,14 +2641,14 @@ public fun FacetQuery(config: FacetsConfig, dimension: String, vararg path: Stri
 
 /**
  * Creates a term [Query] matching indexed facet path ([dimension], [path]) using the default
- * [FacetsConfig], matching Apache Lucene's `FacetQuery`.
+ * [FacetsConfig], matching Apache Lucene's `FacetQuery` (factory returning [TermQuery] directly).
  */
 public fun FacetQuery(dimension: String, vararg path: String): TermQuery =
     FacetQuery(FacetsConfig(), dimension, *path)
 
 /**
  * Creates a [TermInSetQuery] matching any facet [paths] under [dimension] using [config], matching
- * Apache Lucene's `MultiFacetQuery`.
+ * Apache Lucene's `MultiFacetQuery` (factory returning [TermInSetQuery] directly rather than a subclass).
  */
 public fun MultiFacetQuery(
     config: FacetsConfig,
@@ -2376,12 +2665,81 @@ public fun MultiFacetQuery(
     return TermInSetQuery(indexedField, terms)
 }
 
+/** Creates a [TermInSetQuery] matching any array [paths] under [dimension] using [config]. */
+public fun MultiFacetQuery(
+    config: FacetsConfig,
+    dimension: String,
+    vararg paths: Array<out String>,
+): TermInSetQuery = MultiFacetQuery(config, dimension, *Array(paths.size) { i -> paths[i].toList() })
+
 /**
  * Creates a [TermInSetQuery] matching any facet [paths] under [dimension] using the default
  * [FacetsConfig], matching Apache Lucene's `MultiFacetQuery`.
  */
 public fun MultiFacetQuery(dimension: String, vararg paths: List<String>): TermInSetQuery =
     MultiFacetQuery(FacetsConfig(), dimension, *paths)
+
+/** Creates a [TermInSetQuery] matching any array [paths] under [dimension] using default config. */
+public fun MultiFacetQuery(dimension: String, vararg paths: Array<out String>): TermInSetQuery =
+    MultiFacetQuery(FacetsConfig(), dimension, *paths)
+
+private inline fun rangeValueQuery(
+    range: FacetRange,
+    fastMatchQuery: Query?,
+    crossinline matchLeaf: (LeafReaderContext) -> (Int) -> Boolean,
+    tag: String,
+): Query = object : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val candidates = if (fastMatchQuery != null) searcher.scoreQuery(fastMatchQuery).keys else null
+        val matched = LinkedHashMap<Int, Double>()
+        for (ctx in searcher.leaves) {
+            val predicate = matchLeaf(ctx)
+            val live = ctx.reader.liveDocs
+            for (local in 0 until ctx.reader.maxDoc) {
+                if (live != null && !live.get(local)) continue
+                val globalDoc = ctx.docBase + local
+                if (candidates != null && globalDoc !in candidates) continue
+                if (predicate(local)) matched[globalDoc] = boost.toDouble()
+            }
+        }
+        return precomputedWeight(searcher, this, 1f, matched)
+    }
+
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+
+    override fun toString(): String = tag
+}
+
+private inline fun rangeValueQuery(
+    range: FacetRange,
+    fastMatchQuery: Query?,
+    crossinline matchDoc: (LeafReaderContext, Map<Int, Double>, Int) -> Boolean,
+    tag: String,
+): Query = object : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val baseScores = if (fastMatchQuery != null) searcher.scoreQuery(fastMatchQuery) else null
+        val matched = LinkedHashMap<Int, Double>()
+        for (ctx in searcher.leaves) {
+            val live = ctx.reader.liveDocs
+            val leafScoreMap = baseScores ?: emptyMap()
+            for (local in 0 until ctx.reader.maxDoc) {
+                if (live != null && !live.get(local)) continue
+                val globalDoc = ctx.docBase + local
+                if (baseScores != null && globalDoc !in baseScores) continue
+                if (matchDoc(ctx, leafScoreMap, local)) matched[globalDoc] = boost.toDouble()
+            }
+        }
+        return precomputedWeight(searcher, this, 1f, matched)
+    }
+
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+
+    override fun toString(): String = tag
+}
 
 /**
  * Parameters of a single equi-weight dynamic numeric range, matching Lucene's `DynamicRangeInfo`.

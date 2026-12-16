@@ -135,6 +135,21 @@ public data class ToParentBlockJoinQuery(
     public val parentsFilter: Query,
     public val scoreMode: JoinScoreMode,
 ) : Query {
+    /** Rewrites [childQuery], wrapping it again when it changes. */
+    override fun rewrite(searcher: IndexSearcher): Query {
+        val childRewrite = childQuery.rewrite(searcher)
+        return if (childRewrite !== childQuery && childRewrite != childQuery) {
+            ToParentBlockJoinQuery(childRewrite, parentsFilter, scoreMode)
+        } else {
+            this
+        }
+    }
+
+    /** Visits this join query as a leaf in the query tree, matching Lucene's `ToParentBlockJoinQuery.visit`. */
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+
     /** Scores each parent from its children's scores, the boost passed to the child weight as in Lucene. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         precomputedWeight(searcher, this, 1f, JoinSearch.toParent(searcher.leaves, this, searcher.scoreQuery((if (boost == 1f) childQuery else BoostQuery(childQuery, boost))), searcher.scoreQuery(parentsFilter).keys))
@@ -159,6 +174,21 @@ public data class ToChildBlockJoinQuery(
     public val parentQuery: Query,
     public val parentsFilter: Query,
 ) : Query {
+    /** Rewrites [parentQuery], wrapping it again when it changes. */
+    override fun rewrite(searcher: IndexSearcher): Query {
+        val parentRewrite = parentQuery.rewrite(searcher)
+        return if (parentRewrite !== parentQuery && parentRewrite != parentQuery) {
+            ToChildBlockJoinQuery(parentRewrite, parentsFilter)
+        } else {
+            this
+        }
+    }
+
+    /** Visits this join query as a leaf in the query tree, matching Lucene's `ToChildBlockJoinQuery.visit`. */
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+
     /** Scores each child with its parent's score, the boost passed to the parent weight as in Lucene. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         precomputedWeight(searcher, this, 1f, JoinSearch.toChild(searcher.leaves, searcher.scoreQuery((if (boost == 1f) parentQuery else BoostQuery(parentQuery, boost))), searcher.scoreQuery(parentsFilter).keys))
@@ -216,6 +246,21 @@ public data class ParentChildrenBlockJoinQuery(
     public val childQuery: Query,
     public val parentDocId: Int,
 ) : Query {
+    /** Rewrites [childQuery], wrapping it again when it changes. */
+    override fun rewrite(searcher: IndexSearcher): Query {
+        val childRewrite = childQuery.rewrite(searcher)
+        return if (childRewrite !== childQuery && childRewrite != childQuery) {
+            ParentChildrenBlockJoinQuery(parentFilter, childRewrite, parentDocId)
+        } else {
+            this
+        }
+    }
+
+    /** Visits this join query as a leaf in the query tree, matching Lucene's `ParentChildrenBlockJoinQuery.visit`. */
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+
     /** Scores the children of one parent, the boost passed to the child weight as in Lucene. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         precomputedWeight(searcher, this, 1f, JoinSearch.parentChildren(searcher.leaves, this, searcher.scoreQuery((if (boost == 1f) childQuery else BoostQuery(childQuery, boost))), searcher.scoreQuery(parentFilter).keys))
@@ -241,6 +286,24 @@ public class ParentsChildrenBlockJoinQuery(
     public val childLimitPerParent: Int = DEFAULT_CHILD_LIMIT_PER_PARENT,
     public val scoreCombiner: (Float, Float) -> Float = Float::plus,
 ) : Query {
+    /** Rewrites [parentQuery] and [childQuery], wrapping them again when either changes. */
+    override fun rewrite(searcher: IndexSearcher): Query {
+        val parentRewrite = parentQuery.rewrite(searcher)
+        val childRewrite = childQuery.rewrite(searcher)
+        return if ((parentRewrite !== parentQuery && parentRewrite != parentQuery) ||
+            (childRewrite !== childQuery && childRewrite != childQuery)
+        ) {
+            ParentsChildrenBlockJoinQuery(parentsFilter, parentRewrite, childRewrite, childLimitPerParent, scoreCombiner)
+        } else {
+            this
+        }
+    }
+
+    /** Visits this join query as a leaf in the query tree, matching Lucene's `ParentsChildrenBlockJoinQuery.visit`. */
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+
     /** Scores parents and children with the boost passed to both inner weights. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         precomputedWeight(searcher, this, 1f, searcher.scoreParentsChildren(this, boost))
@@ -1180,4 +1243,265 @@ public class SeekingTermSetTermsEnum(
             AcceptStatus.NO_AND_SEEK
         }
     }
+}
+
+/**
+ * Returns a [FieldComparator] sorting parent documents by their children's values in `field` for
+ * [numHits] queue slots (ignoring [pruning] as Lucene's `ToParentBlockJoinSortField.getComparator` does).
+ */
+public fun ToParentBlockJoinSortField.getComparator(
+    numHits: Int,
+    @Suppress("UNUSED_PARAMETER") pruning: Pruning = Pruning.NONE,
+): FieldComparator<*> {
+    require(numHits > 0) { "numHits must be > 0, got $numHits" }
+    val parentProducer = QueryBitSetProducer(parentsFilter)
+    val childProducer = QueryBitSetProducer(childFilter)
+    val maxSel = reverseChildren
+    return when (type) {
+        BlockJoinSortType.String -> object : SimpleFieldComparator<String?>() {
+            private val values = arrayOfNulls<Any?>(numHits)
+            private var bottomSlot = 0
+            private var topValue: Any? = null
+            private var leafKeys: Map<Int, Any> = emptyMap()
+
+            private fun keyForDoc(doc: Int): Any? = leafKeys[doc]
+
+            private fun compareKeys(a: Any?, b: Any?): Int {
+                if (a === b) return 0
+                if (a === BlockJoinLastSentinel) return 1
+                if (b === BlockJoinLastSentinel) return -1
+                if (a == null) return if (missingLast) 1 else -1
+                if (b == null) return if (missingLast) -1 else 1
+                return compareUnsignedUtf8(a as String, b as String)
+            }
+
+            override fun compareValues(first: String?, second: String?): Int = compareKeys(first, second)
+
+            override fun compare(slot1: Int, slot2: Int): Int = compareKeys(values[slot1], values[slot2])
+
+            override fun setTopValue(value: String?) {
+                topValue = value
+            }
+
+            override fun value(slot: Int): String? {
+                val raw = values[slot]
+                return if (raw === BlockJoinLastSentinel) null else raw as String?
+            }
+
+            override fun doSetNextReader(context: LeafReaderContext) {
+                leafKeys = extractLeafBlockJoinStringKeys(
+                    context = context,
+                    field = field,
+                    parentProducer = parentProducer,
+                    childProducer = childProducer,
+                    maxSel = maxSel,
+                    childMissingLast = childMissingLast,
+                )
+            }
+
+            override fun setBottom(slot: Int) {
+                bottomSlot = slot
+            }
+
+            override fun compareBottom(doc: Int): Int = compareKeys(values[bottomSlot], keyForDoc(doc))
+
+            override fun compareTop(doc: Int): Int = compareKeys(topValue, keyForDoc(doc))
+
+            override fun copy(slot: Int, doc: Int) {
+                values[slot] = keyForDoc(doc)
+            }
+        }
+
+        BlockJoinSortType.Long -> numericBlockJoinComparator<Long>(
+            numHits = numHits,
+            missingDefault = parentMissingValue?.toLong() ?: 0L,
+            extractLeaf = { ctx ->
+                extractLeafBlockJoinNumericKeys(ctx, field, parentProducer, childProducer, maxSel, childMissingValue, type)
+                    .mapValues { (_, v) -> v as Long }
+            },
+            compareTyped = { a, b -> a.compareTo(b) },
+        )
+
+        BlockJoinSortType.Int -> numericBlockJoinComparator<Int>(
+            numHits = numHits,
+            missingDefault = parentMissingValue?.toInt() ?: 0,
+            extractLeaf = { ctx ->
+                extractLeafBlockJoinNumericKeys(ctx, field, parentProducer, childProducer, maxSel, childMissingValue, type)
+                    .mapValues { (_, v) -> (v as Long).toInt() }
+            },
+            compareTyped = { a, b -> a.compareTo(b) },
+        )
+
+        BlockJoinSortType.Double -> numericBlockJoinComparator<Double>(
+            numHits = numHits,
+            missingDefault = parentMissingValue ?: 0.0,
+            extractLeaf = { ctx ->
+                extractLeafBlockJoinNumericKeys(ctx, field, parentProducer, childProducer, maxSel, childMissingValue, type)
+                    .mapValues { (_, v) -> v as Double }
+            },
+            compareTyped = { a, b -> a.compareTo(b) },
+        )
+
+        BlockJoinSortType.Float -> numericBlockJoinComparator<Float>(
+            numHits = numHits,
+            missingDefault = parentMissingValue?.toFloat() ?: 0f,
+            extractLeaf = { ctx ->
+                extractLeafBlockJoinNumericKeys(ctx, field, parentProducer, childProducer, maxSel, childMissingValue, type)
+                    .mapValues { (_, v) -> (v as Double).toFloat() }
+            },
+            compareTyped = { a, b -> a.compareTo(b) },
+        )
+    }
+}
+
+private inline fun <T> numericBlockJoinComparator(
+    numHits: Int,
+    missingDefault: T,
+    crossinline extractLeaf: (LeafReaderContext) -> Map<Int, T>,
+    crossinline compareTyped: (T, T) -> Int,
+): FieldComparator<T> = object : SimpleFieldComparator<T>() {
+    private val values = MutableList(numHits) { missingDefault }
+    private var bottomSlot = 0
+    private var topValue: T = missingDefault
+    private var leafKeys: Map<Int, T> = emptyMap()
+
+    override fun compare(slot1: Int, slot2: Int): Int = compareTyped(values[slot1], values[slot2])
+
+    override fun setTopValue(value: T) {
+        topValue = value
+    }
+
+    override fun value(slot: Int): T = values[slot]
+
+    override fun doSetNextReader(context: LeafReaderContext) {
+        leafKeys = extractLeaf(context)
+    }
+
+    override fun setBottom(slot: Int) {
+        bottomSlot = slot
+    }
+
+    override fun compareBottom(doc: Int): Int = compareTyped(values[bottomSlot], leafKeys[doc] ?: missingDefault)
+
+    override fun compareTop(doc: Int): Int = compareTyped(topValue, leafKeys[doc] ?: missingDefault)
+
+    override fun copy(slot: Int, doc: Int) {
+        values[slot] = leafKeys[doc] ?: missingDefault
+    }
+}
+
+private fun extractLeafBlockJoinStringKeys(
+    context: LeafReaderContext,
+    field: String,
+    parentProducer: BitSetProducer,
+    childProducer: BitSetProducer,
+    maxSel: Boolean,
+    childMissingLast: Boolean,
+): Map<Int, Any> {
+    val parents = parentProducer.getBitSet(context) ?: return emptyMap()
+    val children = childProducer.getBitSet(context) ?: return emptyMap()
+    val multi = context.reader.sortedSetDocValues(field)
+    val single = if (multi == null) context.reader.sortedDocValues(field) else null
+    if (multi == null && single == null) return emptyMap()
+    val out = HashMap<Int, Any>()
+    var prev = -1
+    var p = parents.nextSetBit(0)
+    while (p != DocIdSetIterator.NO_MORE_DOCS) {
+        val totalChildren = p - prev - 1
+        var withValues = 0
+        var best: String? = null
+        var c = if (prev + 1 < p) children.nextSetBit(prev + 1, p) else DocIdSetIterator.NO_MORE_DOCS
+        while (c != DocIdSetIterator.NO_MORE_DOCS) {
+            val vals = when {
+                multi != null -> if (multi.advanceExact(c)) multi.stringValues() else null
+                single != null -> if (single.advanceExact(c)) listOf(single.stringValue()) else null
+                else -> null
+            }
+            if (!vals.isNullOrEmpty()) {
+                withValues++
+                val v = if (maxSel) vals.last() else vals.first()
+                best = if (best == null) {
+                    v
+                } else {
+                    val cmp = compareUnsignedUtf8(v, best)
+                    if ((maxSel && cmp > 0) || (!maxSel && cmp < 0)) v else best
+                }
+            }
+            c = if (c + 1 < p) children.nextSetBit(c + 1, p) else DocIdSetIterator.NO_MORE_DOCS
+        }
+        if (best != null) {
+            if (withValues < totalChildren) {
+                if (childMissingLast && maxSel) {
+                    out[p] = BlockJoinLastSentinel
+                } else if (childMissingLast || maxSel) {
+                    out[p] = best
+                }
+            } else {
+                out[p] = best
+            }
+        }
+        prev = p
+        p = if (p + 1 < parents.length) parents.nextSetBit(p + 1) else DocIdSetIterator.NO_MORE_DOCS
+    }
+    return out
+}
+
+private fun extractLeafBlockJoinNumericKeys(
+    context: LeafReaderContext,
+    field: String,
+    parentProducer: BitSetProducer,
+    childProducer: BitSetProducer,
+    maxSel: Boolean,
+    childMissingValue: Double?,
+    type: BlockJoinSortType,
+): Map<Int, Any> {
+    val parents = parentProducer.getBitSet(context) ?: return emptyMap()
+    val children = childProducer.getBitSet(context) ?: return emptyMap()
+    val multi = context.reader.sortedNumericDocValues(field)
+    val single = if (multi == null) context.reader.numericDocValues(field) else null
+    if (multi == null && single == null) return emptyMap()
+    val cmEncoded = childMissingValue?.let { cm ->
+        when (type) {
+            BlockJoinSortType.Double -> cm.toRawBits().let { it xor ((it shr 63) and 0x7fffffffffffffffL) }
+            BlockJoinSortType.Float -> cm.toFloat().toRawBits().let { (it xor ((it shr 31) and 0x7fffffff)).toLong() }
+            else -> cm.toLong()
+        }
+    }
+    val out = HashMap<Int, Any>()
+    var prev = -1
+    var p = parents.nextSetBit(0)
+    while (p != DocIdSetIterator.NO_MORE_DOCS) {
+        val totalChildren = p - prev - 1
+        var withValues = 0
+        var best: Long? = null
+        var c = if (prev + 1 < p) children.nextSetBit(prev + 1, p) else DocIdSetIterator.NO_MORE_DOCS
+        while (c != DocIdSetIterator.NO_MORE_DOCS) {
+            val vals = when {
+                multi != null -> if (multi.advanceExact(c)) multi.longValues() else null
+                single != null -> if (single.advanceExact(c)) longArrayOf(single.longValue()) else null
+                else -> null
+            }
+            if (vals != null && vals.isNotEmpty()) {
+                withValues++
+                val v = if (maxSel) vals.last() else vals.first()
+                best = if (best == null) v else if (maxSel) maxOf(best, v) else minOf(best, v)
+            }
+            c = if (c + 1 < p) children.nextSetBit(c + 1, p) else DocIdSetIterator.NO_MORE_DOCS
+        }
+        if (best != null) {
+            if (cmEncoded != null && withValues < totalChildren) {
+                best = if (maxSel) maxOf(best, cmEncoded) else minOf(best, cmEncoded)
+            }
+            out[p] = when (type) {
+                BlockJoinSortType.Long -> best
+                BlockJoinSortType.Int -> best.toInt().toLong()
+                BlockJoinSortType.Double -> Double.fromBits(best xor ((best shr 63) and 0x7fffffffffffffffL))
+                BlockJoinSortType.Float -> best.toInt().let { Float.fromBits(it xor ((it shr 31) and 0x7fffffff)) }.toDouble()
+                BlockJoinSortType.String -> error("unreachable")
+            }
+        }
+        prev = p
+        p = if (p + 1 < parents.length) parents.nextSetBit(p + 1) else DocIdSetIterator.NO_MORE_DOCS
+    }
+    return out
 }

@@ -250,7 +250,13 @@ public object GeoBBoxFactory {
         abs(lon1 - lon2) < Vector.MINIMUM_ANGULAR_RESOLUTION
 }
 
-/** Combined membership bound for boxes wider than pi radians. */
+/**
+ * Combined membership bound for boxes wider than pi radians.
+ *
+ * Deduplicates Apache Lucene's four package-private `GeoWide*` inner `EitherBound` classes
+ * (`GeoWideDegenerateHorizontalLine$EitherBound`, `GeoWideNorthRectangle$EitherBound`,
+ * `GeoWideRectangle$EitherBound`, and `GeoWideSouthRectangle$EitherBound`).
+ */
 internal class EitherPlaneBound(
     private val leftPlane: SidedPlane,
     private val rightPlane: SidedPlane,

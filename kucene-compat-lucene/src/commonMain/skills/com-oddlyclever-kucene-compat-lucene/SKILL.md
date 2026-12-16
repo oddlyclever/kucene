@@ -29,7 +29,7 @@ Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no Jav
 
 Most code should not use this module directly. To open or write a Lucene 10 index, use `Lucene10IndexReader` and `Lucene10IndexWriter` from `com.oddlyclever:kucene-compat-lucene10`, and for Lucene 9.12 use `com.oddlyclever:kucene-compat-lucene9`.
 
-Use this module when you write or select a format. The alternate postings formats (`BloomFilteringPostingsFormat`, `DirectPostingsFormat`, `FSTPostingsFormat`, `BlockTreeOrdsPostingsFormat`, `BlockTermsReader`/`BlockTermsWriter`, `SimpleTextCodec`) write the same files as their Lucene namesakes, and are tested in both directions against Lucene.
+Use this module when you write or select a format. The alternate postings formats (`BloomFilteringPostingsFormat`, `DirectPostingsFormat`, `FSTPostingsFormat`, `BlockTreeOrdsPostingsFormat`, `BlockTermsReader`/`BlockTermsWriter`, `SimpleTextCodec` including `SimpleTextKnnVectorsReader.search` and `getOffHeapByteSize`) write the same files as their Lucene namesakes, and are tested in both directions against Lucene.
 
 ## Invariants and traps
 

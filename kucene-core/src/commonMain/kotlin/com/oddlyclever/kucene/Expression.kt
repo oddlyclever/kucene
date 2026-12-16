@@ -102,7 +102,14 @@ public class SimpleBindings : Bindings() {
     }
 }
 
-/** Compiles expression text, like Lucene's `JavascriptCompiler`, with the same grammar and functions. */
+/**
+ * Compiles expression text, like Lucene's `JavascriptCompiler`, with the same grammar and functions.
+ *
+ * Kucene intentionally omits Lucene's ANTLR4-generated `JavascriptParser$*Context` classes (using the
+ * pure-Kotlin recursive-descent parser `ExprParser`/`ExprNode` with no ANTLR runtime dependency across
+ * KMP targets) and `convertLegacyFunctions` (deprecated Java `Method`/`MethodHandle` reflection plumbing
+ * absent on multiplatform targets; custom functions are supplied directly as [ExpressionFunction]).
+ */
 public object JavascriptCompiler {
     /** Lucene's default functions: `java.lang.Math` functions plus `acosh`, `asinh`, `atanh`, `logn`, `haversin` and `haversinMeters`. */
     public val DEFAULT_FUNCTIONS: Map<String, ExpressionFunction> = mapOf(

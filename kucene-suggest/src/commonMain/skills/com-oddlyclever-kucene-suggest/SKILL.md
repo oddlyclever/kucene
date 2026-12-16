@@ -45,7 +45,7 @@ results.map { it.key to it.weight }
 
 ## What moved, and what it used to be called
 
-This is the first release. Entries are `SuggestEntry(key, weight)` and lookups return results with `key` and `weight`. Lucene's `InputIterator` and `Lookup.LookupResult` shapes also exist for ported code.
+This is the first release. Entries are `SuggestEntry(key, weight)` and lookups return results with `key` and `weight`. Lucene's `InputIterator` (including `InputIterator.InputIteratorWrapper`), `Lookup.LookupPriorityQueue`, pull-based `SuggestStopFilter`, `DocumentDictionary.DocumentInputIterator`, `AnalyzingInfixSuggester` incremental updates/commits/refreshes/`BooleanQuery` context filtering, `FreeTextSuggester` Lucene 10.6 wire-compatible `store`/`load`, and `CompletionQuery` as a full `Query` (`createWeight`, `rewrite`, `visit`, `SuggestField.wrapTokenStream`/`tokenStream`, `CompletionTokenStream.toAutomaton`) also exist for ported code.
 
 ## What it is not for
 

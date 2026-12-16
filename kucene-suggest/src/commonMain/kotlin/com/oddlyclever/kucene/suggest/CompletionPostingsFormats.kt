@@ -6,7 +6,6 @@ import com.oddlyclever.kucene.CollectionTerminatedException
 import com.oddlyclever.kucene.ConstantScoreScorer
 import com.oddlyclever.kucene.Explanation
 import com.oddlyclever.kucene.LeafCollector
-import com.oddlyclever.kucene.MatchAllDocsQuery
 import com.oddlyclever.kucene.PayloadAttribute
 import com.oddlyclever.kucene.PositionIncrementAttribute
 import com.oddlyclever.kucene.ScoreMode
@@ -447,7 +446,7 @@ public open class Completion104PostingsFormat : CompletionPostingsFormat("Comple
  * `org.apache.lucene.search.suggest.document.CompletionTokenStream`.
  */
 public class CompletionTokenStream @JvmOverloads constructor(
-    private val input: TokenStream,
+    internal val input: TokenStream,
     /** Whether separator labels (`U+001F`) are preserved between adjacent tokens. */
     public val preserveSep: Boolean = CompletionAnalyzer.DEFAULT_PRESERVE_SEP,
     /** Whether empty position gaps are preserved as hole markers. */
@@ -476,15 +475,13 @@ public class CompletionTokenStream @JvmOverloads constructor(
     private fun ensurePrepared() {
         if (prepared) return
         val tokens = input.drainToTokens()
-        expanded = if (tokens.isEmpty()) {
-            emptyList()
-        } else {
-            val sep = if (preserveSep) CompletionAnalyzer.SEP_LABEL.toString() else ""
-            listOf(tokens.joinToString(sep) { it.term })
-        }
-        check(expanded.size <= maxGraphExpansions) {
-            "Token graph exceeded maxGraphExpansions ($maxGraphExpansions)"
-        }
+        expanded = CompletionAnalyzer.expandTokenGraphToStrings(
+            tokens = tokens,
+            textLength = null,
+            preserveSep = preserveSep,
+            preservePositionIncrements = preservePositionIncrements,
+            maxGraphExpansions = maxGraphExpansions,
+        )
         cursor = 0
         prepared = true
     }
@@ -518,10 +515,10 @@ public class CompletionTokenStream @JvmOverloads constructor(
     public fun toAutomaton(): Automaton = toAutomaton(unicodeAware = false)
 
     /**
-     * Converts this stream's emitted completion forms into an [Automaton], optionally applying
-     * [unicodeAware] normalization.
+     * Converts this stream's emitted completion forms into an [Automaton], emitting UTF-32 code-point
+     * transitions when [unicodeAware] is `true` or UTF-8 byte transitions when `false`.
      */
-    public fun toAutomaton(@Suppress("UNUSED_PARAMETER") unicodeAware: Boolean): Automaton {
+    public fun toAutomaton(unicodeAware: Boolean): Automaton {
         val prevPrepared = prepared
         val prevCursor = cursor
         reset()
@@ -530,8 +527,10 @@ public class CompletionTokenStream @JvmOverloads constructor(
         prepared = prevPrepared
         cursor = prevCursor
         if (forms.isEmpty()) return Automata.makeEmpty()
-        if (forms.size == 1) return Automata.makeString(forms[0])
-        return Operations.union(forms.map { Automata.makeString(it) })
+        fun makeFormAutomaton(form: String): Automaton =
+            if (unicodeAware) Automata.makeString(form) else Automata.makeBinary(form.encodeToByteArray())
+        if (forms.size == 1) return makeFormAutomaton(forms[0])
+        return Operations.union(forms.map(::makeFormAutomaton))
     }
 }
 
@@ -558,11 +557,12 @@ public class NRTSuggester internal constructor(
         collector: TopSuggestDocsCollector,
     ) {
         val matcher = CharacterRunAutomaton(scorer.automaton)
-        val boost = scorer.completionWeight.currentBoost()
-        val ctx = scorer.completionWeight.currentContext()
         for (entry in sortedEntries) {
             if (!scorer.accept(entry.docId, acceptDocs)) continue
-            if (!matcher.run(entry.analyzed)) continue
+            val matchedPrefix = matchPrefixPath(matcher, entry.analyzed) ?: continue
+            scorer.completionWeight.applyMatch(matchedPrefix)
+            val boost = scorer.completionWeight.currentBoost()
+            val ctx = scorer.completionWeight.currentContext()
             val finalScore = scorer.score(entry.weight.toFloat(), boost)
             try {
                 collector.collect(entry.docId, entry.surface, ctx, finalScore)
@@ -570,6 +570,43 @@ public class NRTSuggester internal constructor(
                 break
             }
         }
+    }
+
+    private fun matchPrefixPath(matcher: CharacterRunAutomaton, analyzed: String): IntsRef? {
+        // Check UTF-8 byte transitions first (used by Prefix/Fuzzy/Context queries), then Unicode
+        // code-point transitions (used by RegExp/unicode-aware automata and Automata.makeString).
+        val utf8 = analyzed.encodeToByteArray()
+        var state = 0
+        if (matcher.isAccept(state)) return IntsRef(IntArray(0))
+        val bytePath = IntArray(utf8.size)
+        for (i in utf8.indices) {
+            val b = utf8[i].toInt() and 0xFF
+            bytePath[i] = b
+            state = matcher.step(state, b)
+            if (state == -1) break
+            if (matcher.isAccept(state)) return IntsRef(bytePath, 0, i + 1)
+        }
+        if (utf8.size != analyzed.length) {
+            state = 0
+            val cpPath = IntArray(analyzed.length)
+            var idx = 0
+            var count = 0
+            while (idx < analyzed.length) {
+                val hi = analyzed[idx]
+                val cp = if (hi.isHighSurrogate() && idx + 1 < analyzed.length && analyzed[idx + 1].isLowSurrogate()) {
+                    idx += 2
+                    0x10000 + ((hi.code - 0xD800) shl 10) + (analyzed[idx - 1].code - 0xDC00)
+                } else {
+                    idx++
+                    hi.code
+                }
+                cpPath[count++] = cp
+                state = matcher.step(state, cp)
+                if (state == -1) break
+                if (matcher.isAccept(state)) return IntsRef(cpPath, 0, count)
+            }
+        }
+        return null
     }
 
     /** Serializes this suggester onto [out]. */
@@ -752,12 +789,16 @@ public open class CompletionWeight(
     /** Underlying completion query evaluated by this weight. */
     public val completionQuery: CompletionQuery,
     private val automaton: Automaton,
-) : Weight(MatchAllDocsQuery) {
+) : Weight(completionQuery) {
     /** Returns the query [Automaton] matched against completion entries. */
     public fun getAutomaton(): Automaton = automaton
 
     /** Hook invoked when advancing across matched automaton paths. */
     protected open fun setNextMatch(@Suppress("UNUSED_PARAMETER") pathPrefix: IntsRef) {}
+
+    internal fun applyMatch(pathPrefix: IntsRef) {
+        setNextMatch(pathPrefix)
+    }
 
     /** Returns the boost multiplier applied to matched completions (`0f` if unboosted). */
     protected open fun boost(): Float = 0f
@@ -791,7 +832,7 @@ public open class CompletionWeight(
         }
     }
 
-    override fun isCacheable(context: LeafReaderContext): Boolean = true
+    override fun isCacheable(ctx: LeafReaderContext): Boolean = true
 
     override fun explain(context: LeafReaderContext, doc: Int): Explanation =
         Explanation.noMatch("CompletionWeight does not support per-document explain")

@@ -24,18 +24,27 @@ import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.UniformSplitTerm
 import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.UniformSplitTermsReader
 import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.UniformSplitTermsWriter
 import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.compareTo
+import com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit.deepCopy
 import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
 import com.oddlyclever.kucene.store.ByteBuffersDataOutput
 import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.DataOutput
 import com.oddlyclever.kucene.store.IndexInput
 import com.oddlyclever.kucene.store.IndexOutput
+import com.oddlyclever.kucene.store.InfoStream
 import com.oddlyclever.kucene.store.automaton.CompiledAutomaton
+import com.oddlyclever.kucene.store.index.BaseTermsEnum
+import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.FieldInfo
 import com.oddlyclever.kucene.store.index.FieldInfos
 import com.oddlyclever.kucene.store.index.Fields
+import com.oddlyclever.kucene.store.index.MappedMultiFields
+import com.oddlyclever.kucene.store.index.MergeState
+import com.oddlyclever.kucene.store.index.MultiFields
 import com.oddlyclever.kucene.store.index.PostingsEnum
+import com.oddlyclever.kucene.store.index.ReaderSlice
 import com.oddlyclever.kucene.store.index.SeekStatus
+import com.oddlyclever.kucene.store.index.SegmentInfo
 import com.oddlyclever.kucene.store.index.SegmentReadState
 import com.oddlyclever.kucene.store.index.SegmentWriteState
 import com.oddlyclever.kucene.store.index.TermState
@@ -43,8 +52,8 @@ import com.oddlyclever.kucene.store.index.TermsEnum
 
 // Ported from Apache Lucene 10.6.0 org.apache.lucene.codecs.uniformsplit.sharedterms (Apache License 2.0).
 // The `.stustb`/`.stustd` layout is byte-identical to Lucene's and is verified by two-way tests in jvmTest.
-// Segment merges use the generic FieldsConsumer merge path rather than Lucene's specialized
-// STUniformSplitTermsWriter.merge, which writes the same terms in the same order.
+// Single-pass shared-terms segment merging (`STMergingTermsEnum` + `STUniformSplitTermsWriter.merge`)
+// matches Lucene 10.6 and is verified by two-way merge parity tests in jvmTest.
 
 /** A field's term state within a shared-terms line, like Lucene's `FieldMetadataTermState`. */
 public data class FieldMetadataTermState(
@@ -401,6 +410,166 @@ public open class STUniformSplitTermsReader(
 }
 
 /**
+ * [MergeState] specialization carrying the per-segment [FieldsProducer] readers required by
+ * single-pass shared-terms merges in [STUniformSplitTermsWriter].
+ */
+public open class FieldsMergeState(
+    /** Source segment [FieldsProducer]s aligned index-for-index with [docMaps] and [fieldInfos]. */
+    public val fieldsProducers: Array<FieldsProducer>,
+    docMaps: Array<DocMap>,
+    segmentInfo: SegmentInfo,
+    mergeFieldInfos: FieldInfos?,
+    fieldInfos: Array<FieldInfos>,
+    liveDocs: Array<Bits?>,
+    maxDocs: IntArray,
+    infoStream: InfoStream = InfoStream.getDefault(),
+    needsIndexSort: Boolean = false,
+    abortCheck: (() -> Unit)? = null,
+) : MergeState(
+    docMaps = docMaps,
+    segmentInfo = segmentInfo,
+    mergeFieldInfos = mergeFieldInfos,
+    fieldInfos = fieldInfos,
+    liveDocs = liveDocs,
+    maxDocs = maxDocs,
+    infoStream = infoStream,
+    needsIndexSort = needsIndexSort,
+    abortCheck = abortCheck,
+)
+
+/**
+ * Combines [PostingsEnum]s for the same term in a single field across multiple segments during
+ * shared-terms segment merging, matching Apache Lucene's
+ * `org.apache.lucene.codecs.uniformsplit.sharedterms.STMergingTermsEnum`.
+ */
+public open class STMergingTermsEnum(
+    protected val fieldName: String,
+    numSegments: Int,
+) : BaseTermsEnum() {
+    protected val multiPostingsEnum: MultiSegmentsPostingsEnum = MultiSegmentsPostingsEnum(numSegments, true)
+    protected var currentTerm: BytesRef? = null
+
+    /**
+     * Resets this enum to [term] and its sorted per-segment [segmentPostings] list (ordered by
+     * ascending segment index).
+     */
+    public open fun reset(
+        term: BytesRef,
+        segmentPostings: List<STUniformSplitTermsWriter.SegmentPostings>,
+    ) {
+        this.currentTerm = term
+        multiPostingsEnum.reset(segmentPostings)
+    }
+
+    override fun next(): String? = throw UnsupportedOperationException()
+
+    override fun seekCeil(term: String): SeekStatus = throw UnsupportedOperationException()
+
+    override fun term(): String = checkNotNull(currentTerm).bytes.decodeToString(
+        checkNotNull(currentTerm).offset,
+        checkNotNull(currentTerm).offset + checkNotNull(currentTerm).length,
+    )
+
+    override fun termBytes(): ByteArray {
+        val t = checkNotNull(currentTerm)
+        return t.bytes.copyOfRange(t.offset, t.offset + t.length)
+    }
+
+    override fun docFreq(): Int = throw UnsupportedOperationException()
+
+    override fun totalTermFreq(): Long = throw UnsupportedOperationException()
+
+    override fun postings(flags: Int): PostingsEnum = postings(null, flags)
+
+    /** Returns a reusable [PostingsEnum] streaming remapped live postings across segments. */
+    public open fun postings(@Suppress("UNUSED_PARAMETER") reuse: PostingsEnum?, flags: Int): PostingsEnum {
+        multiPostingsEnum.setPostingFlags(flags)
+        return multiPostingsEnum
+    }
+
+    /**
+     * Concatenates per-segment [PostingsEnum] streams in ascending segment order while remapping
+     * document IDs through each segment's [MergeState.DocMap], matching Lucene's
+     * `STMergingTermsEnum.MultiSegmentsPostingsEnum`.
+     */
+    public open inner class MultiSegmentsPostingsEnum protected constructor(
+        numSegments: Int,
+    ) : PostingsEnum() {
+        internal constructor(numSegments: Int, @Suppress("UNUSED_PARAMETER") internalMarker: Boolean) : this(numSegments)
+
+        protected val reusablePostingsEnums: Array<PostingsEnum?> = arrayOfNulls(numSegments)
+        protected var segmentPostingsList: List<STUniformSplitTermsWriter.SegmentPostings>? = null
+        protected var segmentIndex: Int = -1
+        protected var postingsEnum: PostingsEnum? = null
+        protected var postingsEnumExhausted: Boolean = true
+        protected var docMap: MergeState.DocMap? = null
+        protected var currentDocId: Int = -1
+        protected var postingsFlags: Int = 0
+
+        /** Resets this enum to stream postings across [segmentPostingsList]. */
+        public fun reset(segmentPostingsList: List<STUniformSplitTermsWriter.SegmentPostings>) {
+            this.segmentPostingsList = segmentPostingsList
+            segmentIndex = -1
+            postingsEnumExhausted = true
+            currentDocId = -1
+        }
+
+        internal fun setPostingFlags(flags: Int) {
+            this.postingsFlags = flags
+        }
+
+        override fun freq(): Int = checkNotNull(postingsEnum).freq()
+
+        override fun nextPosition(): Int = checkNotNull(postingsEnum).nextPosition()
+
+        override fun startOffset(): Int = checkNotNull(postingsEnum).startOffset()
+
+        override fun endOffset(): Int = checkNotNull(postingsEnum).endOffset()
+
+        override fun payload(): ByteArray? = checkNotNull(postingsEnum).payload()
+
+        override fun docID(): Int = currentDocId
+
+        override fun nextDoc(): Int {
+            val list = checkNotNull(segmentPostingsList) { "reset not called" }
+            while (true) {
+                if (postingsEnumExhausted) {
+                    if (segmentIndex >= list.size - 1) {
+                        currentDocId = NO_MORE_DOCS
+                        return NO_MORE_DOCS
+                    }
+                    segmentIndex++
+                    val sp = list[segmentIndex]
+                    postingsEnum = acquirePostings(sp)
+                    postingsEnumExhausted = false
+                    docMap = sp.docMap
+                }
+                val rawDoc = checkNotNull(postingsEnum).nextDoc()
+                if (rawDoc == NO_MORE_DOCS) {
+                    postingsEnumExhausted = true
+                } else {
+                    val mapped = checkNotNull(docMap).get(rawDoc)
+                    if (mapped != -1) {
+                        currentDocId = mapped
+                        return mapped
+                    }
+                }
+            }
+        }
+
+        protected open fun acquirePostings(segmentPostings: STUniformSplitTermsWriter.SegmentPostings): PostingsEnum {
+            val pe = segmentPostings.getPostings(fieldName, reusablePostingsEnums[segmentPostings.segmentIndex], postingsFlags)
+            reusablePostingsEnums[segmentPostings.segmentIndex] = pe
+            return pe
+        }
+
+        override fun advance(target: Int): Int = throw UnsupportedOperationException()
+
+        override fun cost(): Long = 0L
+    }
+}
+
+/**
  * Writes a shared-terms UniformSplit dictionary, where a term occurring in several fields is stored
  * once with each field's state, like Lucene's `STUniformSplitTermsWriter`.
  */
@@ -415,25 +584,171 @@ public open class STUniformSplitTermsWriter(
     STUniformSplitPostingsFormat.NAME, STUniformSplitPostingsFormat.VERSION_CURRENT,
     STUniformSplitPostingsFormat.TERMS_BLOCKS_EXTENSION, STUniformSplitPostingsFormat.TERMS_DICTIONARY_EXTENSION,
 ) {
-    private class FieldTerms(val fieldMetadata: FieldMetadata, val termsEnum: TermsEnum) {
-        var term: ByteArray? = null
+    /**
+     * Per-segment term state, [STMergingBlockReader], and doc-ID remapper for one field/term pair
+     * during [merge], matching Lucene's `STUniformSplitTermsWriter.SegmentPostings`.
+     */
+    public class SegmentPostings(
+        public val segmentIndex: Int,
+        public val termState: BlockTermState,
+        public val mergingBlockReader: STMergingBlockReader,
+        public val docMap: MergeState.DocMap,
+    ) {
+        /** Opens a [PostingsEnum] for [fieldName] and [termState] using [flags]. */
+        public fun getPostings(fieldName: String, reuse: PostingsEnum?, flags: Int): PostingsEnum =
+            mergingBlockReader.postings(fieldName, termState, reuse, flags)
+    }
 
-        fun nextTerm(): Boolean {
-            term = if (termsEnum.next() == null) null else termsEnum.termBytes()
+    private sealed class TermIterator<T>(var term: BytesRef? = null) : Comparable<TermIterator<T>> {
+        abstract fun nextTerm(): Boolean
+
+        override fun compareTo(other: TermIterator<T>): Int {
+            val cmp = checkNotNull(term).compareTo(checkNotNull(other.term))
+            return if (cmp != 0) cmp else compareSecondary(other)
+        }
+
+        abstract fun compareSecondary(other: TermIterator<T>): Int
+    }
+
+    private open class FieldTerms(
+        val fieldMetadata: FieldMetadata,
+        val termsEnum: TermsEnum,
+    ) : TermIterator<FieldTerms>() {
+        override fun nextTerm(): Boolean {
+            term = if (termsEnum.next() == null) null else BytesRef(termsEnum.termBytes())
             return term != null
+        }
+
+        override fun compareSecondary(other: TermIterator<FieldTerms>): Int =
+            checkNotNull(fieldMetadata.fieldInfo).number.compareTo(
+                checkNotNull((other as FieldTerms).fieldMetadata.fieldInfo).number,
+            )
+    }
+
+    private class MergingFieldTerms(
+        fieldMetadata: FieldMetadata,
+        private val mergingTermsEnum: STMergingTermsEnum,
+    ) : FieldTerms(fieldMetadata, mergingTermsEnum) {
+        fun resetIterator(term: BytesRef, segmentPostingsList: List<SegmentPostings>) {
+            this.term = term
+            mergingTermsEnum.reset(term, segmentPostingsList)
         }
     }
 
-    private fun compare(a: FieldTerms, b: FieldTerms): Int {
-        val ta = checkNotNull(a.term)
-        val tb = checkNotNull(b.term)
-        val c = BytesRef(ta).compareTo(BytesRef(tb))
-        return if (c != 0) c else checkNotNull(a.fieldMetadata.fieldInfo).number.compareTo(checkNotNull(b.fieldMetadata.fieldInfo).number)
+    private class SegmentTerms(
+        val segmentIndex: Int,
+        val mergingBlockReader: STMergingBlockReader,
+        val docMap: MergeState.DocMap,
+    ) : TermIterator<SegmentTerms>() {
+        val fieldTermStatesMap: MutableMap<String, BlockTermState> = LinkedHashMap()
+
+        override fun nextTerm(): Boolean {
+            val next = mergingBlockReader.nextBytes()
+            if (next == null) {
+                term = null
+                return false
+            }
+            term = next.deepCopy()
+            mergingBlockReader.readFieldTermStatesMap(fieldTermStatesMap)
+            return true
+        }
+
+        override fun compareSecondary(other: TermIterator<SegmentTerms>): Int =
+            segmentIndex.compareTo((other as SegmentTerms).segmentIndex)
     }
 
     override fun write(fields: Fields, norms: NormsProducer?) {
+        writeSegment { blockWriter, dictionaryBuilder ->
+            writeSingleSegment(fields, norms, blockWriter, dictionaryBuilder)
+        }
+    }
+
+    override fun merge(mergeState: MergeState, norms: NormsProducer?) {
+        if (mergeState is FieldsMergeState) {
+            merge(mergeState, mergeState.fieldsProducers, norms)
+        } else {
+            super.merge(mergeState, norms)
+        }
+    }
+
+    /**
+     * Merges multiple segments described by [mergeState] and [fieldsProducers] into this writer.
+     *
+     * Uses single-pass shared-terms merging when all non-empty segments expose [STUniformSplitTerms]
+     * and [MergeState.needsIndexSort] is `false`; otherwise falls back to merging via [write].
+     */
+    public open fun merge(
+        mergeState: MergeState,
+        fieldsProducers: Array<FieldsProducer>,
+        norms: NormsProducer?,
+    ) {
+        if (mergeState.needsIndexSort) {
+            fallbackMerge(mergeState, fieldsProducers, norms)
+            return
+        }
+        val segmentTermsList = ArrayList<SegmentTerms>(fieldsProducers.size)
+        for (segmentIndex in fieldsProducers.indices) {
+            val producer = fieldsProducers[segmentIndex]
+            for (fieldInfo in mergeState.fieldInfos[segmentIndex]) {
+                val terms = producer.terms(fieldInfo.name) ?: continue
+                if (terms !is STUniformSplitTerms) {
+                    fallbackMerge(mergeState, fieldsProducers, norms)
+                    return
+                }
+                segmentTermsList.add(
+                    SegmentTerms(segmentIndex, terms.createMergingBlockReader(), mergeState.docMaps[segmentIndex]),
+                )
+                break
+            }
+        }
+        writeSegment { blockWriter, dictionaryBuilder ->
+            mergeSegments(mergeState, fieldsProducers.size, norms, segmentTermsList, blockWriter, dictionaryBuilder)
+        }
+    }
+
+    private fun fallbackMerge(
+        mergeState: MergeState,
+        fieldsProducers: Array<FieldsProducer>,
+        norms: NormsProducer?,
+    ) {
+        var docBase = 0
+        val subs = Array<Fields>(fieldsProducers.size) { i -> fieldsProducers[i] }
+        val slices = Array(fieldsProducers.size) { i ->
+            val max = mergeState.maxDocs[i]
+            val slice = ReaderSlice(docBase, max, i)
+            docBase += max
+            slice
+        }
+        val mergedFields = MappedMultiFields(mergeState, MultiFields(subs, slices))
+        write(mergedFields, norms)
+    }
+
+    private inline fun writeSegment(
+        body: (STBlockWriter, IndexDictionary.Builder) -> List<FieldMetadata>,
+    ) {
         val blockWriter = STBlockWriter(blockOutput, targetNumBlockLines, deltaNumLines, blockEncoder)
         val dictionaryBuilder = FSTDictionary.Builder()
+        val fieldMetadataList = body(blockWriter, dictionaryBuilder)
+        blockWriter.finishLastBlock(dictionaryBuilder)
+        val fieldsOutput = ByteBuffersDataOutput()
+        var fieldsNumber = 0
+        for (fm in fieldMetadataList) {
+            if (fm.numTerms > 0) {
+                fieldMetadataWriter.write(fieldsOutput, fm)
+                fieldsNumber++
+            }
+        }
+        writeFieldsMetadata(fieldsNumber, fieldsOutput)
+        if (fieldsNumber > 0) writeDictionary(dictionaryBuilder)
+        CodecUtil.writeFooter(dictionaryOutput)
+    }
+
+    private fun writeSingleSegment(
+        fields: Fields,
+        norms: NormsProducer?,
+        blockWriter: STBlockWriter,
+        dictionaryBuilder: IndexDictionary.Builder,
+    ): List<FieldMetadata> {
         val fieldMetadataList = ArrayList<FieldMetadata>()
         for (name in fields.toList().sorted()) {
             val fieldInfo: FieldInfo = fieldInfos.fieldInfo(name) ?: continue
@@ -447,45 +762,112 @@ public open class STUniformSplitTermsWriter(
             val ft = FieldTerms(fm, terms.iterator())
             if (ft.nextTerm()) queue.add(ft)
         }
-        val grouped = ArrayList<FieldTerms>()
-        val termStates = ArrayList<FieldMetadataTermState>()
+        val grouped = ArrayList<FieldTerms>(queue.size)
+        val termStates = ArrayList<FieldMetadataTermState>(queue.size)
         while (queue.isNotEmpty()) {
-            val top = queue.minWith(::compare)
+            val top = queue.min()
             queue.remove(top)
-            val termBytes = checkNotNull(top.term).copyOf()
-            val term = BytesRef(termBytes)
-            grouped.clear()
-            grouped.add(top)
-            while (queue.isNotEmpty()) {
-                val next = queue.minWith(::compare)
-                if (BytesRef(checkNotNull(next.term)).compareTo(term) != 0) break
-                grouped.add(next)
-                queue.remove(next)
-            }
-            termStates.clear()
-            for (ft in grouped) {
-                postingsWriter.setField(checkNotNull(ft.fieldMetadata.fieldInfo))
-                val blockTermState = writePostingLine(termBytes, ft.termsEnum, ft.fieldMetadata, norms)
-                if (blockTermState != null) {
-                    ft.fieldMetadata.lastTerm = term
-                    termStates.add(FieldMetadataTermState(ft.fieldMetadata, blockTermState))
-                }
-            }
+            val term = checkNotNull(top.term).deepCopy()
+            groupByTerm(queue, top, grouped)
+            writePostingLines(term, grouped, norms, termStates)
             blockWriter.addLine(term, termStates, dictionaryBuilder)
             for (ft in grouped) if (ft.nextTerm()) queue.add(ft)
         }
-        blockWriter.finishLastBlock(dictionaryBuilder)
-        val fieldsOutput = ByteBuffersDataOutput()
-        var fieldsNumber = 0
+        return fieldMetadataList
+    }
+
+    private fun mergeSegments(
+        mergeState: MergeState,
+        numSegments: Int,
+        norms: NormsProducer?,
+        segmentTermsList: List<SegmentTerms>,
+        blockWriter: STBlockWriter,
+        dictionaryBuilder: IndexDictionary.Builder,
+    ): List<FieldMetadata> {
+        val targetFieldInfos = checkNotNull(mergeState.mergeFieldInfos) { "mergeFieldInfos must be set" }
+        val targetMaxDoc = mergeState.segmentInfo.maxDoc
+        val fieldMetadataList = ArrayList<FieldMetadata>()
+        for (fi in targetFieldInfos) {
+            val fm = FieldMetadata(fi, targetMaxDoc)
+            fm.dictionaryStartFP = dictionaryOutput.filePointer
+            fieldMetadataList.add(fm)
+        }
+        val fieldTermsMap = LinkedHashMap<String, MergingFieldTerms>(fieldMetadataList.size)
         for (fm in fieldMetadataList) {
-            if (fm.numTerms > 0) {
-                fieldMetadataWriter.write(fieldsOutput, fm)
-                fieldsNumber++
+            val fi = checkNotNull(fm.fieldInfo)
+            fieldTermsMap[fi.name] = MergingFieldTerms(fm, STMergingTermsEnum(fi.name, numSegments))
+        }
+        val segmentTermsQueue = ArrayList<SegmentTerms>(segmentTermsList.size)
+        for (st in segmentTermsList) {
+            if (st.nextTerm()) segmentTermsQueue.add(st)
+        }
+        val groupedSegmentTerms = ArrayList<SegmentTerms>(segmentTermsQueue.size)
+        val fieldPostingsMap = LinkedHashMap<String, ArrayList<SegmentPostings>>()
+        val groupedFieldTerms = ArrayList<MergingFieldTerms>(fieldMetadataList.size)
+        val termStates = ArrayList<FieldMetadataTermState>(fieldMetadataList.size)
+
+        while (segmentTermsQueue.isNotEmpty()) {
+            val top = segmentTermsQueue.min()
+            segmentTermsQueue.remove(top)
+            val term = checkNotNull(top.term).deepCopy()
+            groupByTerm(segmentTermsQueue, top, groupedSegmentTerms)
+
+            fieldPostingsMap.clear()
+            for (st in groupedSegmentTerms) {
+                for ((fieldName, state) in st.fieldTermStatesMap) {
+                    fieldPostingsMap
+                        .getOrPut(fieldName) { ArrayList(groupedSegmentTerms.size) }
+                        .add(SegmentPostings(st.segmentIndex, state, st.mergingBlockReader, st.docMap))
+                }
+            }
+
+            groupedFieldTerms.clear()
+            for ((fieldName, segmentPostingsList) in fieldPostingsMap) {
+                val fieldTerms = fieldTermsMap[fieldName] ?: continue
+                fieldTerms.resetIterator(term, segmentPostingsList)
+                groupedFieldTerms.add(fieldTerms)
+            }
+            groupedFieldTerms.sortBy { checkNotNull(it.fieldMetadata.fieldInfo).number }
+
+            writePostingLines(term, groupedFieldTerms, norms, termStates)
+            blockWriter.addLine(term, termStates, dictionaryBuilder)
+            for (st in groupedSegmentTerms) if (st.nextTerm()) segmentTermsQueue.add(st)
+        }
+        return fieldMetadataList
+    }
+
+    private fun <T : TermIterator<T>> groupByTerm(
+        queue: MutableList<T>,
+        top: T,
+        grouped: MutableList<T>,
+    ) {
+        grouped.clear()
+        grouped.add(top)
+        val topTerm = checkNotNull(top.term)
+        while (queue.isNotEmpty()) {
+            val next = queue.min()
+            if (topTerm.compareTo(checkNotNull(next.term)) != 0) break
+            grouped.add(next)
+            queue.remove(next)
+        }
+    }
+
+    private fun writePostingLines(
+        term: BytesRef,
+        grouped: List<FieldTerms>,
+        norms: NormsProducer?,
+        termStates: MutableList<FieldMetadataTermState>,
+    ) {
+        val termBytes = term.bytes.copyOfRange(term.offset, term.offset + term.length)
+        termStates.clear()
+        for (ft in grouped) {
+            postingsWriter.setField(checkNotNull(ft.fieldMetadata.fieldInfo))
+            val blockTermState = writePostingLine(termBytes, ft.termsEnum, ft.fieldMetadata, norms)
+            if (blockTermState != null) {
+                ft.fieldMetadata.lastTerm = term
+                termStates.add(FieldMetadataTermState(ft.fieldMetadata, blockTermState))
             }
         }
-        writeFieldsMetadata(fieldsNumber, fieldsOutput)
-        if (fieldsNumber > 0) writeDictionary(dictionaryBuilder)
-        CodecUtil.writeFooter(dictionaryOutput)
     }
 }
 

@@ -10,6 +10,7 @@ import com.oddlyclever.kucene.compat.lucene.codecs.NormsProducer
 import com.oddlyclever.kucene.compat.lucene.codecs.PostingsFormat
 import com.oddlyclever.kucene.compat.lucene.codecs.PostingsReaderBase
 import com.oddlyclever.kucene.compat.lucene.codecs.PostingsWriterBase
+import com.oddlyclever.kucene.compat.lucene.BytesRefBuilder
 import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
 import com.oddlyclever.kucene.compat.lucene.fst.BytesRefFstEnum
 import com.oddlyclever.kucene.compat.lucene.fst.Fst
@@ -517,8 +518,81 @@ public open class DeltaBaseTermStateSerializer {
         private const val RAM_USAGE: Long = 40L
 
         /** Estimated heap usage of [termState]. */
-        public fun ramBytesUsed(termState: TermState): Long = if (termState is Lucene104BlockTermState) 96L else 48L
+        public fun ramBytesUsed(termState: TermState): Long = if (termState is Lucene104BlockTermState) 80L else 48L
     }
+}
+
+/**
+ * Utility helpers estimating heap usage for UniformSplit dictionary structures, matching Apache
+ * Lucene's `org.apache.lucene.codecs.uniformsplit.RamUsageUtil`.
+ */
+public object RamUsageUtil {
+    private val BYTES_REF_BASE_RAM_USAGE: Long =
+        RamUsageEstimator.alignObjectSize(
+            RamUsageEstimator.NUM_BYTES_OBJECT_HEADER.toLong() +
+                RamUsageEstimator.NUM_BYTES_OBJECT_REF.toLong() +
+                2 * Int.SIZE_BYTES,
+        )
+    private val BYTES_REF_BUILDER_BASE_RAM_USAGE: Long =
+        RamUsageEstimator.alignObjectSize(
+            RamUsageEstimator.NUM_BYTES_OBJECT_HEADER.toLong() +
+                RamUsageEstimator.NUM_BYTES_OBJECT_REF.toLong(),
+        )
+    private val HASH_MAP_BASE_RAM_USAGE: Long =
+        RamUsageEstimator.alignObjectSize(
+            RamUsageEstimator.NUM_BYTES_OBJECT_HEADER.toLong() +
+                4L * RamUsageEstimator.NUM_BYTES_OBJECT_REF +
+                3L * Int.SIZE_BYTES +
+                Float.SIZE_BYTES,
+        )
+    private val HASH_MAP_ENTRY_BASE_RAM_USAGE: Long =
+        RamUsageEstimator.alignObjectSize(
+            RamUsageEstimator.NUM_BYTES_OBJECT_HEADER.toLong() +
+                Int.SIZE_BYTES +
+                3L * RamUsageEstimator.NUM_BYTES_OBJECT_REF,
+        )
+    private val UNMODIFIABLE_ARRAY_LIST_BASE_RAM_USAGE: Long =
+        RamUsageEstimator.alignObjectSize(
+            RamUsageEstimator.NUM_BYTES_OBJECT_HEADER.toLong() +
+                2L * RamUsageEstimator.NUM_BYTES_OBJECT_REF,
+        ) + RamUsageEstimator.alignObjectSize(
+            RamUsageEstimator.NUM_BYTES_OBJECT_HEADER.toLong() +
+                RamUsageEstimator.NUM_BYTES_OBJECT_REF.toLong() +
+                2L * Int.SIZE_BYTES,
+        )
+
+    /** Returns estimated shallow + backing-array heap bytes used by [bytesRef]. */
+    public fun ramBytesUsed(bytesRef: BytesRef): Long =
+        BYTES_REF_BASE_RAM_USAGE + RamUsageEstimator.sizeOf(bytesRef.bytes)
+
+    /** Returns estimated shallow + buffered heap bytes used by [bytesRefBuilder]. */
+    public fun ramBytesUsed(bytesRefBuilder: BytesRefBuilder): Long =
+        BYTES_REF_BUILDER_BASE_RAM_USAGE + ramBytesUsed(bytesRefBuilder.get())
+
+    /** Returns estimated heap bytes used by [termState]. */
+    public fun ramBytesUsed(termState: TermState): Long =
+        DeltaBaseTermStateSerializer.ramBytesUsed(termState)
+
+    /** Returns aligned heap size of a `ByteArray` of [length] bytes. */
+    public fun ramBytesUsedByByteArrayOfLength(length: Int): Long =
+        RamUsageEstimator.alignObjectSize(RamUsageEstimator.NUM_BYTES_ARRAY_HEADER.toLong() + length.toLong())
+
+    /** Returns estimated heap bytes for a hash map holding [size] entries. */
+    public fun ramBytesUsedByHashMapOfSize(size: Int): Long =
+        HASH_MAP_BASE_RAM_USAGE +
+            ramBytesUsedByObjectArrayOfLength((size / 0.6).toInt()) +
+            HASH_MAP_ENTRY_BASE_RAM_USAGE * size
+
+    /** Returns estimated heap bytes for an unmodifiable list backed by an array of [size]. */
+    public fun ramBytesUsedByUnmodifiableArrayListOfSize(size: Int): Long =
+        UNMODIFIABLE_ARRAY_LIST_BASE_RAM_USAGE + ramBytesUsedByObjectArrayOfLength(size)
+
+    /** Returns aligned heap size of an object-reference array of [length] slots. */
+    public fun ramBytesUsedByObjectArrayOfLength(length: Int): Long =
+        RamUsageEstimator.alignObjectSize(
+            RamUsageEstimator.NUM_BYTES_ARRAY_HEADER.toLong() +
+                RamUsageEstimator.NUM_BYTES_OBJECT_REF.toLong() * length,
+        )
 }
 
 /** Per-field statistics and block pointers, like Lucene's `FieldMetadata`. */

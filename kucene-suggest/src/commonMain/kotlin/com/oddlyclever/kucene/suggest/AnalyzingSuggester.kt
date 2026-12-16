@@ -305,6 +305,14 @@ public open class AnalyzingSuggester(
         return true
     }
 
+    /**
+     * Returns the weight associated with [key], or throws [UnsupportedOperationException] matching
+     * Apache Lucene's `AnalyzingSuggester.get`.
+     */
+    public open fun get(@Suppress("UNUSED_PARAMETER") key: CharSequence): Any? {
+        throw UnsupportedOperationException()
+    }
+
     internal open fun isUnicodeAware(): Boolean = false
 
     internal open fun collectFullPrefixPaths(

@@ -115,6 +115,12 @@ public class OrdinalMappingLeafReader(
 
     override fun vectorGraph(field: String): VectorGraph? = delegate.vectorGraph(field)
 
+    /** Returns `null` because remapped ordinals invalidate per-segment cache keys (matching Lucene). */
+    public fun getCoreCacheHelper(): Any? = null
+
+    /** Returns `null` because remapped ordinals invalidate per-segment cache keys (matching Lucene). */
+    public fun getReaderCacheHelper(): Any? = null
+
     override fun close() {
         delegate.close()
     }
@@ -195,7 +201,24 @@ public class SearcherTaxonomyManager private constructor(
     public data class ReaderAndTaxonomy(
         public val indexReader: Lucene10IndexReader,
         public val taxonomyReader: DirectoryTaxonomyReader,
-    )
+    ) {
+        /** Converts this pair to its Lucene-named [SearcherAndTaxonomy] view. */
+        public fun toSearcherAndTaxonomy(): SearcherAndTaxonomy =
+            SearcherAndTaxonomy(indexReader, taxonomyReader)
+    }
+
+    /**
+     * Lucene-named counterpart to [ReaderAndTaxonomy], matching Apache Lucene's
+     * `SearcherTaxonomyManager.SearcherAndTaxonomy`.
+     */
+    public data class SearcherAndTaxonomy(
+        public val indexReader: Lucene10IndexReader,
+        public val taxonomyReader: DirectoryTaxonomyReader,
+    ) {
+        /** Converts this view back to [ReaderAndTaxonomy]. */
+        public fun toReaderAndTaxonomy(): ReaderAndTaxonomy =
+            ReaderAndTaxonomy(indexReader, taxonomyReader)
+    }
 
     private class ManagedEntry(
         val pair: ReaderAndTaxonomy,

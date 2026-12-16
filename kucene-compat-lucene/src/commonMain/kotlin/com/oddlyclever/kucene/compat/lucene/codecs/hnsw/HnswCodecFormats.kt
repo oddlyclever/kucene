@@ -189,7 +189,7 @@ public open class DefaultFlatVectorScorer : FlatVectorsScorer {
                     for (i in a.indices) {
                         dot += a[i].toInt() * b[i].toInt()
                     }
-                    0.5f + dot.toFloat() / (a.size * 127f * 127f * 2f)
+                    0.5f + dot.toFloat() / (a.size * (1 shl 15)).toFloat()
                 }
                 VectorSimilarityKind.COSINE -> {
                     var dot = 0.0

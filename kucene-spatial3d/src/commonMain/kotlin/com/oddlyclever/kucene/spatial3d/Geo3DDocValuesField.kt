@@ -29,10 +29,77 @@ import kotlin.jvm.JvmOverloads
 import kotlin.math.min
 
 /**
- * 21-bit packed 3D doc-value encoding and distance [SortField] builders matching Apache Lucene's
- * `Geo3DDocValuesField`.
+ * An indexed per-document 3D location field and factory for 21-bit packed doc-value encoding and
+ * distance [SortField] builders, matching Apache Lucene's `org.apache.lucene.spatial3d.Geo3DDocValuesField`.
  */
-public object Geo3DDocValuesField {
+public class Geo3DDocValuesField private constructor(
+    /** Field name. */
+    public val name: String,
+    /** [PlanetModel] used to encode and decode 3D coordinates for this field. */
+    public val planetModel: PlanetModel,
+    initialValue: Long,
+) {
+    /** Current 64-bit packed `(x, y, z)` doc value. */
+    public var encodedValue: Long = initialValue
+        private set
+
+    /**
+     * Creates a new [Geo3DDocValuesField] with the specified [point] on [planetModel].
+     *
+     * @throws IllegalArgumentException if [point] coordinates are out of bounds for [planetModel].
+     */
+    @JvmOverloads
+    public constructor(
+        name: String,
+        point: GeoPoint,
+        planetModel: PlanetModel = PlanetModel.WGS84,
+    ) : this(name, planetModel, planetModel.docValueEncoder.encodePoint(point))
+
+    /**
+     * Creates a new [Geo3DDocValuesField] with the specified `(x, y, z)` coordinates on [planetModel].
+     *
+     * @throws IllegalArgumentException if `x`, `y`, or `z` are out of bounds for [planetModel].
+     */
+    @JvmOverloads
+    public constructor(
+        name: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        planetModel: PlanetModel = PlanetModel.WGS84,
+    ) : this(name, planetModel, planetModel.docValueEncoder.encodePoint(x, y, z))
+
+    /**
+     * Updates this field's encoded location to [point] on [planetModel].
+     *
+     * @throws IllegalArgumentException if [point] coordinates are out of bounds for [planetModel].
+     */
+    public fun setLocationValue(point: GeoPoint) {
+        encodedValue = planetModel.docValueEncoder.encodePoint(point)
+    }
+
+    /**
+     * Updates this field's encoded location to `(x, y, z)` on [planetModel].
+     *
+     * @throws IllegalArgumentException if `x`, `y`, or `z` are out of bounds for [planetModel].
+     */
+    public fun setLocationValue(x: Double, y: Double, z: Double) {
+        encodedValue = planetModel.docValueEncoder.encodePoint(x, y, z)
+    }
+
+    /** Returns a [SortedNumericDocValuesField] holding this field's current [encodedValue]. */
+    public fun toDocValuesField(): SortedNumericDocValuesField =
+        SortedNumericDocValuesField(name, encodedValue)
+
+    override fun toString(): String {
+        val encoder = planetModel.docValueEncoder
+        val x = encoder.decodeXValue(encodedValue)
+        val y = encoder.decodeYValue(encodedValue)
+        val z = encoder.decodeZValue(encodedValue)
+        return "Geo3DDocValuesField <$name:$x,$y,$z>"
+    }
+
+    public companion object {
     /**
      * Create a [SortedNumericDocValuesField] named [name] encoding [point] in 21-bit packed XYZ
      * coordinates on [planetModel].
@@ -316,5 +383,6 @@ public object Geo3DDocValuesField {
             minDist = min(minDist, d)
         }
         return minDist * planetModel.meanRadius
+    }
     }
 }

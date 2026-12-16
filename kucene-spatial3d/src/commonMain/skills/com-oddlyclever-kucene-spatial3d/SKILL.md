@@ -43,7 +43,7 @@ val inPolygon: Query = Geo3DPoint.newPolygonQuery("location", PlanetModel.WGS84,
 
 ## What moved, and what it used to be called
 
-This is the first release. Packages are `com.oddlyclever.kucene.spatial3d` and `com.oddlyclever.kucene.spatial3d.geom`, not `org.apache.lucene.spatial3d`. Flat-earth latitude/longitude points (`LatLonPoint`-style queries) are in `com.oddlyclever:kucene-core`.
+This is the first release. Packages are `com.oddlyclever.kucene.spatial3d` and `com.oddlyclever.kucene.spatial3d.geom`, not `org.apache.lucene.spatial3d`. `Geo3DDocValuesField` supports both stateful instances (`setLocationValue`, `toDocValuesField`) and static factories/distance sorts, and `SerializableObject` provides `writeClass`, `writeHomogeneousArray`, `readHomogeneousArray`, and `readHeterogeneousArray` alongside `writeObject`/`readObject`. Flat-earth latitude/longitude points (`LatLonPoint`-style queries) are in `com.oddlyclever:kucene-core`.
 
 ## What it is not for
 

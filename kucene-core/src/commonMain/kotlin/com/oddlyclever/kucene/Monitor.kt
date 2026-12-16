@@ -2,12 +2,15 @@ package com.oddlyclever.kucene
 
 import com.oddlyclever.kucene.store.ByteArrayDataInput
 import com.oddlyclever.kucene.store.ByteArrayDataOutput
+import com.oddlyclever.kucene.store.ByteBuffersDirectory
+import com.oddlyclever.kucene.store.Directory
 import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln1p
+import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
 
 private fun f32(x: Float): Float = Float.fromBits(x.toRawBits())
@@ -309,6 +312,9 @@ public interface CustomQueryHandler {
 
     /** Transforms document [terms] for [field] before matching against the presearcher index. */
     public fun wrapTerms(field: String, terms: List<String>): List<String> = terms
+
+    /** Wraps document [input] token stream for [field] before indexing terms into the presearcher. */
+    public fun wrapTermStream(field: String, input: TokenStream): TokenStream = input
 }
 
 /**
@@ -328,6 +334,11 @@ public class RegexpQueryHandler(
         wildcardToken = DEFAULT_WILDCARD_TOKEN,
         excludedFields = emptySet(),
     )
+
+    override fun wrapTermStream(field: String, input: TokenStream): TokenStream {
+        if (field in excludedFields) return input
+        return SuffixingNGramTokenStream(input, ngramSuffix, wildcardToken, maxTokenSize)
+    }
 
     override fun wrapTerms(field: String, terms: List<String>): List<String> {
         if (field in excludedFields) return terms
@@ -607,6 +618,9 @@ public abstract class Presearcher {
  *
  * Documents containing values in any of [filterFields] are checked only against registered
  * [MonitorQuery] instances whose [MonitorQuery.metadata] carries matching field-value entries.
+ *
+ * Kucene intentionally omits Lucene's protected `TermFilteredPresearcher.BytesRefHashIterator`
+ * because incoming document terms are accumulated in Kotlin string sets rather than a `BytesRefHash`.
  */
 public open class TermFilteredPresearcher(
     protected val weightor: TermWeightor = DEFAULT_WEIGHTOR,
@@ -1533,12 +1547,82 @@ public class PresearcherMatches<T : QueryMatch> internal constructor(
 /**
  * Configuration options for [Monitor], matching Lucene's `MonitorConfiguration`.
  */
+/**
+ * Configuration settings for a [Monitor], matching Lucene's `MonitorConfiguration`.
+ *
+ * `setIndexPath(java.nio.file.Path, ...)` (JVM-only `Path`/`FSDirectory`) and `buildIndexWriter()`
+ * (`Monitor` indexes candidate queries using `InMemoryIndex` rather than a file-based Lucene
+ * `IndexWriter`) are intentionally omitted on pure Kotlin Multiplatform; use [setDirectoryProvider]
+ * to configure storage providers.
+ */
 public class MonitorConfiguration(
     /** [QueryDecomposer] used when registering queries. */
     public var queryDecomposer: QueryDecomposer = QueryDecomposer(),
     /** Minimum candidate query execution time in nanoseconds before recording into [SlowLog]. */
     public var slowLogLimitNs: Long = Long.MAX_VALUE,
-)
+) {
+    private var queryUpdateBufferSize: Int = 5000
+    private var purgeFrequency: Long = 5L
+    private var purgeFrequencyUnits: DurationUnit = DurationUnit.MINUTES
+    private var querySerializer: MonitorQuerySerializer? = null
+    private var readOnly: Boolean = false
+    private var directoryProvider: () -> Directory = { ByteBuffersDirectory() }
+
+    /** Returns whether the monitor is read-only. */
+    public fun isReadOnly(): Boolean = readOnly
+
+    /** Returns the configured directory supplier. */
+    public fun getDirectoryProvider(): () -> Directory = directoryProvider
+
+    /** Configures a custom [directoryProvider], [serializer], and [readOnly] flag, returning `this`. */
+    public fun setDirectoryProvider(
+        directoryProvider: () -> Directory,
+        serializer: MonitorQuerySerializer?,
+        readOnly: Boolean,
+    ): MonitorConfiguration {
+        this.directoryProvider = directoryProvider
+        this.querySerializer = serializer
+        this.readOnly = readOnly
+        return this
+    }
+
+    /** Configures a custom [directoryProvider] and [serializer], returning `this`. */
+    public fun setDirectoryProvider(
+        directoryProvider: () -> Directory,
+        serializer: MonitorQuerySerializer?,
+    ): MonitorConfiguration {
+        this.directoryProvider = directoryProvider
+        this.querySerializer = serializer
+        return this
+    }
+
+    /** Returns the configured [MonitorQuerySerializer], or `null` when none is set. */
+    public fun getQuerySerializer(): MonitorQuerySerializer? = querySerializer
+
+    /** Sets the background cache purge frequency and units, returning `this`. */
+    public fun setPurgeFrequency(frequency: Long, units: DurationUnit): MonitorConfiguration {
+        require(frequency >= 0L) { "purgeFrequency must be >= 0 (got: $frequency)" }
+        this.purgeFrequency = frequency
+        this.purgeFrequencyUnits = units
+        return this
+    }
+
+    /** Returns the cache purge frequency value. */
+    public fun getPurgeFrequency(): Long = purgeFrequency
+
+    /** Returns the cache purge frequency time units. */
+    public fun getPurgeFrequencyUnits(): DurationUnit = purgeFrequencyUnits
+
+    /** Sets [queryUpdateBufferSize] and returns `this`. */
+    public fun setQueryUpdateBufferSize(size: Int): MonitorConfiguration {
+        require(size > 0) { "queryUpdateBufferSize must be > 0 (got: $size)" }
+        this.queryUpdateBufferSize = size
+        return this
+    }
+
+    /** Returns [queryUpdateBufferSize]. */
+    public fun getQueryUpdateBufferSize(): Int = queryUpdateBufferSize
+}
 
 /**
  * Serializes and deserializes [MonitorQuery] instances into wire-compatible byte arrays,
@@ -1597,6 +1681,36 @@ public interface MonitorQuerySerializer {
 public fun interface QueryTimeListener {
     /** Reports that query [queryId] took [timeInNanos] nanoseconds to evaluate on a batch. */
     public fun logQueryTime(queryId: String, timeInNanos: Long)
+
+    public companion object {
+        /**
+         * Wraps [factory] so every candidate query evaluated by its [CandidateMatcher] records
+         * execution time in nanoseconds to [listener], matching `QueryTimeListener.timingMatcher`.
+         */
+        public fun <T : QueryMatch> timingMatcher(
+            factory: MatcherFactory<T>,
+            listener: QueryTimeListener,
+        ): MatcherFactory<T> = MatcherFactory { searcher ->
+            val delegate = factory.createMatcher(searcher)
+            object : CandidateMatcher<T>(searcher) {
+                override fun matchQuery(
+                    queryId: String,
+                    matchQuery: Query,
+                    metadata: Map<String, String>,
+                ) {
+                    val mark = TimeSource.Monotonic.markNow()
+                    delegate.matchQuery(queryId, matchQuery, metadata)
+                    listener.logQueryTime(queryId, mark.elapsedNow().inWholeNanoseconds)
+                }
+
+                override fun resolve(match1: T, match2: T): T = delegate.resolve(match1, match2)
+
+                override fun doFinish() {
+                    copyMatches(delegate)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -1612,6 +1726,12 @@ public interface MonitorUpdateListener {
 
     /** Called after the monitor is cleared. */
     public fun afterClear() {}
+
+    /** Called after the monitor's query cache has been purged via [Monitor.purgeCache]. */
+    public fun onPurge() {}
+
+    /** Called if purging the monitor's query cache fails with error [t]. */
+    public fun onPurgeError(t: Throwable) {}
 }
 
 /**
@@ -1621,12 +1741,26 @@ public interface MonitorUpdateListener {
  * Incoming single documents are indexed via [MemoryIndex]; multi-document batches use
  * [InMemoryIndex]. A [Presearcher] extracts representative query terms into an internal inverted
  * index so only candidate queries sharing terms with an incoming batch are executed.
+ *
+ * Kucene intentionally omits Lucene's package-internal `QueryIndex.DataValues` and
+ * `QueryIndex.QueryCollector` types because presearcher candidate matching runs directly over an
+ * `InMemoryIndex` rather than a custom two-phase `QueryIndex` collector.
  */
 public class Monitor(
     private val analyzer: Analyzer = StandardAnalyzer,
     public val presearcher: Presearcher = TermFilteredPresearcher(),
     private val configuration: MonitorConfiguration = MonitorConfiguration(),
 ) : AutoCloseable {
+
+    /**
+     * Statistics describing the [Monitor]'s query index and cache, matching Lucene's
+     * `Monitor.QueryCacheStats`.
+     */
+    public data class QueryCacheStats(
+        public val queries: Int,
+        public val cachedQueries: Int,
+        public val lastPurged: Long,
+    )
 
     private data class QueryCacheEntry(
         val queryId: String,
@@ -1640,6 +1774,8 @@ public class Monitor(
     private val indexedTerms = HashMap<String, MutableSet<String>>()
     private val listeners = ArrayList<MonitorUpdateListener>()
     private val queryTimeListeners = ArrayList<QueryTimeListener>()
+    private val createdMark = TimeSource.Monotonic.markNow()
+    private var lastPurged: Long = -1L
 
     private val keywordAnalyzer = Analyzer { _, text ->
         if (text.isEmpty()) emptyList() else listOf(Token(text, position = 0, startOffset = 0, endOffset = text.length))
@@ -1659,8 +1795,31 @@ public class Monitor(
         queryTimeListeners.add(listener)
     }
 
+    /** Returns current [QueryCacheStats] for this monitor's internal query index and cache. */
+    public fun getQueryCacheStats(): QueryCacheStats =
+        QueryCacheStats(queries = cacheEntries.size, cachedQueries = cacheEntries.size, lastPurged = lastPurged)
+
+    /** Purges stale entries from the query index and cache and notifies listeners via [MonitorUpdateListener.onPurge]. */
+    public fun purgeCache() {
+        try {
+            rebuildQueryIndex()
+            lastPurged = maxOf(1L, createdMark.elapsedNow().inWholeNanoseconds)
+            for (l in listeners) {
+                l.onPurge()
+            }
+        } catch (t: Throwable) {
+            for (l in listeners) {
+                l.onPurgeError(t)
+            }
+            throw t
+        }
+    }
+
     /** Registers or updates [queries] in the monitor. */
     public fun register(queries: Iterable<MonitorQuery>) {
+        if (configuration.isReadOnly()) {
+            throw UnsupportedOperationException("Monitor is configured as read-only")
+        }
         val updates = queries.toList()
         if (updates.isEmpty()) return
 
@@ -1688,6 +1847,9 @@ public class Monitor(
 
     /** Deletes queries matching any ID in [queryIds]. */
     public fun deleteById(queryIds: List<String>) {
+        if (configuration.isReadOnly()) {
+            throw UnsupportedOperationException("Monitor is configured as read-only")
+        }
         if (queryIds.isEmpty()) return
         var removedAny = false
         for (id in queryIds) {
@@ -1710,6 +1872,9 @@ public class Monitor(
 
     /** Removes all registered queries from this monitor. */
     public fun clear() {
+        if (configuration.isReadOnly()) {
+            throw UnsupportedOperationException("Monitor is configured as read-only")
+        }
         registeredQueries.clear()
         rebuildQueryIndex()
         for (l in listeners) {
@@ -1976,5 +2141,100 @@ public class ConcurrentQueryLoader(
     public companion object {
         /** Default internal queue capacity (`2000`), matching Lucene's `DEFAULT_QUEUE_SIZE`. */
         public const val DEFAULT_QUEUE_SIZE: Int = 2000
+    }
+}
+
+/**
+ * Pull-based [TokenStream] filter mirroring Apache Lucene's `SuffixingNGramTokenFilter` used by
+ * [RegexpQueryHandler.wrapTermStream].
+ */
+private class SuffixingNGramTokenStream(
+    private val input: TokenStream,
+    private val suffix: String,
+    private val anyToken: String,
+    private val maxTokenLength: Int,
+) : TokenStream(input) {
+    private val termAtt = addAttribute<CharTermAttribute>()
+    private val posIncAtt = addAttribute<PositionIncrementAttribute>()
+    private val posLenAtt = addAttribute<PositionLengthAttribute>()
+    private val offsetAtt = addAttribute<OffsetAttribute>()
+    private val keywordAtt = addAttribute<KeywordAttribute>()
+
+    private var curTerm: String? = null
+    private var curGramSize: Int = 0
+    private var curPos: Int = 0
+    private var curPosInc: Int = 0
+    private var curPosLen: Int = 1
+    private var tokStart: Int = 0
+    private var tokEnd: Int = 0
+
+    private val seenSuffixes = HashSet<String>()
+    private val seenInfixes = HashSet<String>()
+
+    override fun incrementToken(): Boolean {
+        while (true) {
+            val active = curTerm
+            if (active == null) {
+                if (!input.incrementToken()) return false
+                if (keywordAtt.isKeyword()) return true
+                val term = termAtt.toString()
+                curTerm = term
+                curGramSize = term.length
+                curPos = 0
+                curPosInc = posIncAtt.getPositionIncrement()
+                curPosLen = posLenAtt.getPositionLength()
+                tokStart = offsetAtt.startOffset()
+                tokEnd = offsetAtt.endOffset()
+                return true
+            }
+
+            if (active.length > maxTokenLength) {
+                clearAttributes()
+                termAtt.append(anyToken)
+                curTerm = null
+                return true
+            }
+
+            if (curGramSize == 0) {
+                curPos++
+                curGramSize = active.length - curPos
+            }
+            if (curGramSize >= 0 && curPos + curGramSize <= active.length) {
+                val gram = active.substring(curPos, curPos + curGramSize) + suffix
+                if (curGramSize == active.length - curPos && !seenSuffixes.add(gram)) {
+                    curTerm = null
+                    continue
+                }
+                if (!seenInfixes.add(gram)) {
+                    curGramSize = 0
+                    continue
+                }
+                clearAttributes()
+                termAtt.append(gram)
+                posIncAtt.setPositionIncrement(curPosInc)
+                curPosInc = 0
+                posLenAtt.setPositionLength(curPosLen)
+                offsetAtt.setOffset(tokStart, tokEnd)
+                curGramSize--
+                return true
+            }
+
+            curTerm = null
+        }
+    }
+
+    override fun reset() {
+        input.reset()
+        curTerm = null
+        seenInfixes.clear()
+        seenSuffixes.clear()
+    }
+
+    override fun end() {
+        input.end()
+    }
+
+    override fun close() {
+        input.close()
     }
 }

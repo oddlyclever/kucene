@@ -3,7 +3,9 @@ package com.oddlyclever.kucene.compat.lucene10
 import com.oddlyclever.kucene.compat.lucene.DocValuesField
 import com.oddlyclever.kucene.compat.lucene.SegmentInfos
 import com.oddlyclever.kucene.compat.lucene.TrieWriter
+import com.oddlyclever.kucene.store.ByteBuffersDirectory
 import com.oddlyclever.kucene.store.Directory
+import com.oddlyclever.kucene.store.IOContext
 import com.oddlyclever.kucene.store.index.ParallelTaxonomyArrays
 import com.oddlyclever.kucene.store.index.TaxonomyReader
 import com.oddlyclever.kucene.store.index.TaxonomyWriter
@@ -223,13 +225,24 @@ public class DirectoryTaxonomyReader private constructor(
 ) : TaxonomyReader {
     private val parallelArrays: ParallelTaxonomyArrays =
         ParallelTaxonomyArrays.of(parentsArray, childrenArray, siblingsArray)
+    private var refCount: Int = 1
+    private var closed: Boolean = false
+    private var cacheSizeHint: Int = 4000
+
+    private fun ensureOpen() {
+        if (refCount <= 0) {
+            throw IllegalStateException("this DirectoryTaxonomyReader is closed")
+        }
+    }
 
     /** Total number of category ordinals (including the root ordinal `0`). */
     override val size: Int get() = parentsArray.size
 
     /** Returns the ordinal for [path], or [TaxonomyConstants.INVALID_ORDINAL] if absent. */
-    override fun getOrdinal(path: List<String>): Int =
-        pathToOrdinal[path] ?: TaxonomyConstants.INVALID_ORDINAL
+    override fun getOrdinal(path: List<String>): Int {
+        ensureOpen()
+        return pathToOrdinal[path] ?: TaxonomyConstants.INVALID_ORDINAL
+    }
 
     /** Returns the ordinal for `(dim, *path)`, or [TaxonomyConstants.INVALID_ORDINAL] if absent. */
     public fun getOrdinal(dim: String, vararg path: String): Int =
@@ -239,11 +252,14 @@ public class DirectoryTaxonomyReader private constructor(
         })
 
     /** Returns the category components for [ordinal], or `null` if [ordinal] is out of range. */
-    override fun getPath(ordinal: Int): List<String>? =
-        if (ordinal in pathsArray.indices) pathsArray[ordinal] else null
+    override fun getPath(ordinal: Int): List<String>? {
+        ensureOpen()
+        return if (ordinal in pathsArray.indices) pathsArray[ordinal] else null
+    }
 
     /** Returns the parent ordinal of [ordinal], or [TaxonomyConstants.INVALID_ORDINAL] for root. */
     override fun getParent(ordinal: Int): Int {
+        ensureOpen()
         require(ordinal in parentsArray.indices) {
             "ordinal out of bounds: $ordinal (size=$size)"
         }
@@ -251,32 +267,95 @@ public class DirectoryTaxonomyReader private constructor(
     }
 
     /** Returns the parent ordinal array indexed by category ordinal. */
-    override fun parents(): IntArray = parentsArray.copyOf()
+    override fun parents(): IntArray {
+        ensureOpen()
+        return parentsArray.copyOf()
+    }
 
     /** Returns the first-child ordinal array indexed by category ordinal. */
-    override fun children(): IntArray = childrenArray.copyOf()
+    override fun children(): IntArray {
+        ensureOpen()
+        return childrenArray.copyOf()
+    }
 
     /** Returns the next-sibling ordinal array indexed by category ordinal. */
-    override fun siblings(): IntArray = siblingsArray.copyOf()
+    override fun siblings(): IntArray {
+        ensureOpen()
+        return siblingsArray.copyOf()
+    }
 
     /**
      * Returns [ParallelTaxonomyArrays] wrapping this reader's parent, child, and sibling arrays,
      * matching Lucene's `DirectoryTaxonomyReader.getParallelTaxonomyArrays()`.
      */
-    override fun getParallelTaxonomyArrays(): ParallelTaxonomyArrays = parallelArrays
+    override fun getParallelTaxonomyArrays(): ParallelTaxonomyArrays {
+        ensureOpen()
+        return parallelArrays
+    }
 
     /** Returns the underlying [Lucene10IndexReader] backing this taxonomy reader. */
     public fun getInternalIndexReader(): Lucene10IndexReader = reader
+
+    /** Returns bulk category ordinals for every path in [categoryPaths]. */
+    override fun getBulkOrdinals(categoryPaths: List<List<String>>): IntArray {
+        ensureOpen()
+        return IntArray(categoryPaths.size) { i -> getOrdinal(categoryPaths[i]) }
+    }
 
     /**
      * Returns category paths for each ordinal in [ordinals] (or `null` for out-of-range ordinals),
      * matching Lucene's `DirectoryTaxonomyReader.getBulkPath`.
      */
-    public fun getBulkPath(ordinals: IntArray): List<List<String>?> =
-        ordinals.map { getPath(it) }
+    override fun getBulkPath(ordinals: IntArray): List<List<String>?> {
+        ensureOpen()
+        return ordinals.map { getPath(it) }
+    }
+
+    /** Returns commit user metadata stored on this taxonomy snapshot. */
+    override fun getCommitUserData(): Map<String, String> {
+        ensureOpen()
+        return reader.commit.userData.toMap()
+    }
+
+    /** Configures the label-cache capacity hint for this taxonomy reader. */
+    public fun setCacheSize(size: Int) {
+        ensureOpen()
+        require(size >= 0) { "cache size must be non-negative (got: $size)" }
+        cacheSizeHint = size
+    }
+
+    override fun getRefCount(): Int = refCount
+
+    override fun incRef() {
+        ensureOpen()
+        refCount++
+    }
+
+    override fun tryIncRef(): Boolean {
+        if (refCount <= 0) return false
+        refCount++
+        return true
+    }
+
+    override fun decRef() {
+        ensureOpen()
+        val next = --refCount
+        if (next == 0) {
+            closed = true
+            reader.close()
+        }
+    }
+
+    override fun doOpenIfChanged(): DirectoryTaxonomyReader? {
+        ensureOpen()
+        return openIfChanged(this)
+    }
 
     override fun close() {
-        reader.close()
+        if (!closed) {
+            closed = true
+            if (refCount > 0) decRef()
+        }
     }
 
     public companion object {
@@ -421,7 +500,92 @@ public open class DirectoryTaxonomyWriter(
         override fun getMap(): IntArray = map
     }
 
+    /**
+     * Directory-backed [OrdinalMap] persisting ordinal remappings in [Directory] rather than on
+     * heap, matching `DirectoryTaxonomyWriter.DiskOrdinalMap`.
+     */
+    public class DiskOrdinalMap(
+        private val directory: Directory = ByteBuffersDirectory(),
+        private val fileName: String = "taxo_ordmap.bin",
+    ) : OrdinalMap {
+        private var size: Int = 0
+        private var out: com.oddlyclever.kucene.store.IndexOutput? = null
+
+        override fun setSize(size: Int) {
+            this.size = size
+            out?.close()
+            out = directory.createOutput(fileName, IOContext.DEFAULT).also { o ->
+                o.writeInt(size)
+            }
+        }
+
+        override fun addMapping(origOrdinal: Int, newOrdinal: Int) {
+            val active = checkNotNull(out) { "setSize must be called before addMapping" }
+            active.writeInt(origOrdinal)
+            active.writeInt(newOrdinal)
+        }
+
+        override fun addDone() {
+            out?.close()
+            out = null
+        }
+
+        override fun getMap(): IntArray {
+            out?.let {
+                it.close()
+                out = null
+            }
+            return directory.openInput(fileName, IOContext.DEFAULT).use { inp ->
+                val n = inp.readInt()
+                val arr = IntArray(n)
+                repeat(n) {
+                    val orig = inp.readInt()
+                    val mapped = inp.readInt()
+                    if (orig in arr.indices) arr[orig] = mapped
+                }
+                arr
+            }
+        }
+    }
+
+    /** Category path cache interface exposed by [getCache]. */
+    public interface WriterCache : AutoCloseable {
+        /** Cached ordinal for [path], or `-1` on miss. */
+        public fun get(path: List<String>): Int
+
+        /** Stores `(path, ordinal)`; returns `true` if full. */
+        public fun put(path: List<String>, ordinal: Int): Boolean
+
+        /** Clears all cached entries. */
+        public fun clear()
+
+        override fun close(): Unit = clear()
+    }
+
+    /** Simple bounded LRU [WriterCache], matching [defaultTaxonomyWriterCache]. */
+    public class LruWriterCache(public val maxSize: Int = 4000) : WriterCache {
+        private val map = LinkedHashMap<List<String>, Int>()
+
+        override fun get(path: List<String>): Int = map[path] ?: -1
+
+        override fun put(path: List<String>, ordinal: Int): Boolean {
+            if (maxSize <= 0) return true
+            if (map.size >= maxSize && path !in map) {
+                val oldest = map.keys.firstOrNull()
+                if (oldest != null) map.remove(oldest)
+            }
+            map[path] = ordinal
+            return map.size >= maxSize
+        }
+
+        override fun clear() {
+            map.clear()
+        }
+    }
+
     private val writer: Lucene10IndexWriter
+    private val cache: WriterCache = defaultTaxonomyWriterCache()
+    private var cacheMissesUntilFill: Int = 11
     private val pathToOrdinal = HashMap<List<String>, Int>()
     private val parents = ArrayList<Int>()
     private val paths = ArrayList<List<String>>()
@@ -682,11 +846,27 @@ public open class DirectoryTaxonomyWriter(
         writer.rollback()
     }
 
+    /** Returns the [WriterCache] used by this taxonomy writer. */
+    public fun getCache(): WriterCache = cache
+
+    /** Sets how many cache misses occur before lazily populating the writer cache. */
+    public fun setCacheMissesUntilFill(i: Int) {
+        ensureOpen()
+        require(i >= 0) { "cacheMissesUntilFill must be >= 0 (got: $i)" }
+        cacheMissesUntilFill = i
+    }
+
     override fun close() {
         if (!closed) {
             closed = true
+            cache.close()
             writer.close()
         }
+    }
+
+    public companion object {
+        /** Returns the default [WriterCache] used when constructing a [DirectoryTaxonomyWriter]. */
+        public fun defaultTaxonomyWriterCache(): WriterCache = LruWriterCache(4000)
     }
 }
 
@@ -912,4 +1092,16 @@ public class FastTaxonomyFacetCounts(
         results.sortWith(compareByDescending<FacetResult> { it.value }.thenBy { it.dim })
         return results
     }
+
+    /** Returns up to [dimsTopN] highest-count dimensions with up to [topNChildren] children each. */
+    public fun getTopDims(dimsTopN: Int, topNChildren: Int): List<FacetResult> {
+        require(dimsTopN > 0 && topNChildren > 0) { "dimsTopN and topNChildren must be > 0" }
+        return allDims(topNChildren).take(dimsTopN)
+    }
+
+    /** Whether child ordinals are available for subtree traversal. */
+    public fun childrenLoaded(): Boolean = true
+
+    /** Whether sibling ordinals are available for subtree traversal. */
+    public fun siblingsLoaded(): Boolean = true
 }

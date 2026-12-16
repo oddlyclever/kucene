@@ -20,6 +20,7 @@ import com.oddlyclever.kucene.store.ByteArrayDataInput
 import com.oddlyclever.kucene.store.ByteArrayDataOutput
 import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.DataOutput
+import kotlin.reflect.KClass
 
 /**
  * Registry mapping all 39 standard Geo3D types to their wire codes (`0..38`), matching Apache
@@ -68,6 +69,48 @@ internal object StandardObjects {
         "org.apache.lucene.spatial3d.geom.GeoS2Shape" to 38,
     )
 
+    private val kClassToCode: Map<KClass<out SerializableObject>, Int> = mapOf(
+        GeoPoint::class to 0,
+        GeoRectangle::class to 1,
+        GeoStandardCircle::class to 2,
+        GeoStandardPath::class to 3,
+        GeoConvexPolygon::class to 4,
+        GeoConcavePolygon::class to 5,
+        GeoComplexPolygon::class to 6,
+        GeoCompositePolygon::class to 7,
+        GeoCompositeMembershipShape::class to 8,
+        GeoCompositeAreaShape::class to 9,
+        GeoDegeneratePoint::class to 10,
+        GeoDegenerateHorizontalLine::class to 11,
+        GeoDegenerateLatitudeZone::class to 12,
+        GeoDegenerateLongitudeSlice::class to 13,
+        GeoDegenerateVerticalLine::class to 14,
+        GeoLatitudeZone::class to 15,
+        GeoLongitudeSlice::class to 16,
+        GeoNorthLatitudeZone::class to 17,
+        GeoNorthRectangle::class to 18,
+        GeoSouthLatitudeZone::class to 19,
+        GeoSouthRectangle::class to 20,
+        GeoWideDegenerateHorizontalLine::class to 21,
+        GeoWideLongitudeSlice::class to 22,
+        GeoWideNorthRectangle::class to 23,
+        GeoWideRectangle::class to 24,
+        GeoWideSouthRectangle::class to 25,
+        GeoWorld::class to 26,
+        dXdYdZSolid::class to 27,
+        dXdYZSolid::class to 28,
+        dXYdZSolid::class to 29,
+        dXYZSolid::class to 30,
+        XdYdZSolid::class to 31,
+        XdYZSolid::class to 32,
+        XYdZSolid::class to 33,
+        StandardXYZSolid::class to 34,
+        PlanetModel::class to 35,
+        GeoDegeneratePath::class to 36,
+        GeoExactCircle::class to 37,
+        GeoS2Shape::class to 38,
+    )
+
     fun codeFor(obj: SerializableObject): Int? = when (obj) {
         // GeoDegeneratePoint subclasses GeoPoint and must precede it.
         is GeoDegeneratePoint -> 10
@@ -113,6 +156,8 @@ internal object StandardObjects {
     }
 
     fun codeForClassName(className: String): Int? = luceneClassNameToCode[className]
+
+    fun codeForClass(clazz: KClass<out SerializableObject>): Int? = kClassToCode[clazz]
 }
 
 /**
@@ -172,11 +217,49 @@ public interface SerializableObject {
          * @throws IllegalArgumentException if [obj] is not one of the 39 registered standard types.
          */
         public fun writeObject(output: DataOutput, obj: SerializableObject) {
+            writeClass(output, obj)
+            obj.write(output)
+        }
+
+        /**
+         * Write the class header for [clazz] to [output], matching Apache Lucene's
+         * `SerializableObject.writeClass`.
+         *
+         * @throws IllegalArgumentException if [clazz] is not one of the 39 registered standard types.
+         */
+        public fun writeClass(output: DataOutput, clazz: KClass<out SerializableObject>) {
+            val code = StandardObjects.codeForClass(clazz)
+                ?: throw IllegalArgumentException("Unregistered SerializableObject class: $clazz")
+            writeBoolean(output, true)
+            output.writeByte(code.toByte())
+        }
+
+        /**
+         * Write the class header for [obj] to [output], matching Apache Lucene's
+         * `SerializableObject.writeClass`.
+         *
+         * @throws IllegalArgumentException if [obj] is not one of the 39 registered standard types.
+         */
+        public fun writeClass(output: DataOutput, obj: SerializableObject) {
             val code = StandardObjects.codeFor(obj)
                 ?: throw IllegalArgumentException("Unregistered SerializableObject type: ${obj::class}")
             writeBoolean(output, true)
             output.writeByte(code.toByte())
-            obj.write(output)
+        }
+
+        /**
+         * Write the class header for [className] to [output]: writes standard compact code when
+         * registered in `StandardObjects`, or `false` followed by the UTF-8 class name otherwise.
+         */
+        public fun writeClass(output: DataOutput, className: String) {
+            val code = StandardObjects.codeForClassName(className)
+            if (code == null) {
+                writeBoolean(output, false)
+                writeString(output, className)
+            } else {
+                writeBoolean(output, true)
+                output.writeByte(code.toByte())
+            }
         }
 
         /**
@@ -226,6 +309,52 @@ public interface SerializableObject {
          */
         public fun readObject(bytes: ByteArray): SerializableObject =
             readObject(ByteArrayDataInput(bytes))
+
+        /**
+         * Instantiate a registered [SerializableObject] of exact type [clazz] bound to [planetModel]
+         * from raw wire payload in [input] (without reading a leading class header), matching
+         * Apache Lucene's `SerializableObject.readObject(PlanetModel, InputStream, Class)`.
+         *
+         * @throws IllegalArgumentException if [clazz] is not a registered standard type or the
+         * decoded instance cannot be assigned to [clazz].
+         */
+        @Suppress("UNCHECKED_CAST")
+        public fun <T : SerializableObject> readObject(
+            planetModel: PlanetModel,
+            input: DataInput,
+            clazz: KClass<T>,
+        ): T {
+            val code = StandardObjects.codeForClass(clazz)
+                ?: throw IllegalArgumentException("Unregistered SerializableObject class: $clazz")
+            val obj = readObjectByCode(planetModel, input, code)
+            if (!clazz.isInstance(obj)) {
+                throw IllegalArgumentException("Expected $clazz, got ${obj::class}")
+            }
+            return obj as T
+        }
+
+        /**
+         * Instantiate a standalone [SerializableObject] of exact type [clazz] (`GeoPoint` or
+         * `PlanetModel`) from raw wire payload in [input] (without reading a leading class header).
+         *
+         * @throws IllegalArgumentException if [clazz] requires a [PlanetModel] or is unregistered.
+         */
+        @Suppress("UNCHECKED_CAST")
+        public fun <T : SerializableObject> readObject(
+            input: DataInput,
+            clazz: KClass<T>,
+        ): T {
+            val code = StandardObjects.codeForClass(clazz)
+                ?: throw IllegalArgumentException("Unregistered SerializableObject class: $clazz")
+            val obj: SerializableObject = when (code) {
+                0 -> readGeoPoint(input)
+                35 -> PlanetModel(readDouble(input), readDouble(input))
+                else -> throw IllegalArgumentException(
+                    "Cannot deserialize $clazz (code $code) without a PlanetModel",
+                )
+            }
+            return obj as T
+        }
 
         /** Write a single-byte boolean (`1` or `0`) to [output]. */
         public fun writeBoolean(output: DataOutput, value: Boolean) {
@@ -371,6 +500,64 @@ public interface SerializableObject {
         }
 
         /**
+         * Write a homogeneous array of [SerializableObject] instances (element count followed by
+         * each element's raw payload without per-element class headers) to [output], matching
+         * Apache Lucene's `SerializableObject.writeHomogeneousArray`.
+         */
+        public fun writeHomogeneousArray(output: DataOutput, values: Array<out SerializableObject>?) {
+            if (values == null) {
+                writeInt(output, 0)
+            } else {
+                writeInt(output, values.size)
+                for (value in values) {
+                    value.write(output)
+                }
+            }
+        }
+
+        /**
+         * Write a homogeneous list of [SerializableObject] instances (element count followed by
+         * each element's raw payload without per-element class headers) to [output], matching
+         * Apache Lucene's `SerializableObject.writeHomogeneousArray`.
+         */
+        public fun writeHomogeneousArray(output: DataOutput, values: List<SerializableObject>?) {
+            if (values == null) {
+                writeInt(output, 0)
+            } else {
+                writeInt(output, values.size)
+                for (value in values) {
+                    value.write(output)
+                }
+            }
+        }
+
+        /**
+         * Read a homogeneous list of [clazz] instances from [input], matching Apache Lucene's
+         * `SerializableObject.readHomogeneousArray`.
+         *
+         * @throws IllegalArgumentException if count is negative or [clazz] is unregistered.
+         */
+        public fun <T : SerializableObject> readHomogeneousArray(
+            planetModel: PlanetModel,
+            input: DataInput,
+            clazz: KClass<T>,
+        ): List<T> {
+            val count = readInt(input)
+            require(count >= 0) { "Negative homogeneous array count: $count" }
+            if (count == 0) return emptyList()
+            return List(count) { readObject(planetModel, input, clazz) }
+        }
+
+        /**
+         * Read a homogeneous array of [T] instances from [input], matching Apache Lucene's
+         * `SerializableObject.readHomogeneousArray`.
+         */
+        public inline fun <reified T : SerializableObject> readHomogeneousArray(
+            planetModel: PlanetModel,
+            input: DataInput,
+        ): Array<T> = readHomogeneousArray(planetModel, input, T::class).toTypedArray()
+
+        /**
          * Write a heterogeneous array of [SerializableObject] instances (each tagged with its class
          * header) to [output].
          */
@@ -399,6 +586,40 @@ public interface SerializableObject {
                 }
             }
         }
+
+        /**
+         * Read a heterogeneous list of [clazz] instances (each element tagged with its class header)
+         * from [input], matching Apache Lucene's `SerializableObject.readHeterogeneousArray`.
+         *
+         * @throws IllegalArgumentException if count is negative or any element is not an instance of
+         * [clazz].
+         */
+        @Suppress("UNCHECKED_CAST")
+        public fun <T : SerializableObject> readHeterogeneousArray(
+            planetModel: PlanetModel,
+            input: DataInput,
+            clazz: KClass<T>,
+        ): List<T> {
+            val count = readInt(input)
+            require(count >= 0) { "Negative heterogeneous array count: $count" }
+            if (count == 0) return emptyList()
+            return List(count) {
+                val obj = readObject(planetModel, input)
+                if (!clazz.isInstance(obj)) {
+                    throw IllegalArgumentException("Expected $clazz, got ${obj::class}")
+                }
+                obj as T
+            }
+        }
+
+        /**
+         * Read a heterogeneous array of [T] instances (each element tagged with its class header)
+         * from [input], matching Apache Lucene's `SerializableObject.readHeterogeneousArray`.
+         */
+        public inline fun <reified T : SerializableObject> readHeterogeneousArray(
+            planetModel: PlanetModel,
+            input: DataInput,
+        ): Array<T> = readHeterogeneousArray(planetModel, input, T::class).toTypedArray()
 
         internal fun writeBitSet(output: DataOutput, bitSet: InternalEdgeSet) {
             writeByteArray(output, bitSet.toByteArray())

@@ -508,6 +508,21 @@ public class TaxonomyFacetIntAssociations(
         results.sortWith(compareByDescending<FacetResult> { it.value }.thenBy { it.dim })
         return results
     }
+
+    /**
+     * Returns the top [topNDims] dimensions ranked by aggregated value, each with up to
+     * [topNChildren] children, matching Apache Lucene's `TaxonomyFacets.getTopDims`.
+     */
+    public fun getTopDims(topNDims: Int, topNChildren: Int): List<FacetResult> {
+        require(topNDims > 0 && topNChildren > 0) { "topN must be > 0" }
+        return allDims(topNChildren).take(topNDims)
+    }
+
+    /** Returns `true` when the taxonomy `children` parallel array has been loaded. */
+    public fun childrenLoaded(): Boolean = children.isNotEmpty() || taxoReader.size == 0
+
+    /** Returns `true` when the taxonomy `siblings` parallel array has been loaded. */
+    public fun siblingsLoaded(): Boolean = siblings.isNotEmpty() || taxoReader.size == 0
 }
 
 /**
@@ -680,6 +695,21 @@ public class TaxonomyFacetFloatAssociations private constructor(
         )
         return results
     }
+
+    /**
+     * Returns the top [topNDims] dimensions ranked by aggregated float value, each with up to
+     * [topNChildren] children, matching Apache Lucene's `TaxonomyFacets.getTopDims`.
+     */
+    public fun getTopDims(topNDims: Int, topNChildren: Int): List<FloatFacetResult> {
+        require(topNDims > 0 && topNChildren > 0) { "topN must be > 0" }
+        return allDims(topNChildren).take(topNDims)
+    }
+
+    /** Returns `true` when the taxonomy `children` parallel array has been loaded. */
+    public fun childrenLoaded(): Boolean = children.isNotEmpty() || taxoReader.size == 0
+
+    /** Returns `true` when the taxonomy `siblings` parallel array has been loaded. */
+    public fun siblingsLoaded(): Boolean = siblings.isNotEmpty() || taxoReader.size == 0
 
     public companion object {
         /**
@@ -976,10 +1006,65 @@ public class TaxonomyFacetLabels(
 }
 
 /**
+ * Reusable accumulator for taxonomy ordinal value aggregation, matching Apache Lucene's
+ * `TaxonomyFacets.AggregatedValue`.
+ */
+public abstract class AggregatedValue {
+    /** Aggregates the value corresponding to [ord] into this accumulator. */
+    public abstract fun aggregate(ord: Int)
+
+    /** Returns the accumulated value. */
+    public abstract fun get(): Number
+}
+
+/**
+ * Integer specialization of [AggregatedValue] matching Apache Lucene's
+ * `IntTaxonomyFacets.IntAggregatedValue`.
+ */
+public class IntAggregatedValue(
+    private var value: Int = 0,
+    private val aggregationFunction: AssociationAggregationFunction = AssociationAggregationFunction.SUM,
+    private val valueForOrdinal: (ord: Int) -> Int,
+) : AggregatedValue() {
+    override fun aggregate(ord: Int) {
+        value = aggregationFunction.aggregate(value, valueForOrdinal(ord))
+    }
+
+    override fun get(): Number = value
+}
+
+/**
+ * Float specialization of [AggregatedValue] matching Apache Lucene's
+ * `FloatTaxonomyFacets.FloatAggregatedValue`.
+ */
+public class FloatAggregatedValue(
+    private var value: Float = 0f,
+    private val aggregationFunction: AssociationAggregationFunction = AssociationAggregationFunction.SUM,
+    private val valueForOrdinal: (ord: Int) -> Float,
+) : AggregatedValue() {
+    override fun aggregate(ord: Int) {
+        value = aggregationFunction.aggregate(value, valueForOrdinal(ord))
+    }
+
+    override fun get(): Number = value
+}
+
+/**
  * Formats summary statistics and optional hierarchy tree over a [DirectoryTaxonomyReader],
  * matching Apache Lucene's `PrintTaxonomyStats`.
  */
 public object PrintTaxonomyStats {
+    /**
+     * Writes the category count summary and optional hierarchy tree to [out], matching Apache
+     * Lucene's `PrintTaxonomyStats.printStats(TaxonomyReader, PrintStream, boolean)`.
+     */
+    public fun printStats(
+        taxoReader: DirectoryTaxonomyReader,
+        out: Appendable,
+        printTree: Boolean = false,
+    ) {
+        out.append(formatStats(taxoReader, printTree))
+    }
     /**
      * Renders the category count summary and optionally every node's subtree identically to
      * Lucene's `PrintTaxonomyStats.printStats(r, out, printTree)`.

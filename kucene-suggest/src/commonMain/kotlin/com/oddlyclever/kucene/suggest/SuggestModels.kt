@@ -4,6 +4,7 @@ import com.oddlyclever.kucene.BooleanQuery
 import com.oddlyclever.kucene.store.Accountable
 import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.DataOutput
+import com.oddlyclever.kucene.store.PriorityQueue
 
 /**
  * Input suggestion record fed into a suggester's `build` (or `add`) method.
@@ -137,6 +138,22 @@ public abstract class Lookup : Accountable {
 
     /** Loads a persisted lookup structure from [input], returning `true` on success. */
     public abstract fun load(input: DataInput): Boolean
+
+    /**
+     * Bounded min-heap retaining the top [size] highest-weighted [LookupResult] items, matching
+     * Apache Lucene's `org.apache.lucene.search.suggest.Lookup.LookupPriorityQueue`.
+     */
+    public class LookupPriorityQueue(
+        size: Int,
+    ) : PriorityQueue<LookupResult>(
+        maxSize = size,
+        lessThan = LessThan { a, b -> a.weight < b.weight },
+    ) {
+        /**
+         * Drains all queued [LookupResult] items in descending [LookupResult.weight] order.
+         */
+        public fun getResults(): Array<LookupResult> = drainToListHighestFirst().toTypedArray()
+    }
 
     public companion object {
         /** Simple UTF-16 code-unit comparator matching Lucene's `Lookup.CHARSEQUENCE_COMPARATOR`. */

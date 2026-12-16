@@ -1,6 +1,7 @@
 package com.oddlyclever.kucene
 
 import com.oddlyclever.kucene.store.index.BinaryDocValues
+import com.oddlyclever.kucene.store.index.FixedBitSet
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.NumericDocValues
 import com.oddlyclever.kucene.store.index.SortedDocValues
@@ -937,6 +938,13 @@ public class FacetsCollector(
 
         /** Per-match float scores parallel to [docs], or `null` when [keepScores] was `false`. */
         public val scores: FloatArray? = scores?.copyOf()
+
+        /** Bitset of segment-local matching doc IDs, matching Lucene's `MatchingDocs.bits`. */
+        public val bits: FixedBitSet = FixedBitSet(context.reader.maxDoc).also { bs ->
+            for (d in this.docs) {
+                if (d in 0 until bs.length) bs.set(d)
+            }
+        }
     }
 
     private class PendingLeaf(
@@ -1014,6 +1022,15 @@ public class FacetsCollectorManager(
     /** Whether hit scores should be retained in [FacetsCollector.MatchingDocs]. */
     public val keepScores: Boolean = false,
 ) : CollectorManager<FacetsCollector, FacetsCollector> {
+    /**
+     * Combined top-hits and facet-collection result returned by [search] and [searchAfter],
+     * matching Apache Lucene's `FacetsCollectorManager.FacetsResult`.
+     */
+    public data class FacetsResult(
+        public val topDocs: TopDocs,
+        public val facetsCollector: FacetsCollector,
+    )
+
     override fun newCollector(): FacetsCollector = FacetsCollector(keepScores)
 
     override fun reduce(collectors: Collection<FacetsCollector>): FacetsCollector {
@@ -1021,5 +1038,90 @@ public class FacetsCollectorManager(
         val merged = FacetsCollector(keepScores)
         for (c in collectors) merged.mergeFrom(c)
         return merged
+    }
+
+    public companion object {
+        /** Runs [q] for top [n] hits while populating a [FacetsCollector] via [fcm]. */
+        public fun search(
+            searcher: IndexSearcher,
+            q: Query,
+            n: Int,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, null, q, n, null, false, fcm)
+
+        /** Runs [q] for top [n] sorted hits while populating a [FacetsCollector] via [fcm]. */
+        public fun search(
+            searcher: IndexSearcher,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, null, q, n, sort, false, fcm)
+
+        /** Runs [q] for top [n] sorted hits (with optional doc scores) while populating facets via [fcm]. */
+        public fun search(
+            searcher: IndexSearcher,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            doDocScores: Boolean,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, null, q, n, sort, doDocScores, fcm)
+
+        /** Runs paginated [q] after [after] for top [n] hits while populating facets via [fcm]. */
+        public fun searchAfter(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, after, q, n, null, false, fcm)
+
+        /** Runs paginated [q] after [after] for top [n] sorted hits while populating facets via [fcm]. */
+        public fun searchAfter(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, after, q, n, sort, false, fcm)
+
+        /** Runs paginated sorted [q] after [after] (with optional doc scores) while populating facets via [fcm]. */
+        public fun searchAfter(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            doDocScores: Boolean,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, after, q, n, sort, doDocScores, fcm)
+
+        private fun doSearch(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            sort: Sort?,
+            doDocScores: Boolean,
+            fcm: FacetsCollectorManager,
+        ): FacetsResult {
+            require(n >= 0) { "n must be non-negative (got: $n)" }
+            val fc = searcher.search(q, fcm)
+            val topDocs = if (n == 0) {
+                TopDocs(fc.totalHits, emptyList())
+            } else if (sort != null) {
+                val raw = if (after == null) searcher.search(q, n, sort) else searcher.searchAfter(after, q, n, sort)
+                if (!doDocScores && !sort.needsScores()) {
+                    TopDocs(raw.totalHits, raw.scoreDocs.map { ScoreDoc(it.docId, Float.NaN) })
+                } else {
+                    raw
+                }
+            } else {
+                if (after == null) searcher.search(q, n) else searcher.searchAfter(after, q, n)
+            }
+            return FacetsResult(topDocs, fc)
+        }
     }
 }

@@ -17,7 +17,11 @@
 package com.oddlyclever.kucene.spatial3d.geom
 
 /**
- * Composite [GeoPolygon] uniting an arbitrary collection of [GeoPolygon] components.
+ * Composite [GeoPolygon] uniting an arbitrary collection of [GeoPolygon] components, matching
+ * Apache Lucene's `org.apache.lucene.spatial3d.geom.GeoCompositePolygon`.
+ *
+ * Inherits [computeOutsideDistance], [getRelationship], and [intersects] publicly from
+ * [GeoBaseCompositeAreaShape] / [GeoBaseCompositeMembershipShape].
  */
 public class GeoCompositePolygon(
     planetModel: PlanetModel,

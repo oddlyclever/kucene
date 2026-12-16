@@ -1,11 +1,27 @@
 package com.oddlyclever.kucene.suggest
 
 import com.oddlyclever.kucene.Analyzer
+import com.oddlyclever.kucene.CharTermAttribute
 import com.oddlyclever.kucene.CollectionTerminatedException
+import com.oddlyclever.kucene.IndexSearcher
+import com.oddlyclever.kucene.PositionIncrementAttribute
+import com.oddlyclever.kucene.Query
+import com.oddlyclever.kucene.QueryTerm
+import com.oddlyclever.kucene.QueryVisitor
 import com.oddlyclever.kucene.ScoreMode
 import com.oddlyclever.kucene.SimpleCollector
 import com.oddlyclever.kucene.StandardAnalyzer
 import com.oddlyclever.kucene.Token
+import com.oddlyclever.kucene.TokenStream
+import com.oddlyclever.kucene.Weight
+import com.oddlyclever.kucene.store.ByteBuffersDataOutput
+import com.oddlyclever.kucene.store.automaton.Automata
+import com.oddlyclever.kucene.store.automaton.Automaton
+import com.oddlyclever.kucene.store.automaton.FiniteStringsIterator
+import com.oddlyclever.kucene.store.automaton.LevenshteinAutomata
+import com.oddlyclever.kucene.store.automaton.Operations
+import com.oddlyclever.kucene.store.automaton.RegExp
+import com.oddlyclever.kucene.store.automaton.UTF32ToUTF8
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.FieldInfos
 import com.oddlyclever.kucene.store.index.LeafReader
@@ -42,107 +58,14 @@ public class CompletionAnalyzer(
     override fun tokenize(fieldName: String, text: String): List<Token> =
         delegate.tokenize(fieldName, text)
 
-    internal fun toCompletionStrings(fieldName: String, text: String): List<String> {
-        val tokens = delegate.tokenize(fieldName, text)
-        if (tokens.isEmpty()) return emptyList()
-
-        // Group edges by normalized graph position mirroring ConcatenateGraphFilter.
-        val edgesByStart = HashMap<Int, MutableList<GraphEdge>>()
-        val hasIncoming = HashSet<Int>()
-        val hasOutgoing = HashSet<Int>()
-        var prevOrigPos = -1
-        var effPos = -1
-        var maxNode = 0
-
-        for (token in tokens) {
-            var posInc = token.position - prevOrigPos
-            if (!preservePositionIncrements && posInc > 1) {
-                posInc = 1
-            }
-            if (posInc > 0) {
-                effPos += posInc
-            }
-            prevOrigPos = token.position
-
-            val startPos = maxOf(0, effPos)
-            val endPos = startPos + maxOf(1, token.positionLength)
-            if (endPos > maxNode) maxNode = endPos
-
-            val label = if (preserveSep) escapeSep(token.term) else token.term
-            edgesByStart.getOrPut(startPos) { ArrayList(1) }.add(GraphEdge(endPos, label))
-            hasOutgoing.add(startPos)
-            hasIncoming.add(endPos)
-        }
-
-        val lastStartPos = maxOf(0, effPos)
-        if (preservePositionIncrements) {
-            val holeAdded = HashSet<Pair<Int, Int>>()
-            for (p in 1..lastStartPos) {
-                if (hasOutgoing.contains(p) && !hasIncoming.contains(p)) {
-                    var cur = p
-                    while (cur > 0) {
-                        val prev = cur - 1
-                        if (holeAdded.add(prev to cur)) {
-                            edgesByStart.getOrPut(prev) { ArrayList(1) }.add(GraphEdge(cur, ""))
-                            hasOutgoing.add(prev)
-                            hasIncoming.add(cur)
-                        }
-                        if (hasIncoming.contains(prev)) break
-                        cur = prev
-                    }
-                }
-            }
-        }
-
-        val acceptNodes = HashSet<Int>()
-        for (node in (lastStartPos + 1)..maxNode) {
-            if (hasIncoming.contains(node)) {
-                acceptNodes.add(node)
-            }
-        }
-        if (acceptNodes.isEmpty()) {
-            acceptNodes.add(maxNode)
-        }
-
-        val results = LinkedHashSet<String>()
-        val path = ArrayList<String>()
-        val sepStr = if (preserveSep) SEP_LABEL.toString() else ""
-        var expandedPaths = 0
-
-        fun dfs(node: Int) {
-            if (acceptNodes.contains(node)) {
-                expandedPaths++
-                if (expandedPaths > maxGraphExpansions) {
-                    throw IllegalStateException(
-                        "Token graph exceeded maxGraphExpansions ($maxGraphExpansions)",
-                    )
-                }
-                results.add(path.joinToString(sepStr))
-            }
-            val edges = edgesByStart[node] ?: return
-            for (edge in edges) {
-                path.add(edge.label)
-                dfs(edge.dest)
-                path.removeAt(path.lastIndex)
-            }
-        }
-
-        dfs(0)
-        return results.toList()
-    }
-
-    private fun escapeSep(term: String): String {
-        if (SEP_LABEL !in term) return term
-        return buildString(term.length + 2) {
-            for (ch in term) {
-                if (ch == SEP_LABEL) {
-                    append(SEP_LABEL).append(SEP_LABEL)
-                } else {
-                    append(ch)
-                }
-            }
-        }
-    }
+    internal fun toCompletionStrings(fieldName: String, text: String): List<String> =
+        expandTokenGraphToStrings(
+            tokens = delegate.tokenize(fieldName, text),
+            textLength = text.length,
+            preserveSep = preserveSep,
+            preservePositionIncrements = preservePositionIncrements,
+            maxGraphExpansions = maxGraphExpansions,
+        )
 
     private data class GraphEdge(val dest: Int, val label: String)
 
@@ -161,6 +84,113 @@ public class CompletionAnalyzer(
 
         /** Default maximum number of finite graph expansions (`10_000`). */
         public const val DEFAULT_MAX_GRAPH_EXPANSIONS: Int = 10_000
+
+        internal fun expandTokenGraphToStrings(
+            tokens: List<Token>,
+            textLength: Int?,
+            preserveSep: Boolean,
+            preservePositionIncrements: Boolean,
+            maxGraphExpansions: Int,
+        ): List<String> {
+            if (tokens.isEmpty()) return emptyList()
+
+            // Group edges by normalized graph position mirroring ConcatenateGraphFilter.
+            val edgesByStart = HashMap<Int, MutableList<GraphEdge>>()
+            val hasIncoming = HashSet<Int>()
+            val hasOutgoing = HashSet<Int>()
+            var prevOrigPos = -1
+            var effPos = -1
+            var maxNode = 0
+
+            for (token in tokens) {
+                var posInc = token.position - prevOrigPos
+                if (!preservePositionIncrements && posInc > 1) {
+                    posInc = 1
+                }
+                if (posInc > 0) {
+                    effPos += posInc
+                }
+                prevOrigPos = token.position
+
+                val startPos = maxOf(0, effPos)
+                val endPos = startPos + maxOf(1, token.positionLength)
+                if (endPos > maxNode) maxNode = endPos
+
+                val label = if (preserveSep) escapeSep(token.term) else token.term
+                edgesByStart.getOrPut(startPos) { ArrayList(1) }.add(GraphEdge(endPos, label))
+                hasOutgoing.add(startPos)
+                hasIncoming.add(endPos)
+            }
+
+            val lastStartPos = maxOf(0, effPos)
+            if (preservePositionIncrements) {
+                val holeAdded = HashSet<Pair<Int, Int>>()
+                for (p in 1..lastStartPos) {
+                    if (hasOutgoing.contains(p) && !hasIncoming.contains(p)) {
+                        var cur = p
+                        while (cur > 0) {
+                            val prev = cur - 1
+                            if (holeAdded.add(prev to cur)) {
+                                edgesByStart.getOrPut(prev) { ArrayList(1) }.add(GraphEdge(cur, ""))
+                                hasOutgoing.add(prev)
+                                hasIncoming.add(cur)
+                            }
+                            if (hasIncoming.contains(prev)) break
+                            cur = prev
+                        }
+                    }
+                }
+            }
+
+            val acceptNodes = HashSet<Int>()
+            for (node in (lastStartPos + 1)..maxNode) {
+                if (hasIncoming.contains(node)) {
+                    acceptNodes.add(node)
+                }
+            }
+            if (acceptNodes.isEmpty()) {
+                acceptNodes.add(maxNode)
+            }
+
+            val results = LinkedHashSet<String>()
+            val path = ArrayList<String>()
+            val sepStr = if (preserveSep) SEP_LABEL.toString() else ""
+            var expandedPaths = 0
+
+            fun dfs(node: Int) {
+                if (acceptNodes.contains(node)) {
+                    expandedPaths++
+                    if (expandedPaths > maxGraphExpansions) {
+                        throw IllegalStateException(
+                            "Token graph exceeded maxGraphExpansions ($maxGraphExpansions)",
+                        )
+                    }
+                    results.add(path.joinToString(sepStr))
+                }
+                val edges = edgesByStart[node] ?: return
+                for (edge in edges) {
+                    path.add(edge.label)
+                    dfs(edge.dest)
+                    path.removeAt(path.lastIndex)
+                }
+            }
+
+            dfs(0)
+            return results.toList()
+        }
+
+        private fun escapeSep(term: String): String {
+            if (SEP_LABEL !in term) return term
+            return buildString(term.length + 2) {
+                for (ch in term) {
+                    if (ch == SEP_LABEL) {
+                        append(SEP_LABEL).append(SEP_LABEL)
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -180,6 +210,54 @@ public open class SuggestField(
         require(CompletionAnalyzer.SEP_LABEL !in value && CompletionAnalyzer.HOLE_CHARACTER !in value) {
             "SuggestField value contains reserved separator character"
         }
+    }
+
+    /**
+     * Produces the indexing [CompletionTokenStream] for this field using [analyzer] (and optional
+     * [reuse] stream), with the Lucene-format completion payload attached, matching Apache
+     * Lucene's `SuggestField.tokenStream`.
+     */
+    public open fun tokenStream(analyzer: Analyzer, reuse: TokenStream? = null): TokenStream {
+        val baseStream: TokenStream = if (reuse != null) {
+            reuse
+        } else if (analyzer is CompletionAnalyzer) {
+            CompletionTokenStream(
+                input = TokenStream.fromTokens(analyzer.delegate.tokenize(name, value)),
+                preserveSep = analyzer.preserveSep,
+                preservePositionIncrements = analyzer.preservePositionIncrements,
+                maxGraphExpansions = analyzer.maxGraphExpansions,
+            )
+        } else {
+            TokenStream.fromTokens(analyzer.tokenize(name, value))
+        }
+        val completionStream = wrapTokenStream(baseStream)
+        completionStream.setPayload(buildSuggestPayload())
+        return completionStream
+    }
+
+    /**
+     * Wraps [stream] in a [CompletionTokenStream] ready for completion payload indexing, matching
+     * Apache Lucene's `SuggestField.wrapTokenStream`.
+     */
+    protected open fun wrapTokenStream(stream: TokenStream): CompletionTokenStream =
+        stream as? CompletionTokenStream ?: CompletionTokenStream(stream)
+
+    /** Returns the completion field type discriminator byte (`0` for [SuggestField]). */
+    protected open fun type(): Byte = TYPE
+
+    private fun buildSuggestPayload(): ByteArray {
+        val surfaceBytes = value.encodeToByteArray()
+        val out = ByteBuffersDataOutput()
+        out.writeVInt(surfaceBytes.size)
+        out.writeBytes(surfaceBytes, 0, surfaceBytes.size)
+        out.writeVInt(weight + 1)
+        out.writeByte(type())
+        return out.toArrayCopy()
+    }
+
+    public companion object {
+        /** Completion field type discriminator for plain suggestions (`0`). */
+        public const val TYPE: Byte = 0
     }
 }
 
@@ -210,9 +288,86 @@ public class ContextSuggestField(
         }
     }
 
+    override fun type(): Byte = TYPE
+
+    override fun wrapTokenStream(stream: TokenStream): CompletionTokenStream {
+        val prefixStream = if (stream is CompletionTokenStream) {
+            CompletionTokenStream(
+                input = PrefixContextTokenStream(stream.input, CONTEXT_SEPARATOR, contexts),
+                preserveSep = stream.preserveSep,
+                preservePositionIncrements = stream.preservePositionIncrements,
+                maxGraphExpansions = stream.maxGraphExpansions,
+            )
+        } else {
+            CompletionTokenStream(PrefixContextTokenStream(stream, CONTEXT_SEPARATOR, contexts))
+        }
+        return prefixStream
+    }
+
+    private class PrefixContextTokenStream(
+        private val input: TokenStream,
+        private val separator: Char,
+        private val prefixes: List<String>,
+    ) : TokenStream() {
+        private val termAtt = addAttribute<CharTermAttribute>()
+        private val posIncAtt = addAttribute<PositionIncrementAttribute>()
+        private var idx: Int = -1
+        private var emittedEmptySeparator: Boolean = false
+
+        override fun incrementToken(): Boolean {
+            if (idx == -1) {
+                idx = 0
+                clearAttributes()
+                posIncAtt.setPositionIncrement(1)
+                if (idx < prefixes.size) {
+                    termAtt.setEmpty().append(prefixes[idx++]).append(separator)
+                } else {
+                    emittedEmptySeparator = true
+                    termAtt.setEmpty().append(separator)
+                }
+                return true
+            }
+            if (idx < prefixes.size) {
+                clearAttributes()
+                posIncAtt.setPositionIncrement(0)
+                termAtt.setEmpty().append(prefixes[idx++]).append(separator)
+                return true
+            }
+            return input.incrementToken().also { hasMore ->
+                if (hasMore) {
+                    val upTerm = input.getAttribute<CharTermAttribute>()
+                    val upPos = input.getAttribute<PositionIncrementAttribute>()
+                    clearAttributes()
+                    termAtt.setEmpty().append(upTerm?.toString() ?: "")
+                    posIncAtt.setPositionIncrement(upPos?.getPositionIncrement() ?: 1)
+                }
+            }
+        }
+
+        override fun reset() {
+            super.reset()
+            input.reset()
+            idx = -1
+            emittedEmptySeparator = false
+        }
+
+        override fun end() {
+            super.end()
+            input.end()
+        }
+
+        override fun close() {
+            super.close()
+            input.close()
+        }
+    }
+
     public companion object {
         /** Separator between context labels and completion tokens (`U+001D`). */
         public const val CONTEXT_SEPARATOR: Char = '\u001D'
+
+        /** Completion field type discriminator for context-enabled suggestions (`1`). */
+        public const val TYPE: Byte = 1
     }
 }
 
@@ -397,14 +552,59 @@ public open class TopSuggestDocsCollector(
 }
 
 /**
- * Base completion query evaluated by [SuggestIndexSearcher], matching Apache Lucene's
- * `CompletionQuery`.
+ * Base completion query evaluated by [SuggestIndexSearcher] or via [Query.createWeight] over
+ * [CompletionTerms] segments, matching Apache Lucene's
+ * `org.apache.lucene.search.suggest.document.CompletionQuery`.
  */
 public sealed class CompletionQuery(
     public val field: String,
     public val text: String,
     public val filter: ((Int) -> Boolean)? = null,
-)
+) : Query {
+    /** Returns the query `(field, text)` term, matching Lucene's `CompletionQuery.getTerm`. */
+    public fun getTerm(): QueryTerm = QueryTerm(field, text)
+
+    /**
+     * Inspects segment [CompletionTerms] metadata on [field] and rewrites non-context queries into
+     * [ContextQuery] when targeting [ContextSuggestField] segments, matching Lucene's
+     * `CompletionQuery.rewrite`.
+     *
+     * @throws IllegalStateException if [field] mixes [SuggestField] and [ContextSuggestField] types
+     *   across segments, or if a [ContextQuery] is run against a non-context [SuggestField].
+     */
+    override fun rewrite(searcher: IndexSearcher): Query {
+        var type: Byte = 0
+        var first = true
+        for (context in searcher.getLeafContexts()) {
+            val terms = context.reader.terms(field) ?: continue
+            if (terms is CompletionTerms) {
+                val t = terms.getType()
+                if (first) {
+                    type = t
+                    first = false
+                } else if (type != t) {
+                    throw IllegalStateException("$field has values of multiple types")
+                }
+            }
+        }
+        if (!first) {
+            if (this is ContextQuery) {
+                if (type == SuggestField.TYPE) {
+                    throw IllegalStateException(
+                        "${this::class.simpleName} can not be executed against a non context-enabled SuggestField: $field",
+                    )
+                }
+            } else if (type == ContextSuggestField.TYPE) {
+                return ContextQuery(this)
+            }
+        }
+        return this
+    }
+
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+}
 
 /**
  * Analyzed prefix completion query matching indexed completions on [field] whose analyzed prefix
@@ -423,6 +623,20 @@ public open class PrefixCompletionQuery(
     init {
         require(field.isNotEmpty()) { "Field name cannot be empty" }
     }
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val stream = CompletionTokenStream(
+            input = TokenStream.fromTokens(analyzer.delegate.tokenize(field, text)),
+            preserveSep = analyzer.preserveSep,
+            preservePositionIncrements = analyzer.preservePositionIncrements,
+            maxGraphExpansions = analyzer.maxGraphExpansions,
+        )
+        return stream.use { CompletionWeight(this, it.toAutomaton()) }
+    }
+
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
 }
 
 /**
@@ -439,6 +653,7 @@ public class FuzzyCompletionQuery(
     public val nonFuzzyPrefix: Int = DEFAULT_NON_FUZZY_PREFIX,
     public val minFuzzyLength: Int = DEFAULT_MIN_FUZZY_LENGTH,
     public val unicodeAware: Boolean = DEFAULT_UNICODE_AWARE,
+    public val determinizeWorkLimit: Int = Operations.DEFAULT_DETERMINIZE_WORK_LIMIT,
 ) : PrefixCompletionQuery(analyzer, field, text, filter) {
     init {
         require(maxEdits in 0..MAX_SUPPORTED_EDITS) {
@@ -450,6 +665,92 @@ public class FuzzyCompletionQuery(
         require(minFuzzyLength >= 0) {
             "minFuzzyLength must be >= 0 (got $minFuzzyLength)"
         }
+        require(determinizeWorkLimit > 0) {
+            "determinizeWorkLimit must be > 0 (got $determinizeWorkLimit)"
+        }
+    }
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val stream = CompletionTokenStream(
+            input = TokenStream.fromTokens(analyzer.delegate.tokenize(field, text)),
+            preserveSep = analyzer.preserveSep,
+            preservePositionIncrements = analyzer.preservePositionIncrements,
+            maxGraphExpansions = analyzer.maxGraphExpansions,
+        )
+        val originalAutomaton = stream.use { it.toAutomaton(unicodeAware) }
+        val refs = ArrayList<IntArray>()
+        var automaton = toLevenshteinAutomata(originalAutomaton, refs)
+        if (unicodeAware) {
+            automaton = Operations.determinize(UTF32ToUTF8().convert(automaton), determinizeWorkLimit)
+        }
+        return FuzzyCompletionWeight(this, automaton, refs)
+    }
+
+    private fun toLevenshteinAutomata(automaton: Automaton, refs: MutableList<IntArray>): Automaton {
+        val subs = ArrayList<Automaton>()
+        val finiteStrings = FiniteStringsIterator(automaton)
+        while (true) {
+            val string = finiteStrings.next() ?: break
+            refs.add(string.copyOf())
+            if (string.size <= nonFuzzyPrefix || string.size < minFuzzyLength || maxEdits == 0) {
+                subs.add(Automata.makeString(string, 0, string.size))
+            } else {
+                val suffixInts = string.copyOfRange(nonFuzzyPrefix, string.size)
+                val prefix = buildString(nonFuzzyPrefix) {
+                    for (i in 0 until nonFuzzyPrefix) {
+                        val cp = string[i]
+                        if (unicodeAware && cp > 0xFFFF) {
+                            val rem = cp - 0x10000
+                            append((0xD800 + (rem ushr 10)).toChar())
+                            append((0xDC00 + (rem and 0x3FF)).toChar())
+                        } else {
+                            append(cp.toChar())
+                        }
+                    }
+                }
+                val lev = LevenshteinAutomata(
+                    word = suffixInts,
+                    alphaMax = if (unicodeAware) 0x10FFFF else 255,
+                    withTranspositions = transpositions,
+                )
+                subs.add(
+                    lev.toAutomaton(maxEdits, prefix)
+                        ?: Automata.makeString(string, 0, string.size),
+                )
+            }
+        }
+        return when (subs.size) {
+            0 -> Automata.makeEmpty()
+            1 -> subs[0]
+            else -> Operations.determinize(Operations.union(subs), determinizeWorkLimit)
+        }
+    }
+
+    private class FuzzyCompletionWeight(
+        query: CompletionQuery,
+        automaton: Automaton,
+        private val refs: List<IntArray>,
+    ) : CompletionWeight(query, automaton) {
+        private var currentBoost: Float = 0f
+
+        override fun setNextMatch(pathPrefix: com.oddlyclever.kucene.compat.lucene.fst.IntsRef) {
+            var maxCount = 0
+            for (ref in refs) {
+                val minLen = minOf(ref.size, pathPrefix.length)
+                var count = 0
+                for (i in 0 until minLen) {
+                    if (ref[i] == pathPrefix.ints[pathPrefix.offset + i]) {
+                        count++
+                    } else {
+                        break
+                    }
+                }
+                if (count > maxCount) maxCount = count
+            }
+            currentBoost = maxCount.toFloat()
+        }
+
+        override fun boost(): Float = currentBoost
     }
 
     public companion object {
@@ -481,9 +782,27 @@ public class RegexCompletionQuery(
     field: String,
     public val pattern: String,
     filter: ((Int) -> Boolean)? = null,
+    public val flags: Int = RegExp.ALL,
+    public val determinizeWorkLimit: Int = Operations.DEFAULT_DETERMINIZE_WORK_LIMIT,
 ) : CompletionQuery(field, pattern, filter) {
     init {
         require(field.isNotEmpty()) { "Field name cannot be empty" }
+        require(determinizeWorkLimit > 0) {
+            "determinizeWorkLimit must be > 0 (got $determinizeWorkLimit)"
+        }
+    }
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val automaton = if (pattern.isEmpty()) {
+            Automata.makeEmpty()
+        } else {
+            Operations.determinize(RegExp(pattern, flags).toAutomaton(), determinizeWorkLimit)
+        }
+        return CompletionWeight(this, automaton)
+    }
+
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
     }
 }
 
@@ -530,6 +849,110 @@ public class ContextQuery(
     public fun addAllContexts(): ContextQuery {
         matchAllContexts = true
         return this
+    }
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val innerWeight = innerQuery.createWeight(searcher, scoreMode, boost) as CompletionWeight
+        val innerAutomaton = innerWeight.getAutomaton()
+        if (Operations.isEmpty(innerAutomaton)) {
+            return CompletionWeight(this, Automata.makeEmpty())
+        }
+        val optionalSepLabel = Operations.optional(Automata.makeChar(CompletionAnalyzer.SEP_LABEL.code))
+        val contextAutomaton = Operations.concatenate(
+            listOf(toContextAutomaton(contextSpecs, matchAllContexts), optionalSepLabel, innerAutomaton),
+        )
+        val determinized = Operations.determinize(contextAutomaton, Operations.DEFAULT_DETERMINIZE_WORK_LIMIT)
+
+        val boostMap = HashMap<String, Float>(contextSpecs.size)
+        for (spec in contextSpecs) {
+            boostMap[spec.context] = spec.boost
+        }
+        val lengths = contextSpecs.map { it.context.encodeToByteArray().size }.distinct().sortedDescending().toIntArray()
+        return ContextCompletionWeight(this, determinized, innerWeight, boostMap, lengths)
+    }
+
+    override fun visit(visitor: QueryVisitor) {
+        visitor.visitLeaf(this)
+    }
+
+    private fun toContextAutomaton(specs: List<ContextSpec>, allContexts: Boolean): Automaton {
+        val matchAll = Operations.repeat(Automata.makeAnyString())
+        val sep = Automata.makeChar(ContextSuggestField.CONTEXT_SEPARATOR.code)
+        if (allContexts || specs.isEmpty()) {
+            return Operations.concatenate(listOf(matchAll, sep))
+        }
+        val parts = ArrayList<Automaton>(specs.size)
+        for (spec in specs) {
+            val seq = ArrayList<Automaton>(3)
+            seq.add(Automata.makeBinary(spec.context.encodeToByteArray()))
+            if (!spec.exact) {
+                seq.add(matchAll)
+            }
+            seq.add(sep)
+            parts.add(Operations.concatenate(seq))
+        }
+        return if (parts.size == 1) parts[0] else Operations.union(parts)
+    }
+
+    private class ContextCompletionWeight(
+        query: CompletionQuery,
+        automaton: Automaton,
+        private val innerWeight: CompletionWeight,
+        private val boostMap: Map<String, Float>,
+        private val sortedByteLengthsDesc: IntArray,
+    ) : CompletionWeight(query, automaton) {
+        private var currentContext: CharSequence? = null
+        private var currentBoost: Float = 0f
+
+        override fun setNextMatch(pathPrefix: com.oddlyclever.kucene.compat.lucene.fst.IntsRef) {
+            val sepCode = ContextSuggestField.CONTEXT_SEPARATOR.code
+            val totalLen = pathPrefix.length
+            val off = pathPrefix.offset
+            var sepIdx = -1
+            for (i in 0 until totalLen) {
+                if (pathPrefix.ints[off + i] == sepCode) {
+                    sepIdx = i
+                    break
+                }
+            }
+            if (sepIdx > 0) {
+                val ctxBytes = ByteArray(sepIdx) { i -> pathPrefix.ints[off + i].toByte() }
+                val ctxStr = ctxBytes.decodeToString()
+                currentContext = ctxStr
+                var matchedBoost: Float? = null
+                for (len in sortedByteLengthsDesc) {
+                    if (len > ctxBytes.size) continue
+                    val prefixStr = ctxBytes.decodeToString(0, len)
+                    val b = boostMap[prefixStr]
+                    if (b != null) {
+                        matchedBoost = b
+                        break
+                    }
+                }
+                currentBoost = matchedBoost ?: 0f
+            } else {
+                currentContext = null
+                currentBoost = 0f
+            }
+            if (sepIdx >= 0) {
+                var innerStart = sepIdx + 1
+                if (innerStart < totalLen && pathPrefix.ints[off + innerStart] == CompletionAnalyzer.SEP_LABEL.code) {
+                    innerStart++
+                }
+                val innerLen = (totalLen - innerStart).coerceAtLeast(0)
+                innerWeight.applyMatch(
+                    com.oddlyclever.kucene.compat.lucene.fst.IntsRef(
+                        pathPrefix.ints,
+                        off + innerStart,
+                        innerLen,
+                    ),
+                )
+            }
+        }
+
+        override fun context(): CharSequence? = currentContext
+
+        override fun boost(): Float = currentBoost + innerWeight.currentBoost()
     }
 
     internal fun evaluateContext(fieldContexts: List<String>?): List<Pair<String?, Float>> {

@@ -50,7 +50,9 @@ Lucene10IndexWriter(directory).use { writer ->
 
 `deleteDocuments(Term("id", "doc-1"))` and `updateDocument(Term("id", "doc-1"), document)` delete and replace by an exact term.
 
-The module also has Lucene's UniformSplit postings formats, `UniformSplitPostingsFormat` and `STUniformSplitPostingsFormat` in package `com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit`. They write and read the same `.ustb`/`.ustd` files as Lucene, and Kucene registers the Lucene 10.4 postings they build on when you construct one.
+The module also has Lucene's UniformSplit postings formats, `UniformSplitPostingsFormat` (with `RamUsageUtil`) and `STUniformSplitPostingsFormat` (with single-pass shared-terms merging via `STUniformSplitTermsWriter.merge` and `STMergingTermsEnum`) in package `com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit`. They write and read the same `.ustb`/`.ustd` files as Lucene, and Kucene registers the Lucene 10.4 postings they build on when you construct one.
+
+For taxonomy faceting, `DirectoryTaxonomyWriter` (with `DiskOrdinalMap`, `WriterCache`/`LruWriterCache`, `defaultTaxonomyWriterCache`, `getCache`, `setCacheMissesUntilFill`), `DirectoryTaxonomyReader` (`getBulkOrdinals`, `getBulkPath`, `getChildren`, `getCommitUserData`, ref-counting, `setCacheSize`, `openIfChanged`), `FastTaxonomyFacetCounts`/`TaxonomyFacetIntAssociations`/`TaxonomyFacetFloatAssociations` (`getTopDims`, `childrenLoaded`, `siblingsLoaded`), `PrintTaxonomyStats.printStats`, and `SearcherTaxonomyManager` (`SearcherAndTaxonomy`) work over Lucene-compatible sidecar taxonomy indexes.
 
 ## Invariants and traps
 

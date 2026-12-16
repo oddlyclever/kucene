@@ -13,10 +13,13 @@ import com.oddlyclever.kucene.compat.lucene.codecs.KnnVectorsWriter
 import com.oddlyclever.kucene.compat.lucene.codecs.PointsFormat
 import com.oddlyclever.kucene.compat.lucene.codecs.PointsReader
 import com.oddlyclever.kucene.compat.lucene.codecs.PointsWriter
+import com.oddlyclever.kucene.compat.lucene.codecs.hnsw.DefaultFlatVectorScorer
 import com.oddlyclever.kucene.compat.lucene.codecs.lucene90.Lucene90PointsWriter
 import com.oddlyclever.kucene.store.CorruptIndexException
+import com.oddlyclever.kucene.store.Float16
 import com.oddlyclever.kucene.store.IndexInput
 import com.oddlyclever.kucene.store.IndexOutput
+import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
 import com.oddlyclever.kucene.store.index.FieldInfo
 import com.oddlyclever.kucene.store.index.Float16VectorValues
@@ -884,6 +887,109 @@ public open class SimpleTextKnnVectorsReader(
     public open fun getVectorCount(fieldInfo: FieldInfo): Int =
         fieldEntries[fieldInfo.number]?.ordToDoc?.size
             ?: throw IllegalArgumentException("field='${fieldInfo.name}' not found")
+
+    /**
+     * Returns off-heap memory usage breakdown by file component for [fieldInfo], or `null` if no
+     * vectors exist for the field. `SimpleText` stores no off-heap vector structures, so an empty
+     * map is returned when the field is present.
+     */
+    public open fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long>? {
+        if (fieldInfo.number !in fieldEntries) return null
+        return emptyMap()
+    }
+
+    /**
+     * Performs an exhaustive linear kNN similarity scan over float32 vectors in [field] against
+     * [target], forwarding unmasked accepted `(docId, score)` pairs to [collect] until exhausted
+     * or [collect] returns `false` for early termination.
+     *
+     * @throws IllegalArgumentException if [target] length differs from field vector dimension.
+     */
+    public open fun search(
+        field: String,
+        target: FloatArray,
+        acceptDocs: Bits? = null,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getFloatVectorValues(field) ?: return
+        if (target.size != values.dimension()) {
+            throw IllegalArgumentException(
+                "vector query dimension: ${target.size} differs from field dimension: ${values.dimension()}",
+            )
+        }
+        val info = checkNotNull(readState.fieldInfos.fieldInfo(field))
+        val similarity = info.vectorSimilarity
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            val vector = values.vectorValue(ord)
+            val score = DefaultFlatVectorScorer.scoreFloats(similarity, vector, target)
+            if (!collect(doc, score)) break
+        }
+    }
+
+    /**
+     * Performs an exhaustive linear kNN similarity scan over signed-byte vectors in [field] against
+     * [target], forwarding unmasked accepted `(docId, score)` pairs to [collect] until exhausted
+     * or [collect] returns `false` for early termination.
+     *
+     * @throws IllegalArgumentException if [target] length differs from field vector dimension.
+     */
+    public open fun search(
+        field: String,
+        target: ByteArray,
+        acceptDocs: Bits? = null,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getByteVectorValues(field) ?: return
+        if (target.size != values.dimension()) {
+            throw IllegalArgumentException(
+                "vector query dimension: ${target.size} differs from field dimension: ${values.dimension()}",
+            )
+        }
+        val info = checkNotNull(readState.fieldInfos.fieldInfo(field))
+        val similarity = info.vectorSimilarity
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            val vector = values.vectorValue(ord)
+            val score = DefaultFlatVectorScorer.scoreBytes(similarity, vector, target)
+            if (!collect(doc, score)) break
+        }
+    }
+
+    /**
+     * Performs an exhaustive linear kNN similarity scan over IEEE-754 float16 (`ShortArray`) vectors
+     * in [field] against [target], forwarding unmasked accepted `(docId, score)` pairs to [collect]
+     * until exhausted or [collect] returns `false` for early termination.
+     *
+     * @throws IllegalArgumentException if [target] length differs from field vector dimension.
+     */
+    public open fun search(
+        field: String,
+        target: ShortArray,
+        acceptDocs: Bits? = null,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getFloat16VectorValues(field) ?: return
+        if (target.size != values.dimension()) {
+            throw IllegalArgumentException(
+                "vector query dimension: ${target.size} differs from field dimension: ${values.dimension()}",
+            )
+        }
+        val info = checkNotNull(readState.fieldInfos.fieldInfo(field))
+        val similarity = info.vectorSimilarity
+        val targetFloats = FloatArray(target.size) { i -> Float16.float16ToFloat(target[i]) }
+        val candidateFloats = FloatArray(target.size)
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            val raw = values.vectorValue(ord)
+            for (i in raw.indices) candidateFloats[i] = Float16.float16ToFloat(raw[i])
+            val score = DefaultFlatVectorScorer.scoreFloats(similarity, candidateFloats, targetFloats)
+            if (!collect(doc, score)) break
+        }
+    }
 
     override fun checkIntegrity() {
         SimpleTextUtil.checkFooterAtEnd(dataIn, allowEmpty = true)

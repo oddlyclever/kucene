@@ -2,6 +2,7 @@ package com.oddlyclever.kucene
 
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.IndexReader
+import com.oddlyclever.kucene.store.index.LeafReaderContext
 import kotlin.math.min
 import kotlin.math.nextDown
 import kotlin.math.nextUp
@@ -757,8 +758,8 @@ public class DoubleRangeOnRangeFacetCounts(
  */
 public class RandomSamplingFacetsCollector(
     public val sampleSize: Int,
-    seed: Long = 0L,
-) {
+    private val seed: Long = 0L,
+) : SimpleCollector() {
     init {
         require(sampleSize > 0) { "sampleSize must be positive: $sampleSize" }
     }
@@ -783,6 +784,40 @@ public class RandomSamplingFacetsCollector(
 
     private var leftoverBin: Int = NOT_CALCULATED
     private var leftoverIndex: Int = NOT_CALCULATED
+    private val collectedLeaves: ArrayList<Pair<LeafReaderContext, MutableList<Int>>> = ArrayList()
+    private var currentLeafDocs: MutableList<Int>? = null
+    private var lastReaderLeaves: List<Pair<LeafReaderContext, List<Int>>>? = null
+    private var sampledMatchingDocsCache: List<FacetsCollector.MatchingDocs>? = null
+
+    override fun scoreMode(): ScoreMode = ScoreMode.COMPLETE_NO_SCORES
+
+    override fun doSetNextReader(context: LeafReaderContext) {
+        val docs = ArrayList<Int>()
+        collectedLeaves.add(context to docs)
+        currentLeafDocs = docs
+        sampledMatchingDocsCache = null
+    }
+
+    override fun collect(doc: Int) {
+        checkNotNull(currentLeafDocs) { "collect() called before getLeafCollector()" }.add(doc)
+        sampledMatchingDocsCache = null
+    }
+
+    /** Returns sampled [FacetsCollector.MatchingDocs] across collected leaves (or the latest [sample] run). */
+    public fun getMatchingDocs(): List<FacetsCollector.MatchingDocs> {
+        sampledMatchingDocsCache?.let { return it }
+        val rawLeaves: List<Pair<LeafReaderContext, List<Int>>> = if (collectedLeaves.isNotEmpty()) {
+            collectedLeaves.map { (ctx, list) -> ctx to list.toList() }
+        } else {
+            lastReaderLeaves ?: emptyList()
+        }
+        if (rawLeaves.isEmpty()) {
+            return emptyList()
+        }
+        val matching = sampleLeafDocs(rawLeaves)
+        sampledMatchingDocsCache = matching
+        return matching
+    }
 
     private fun randomLong(): Long {
         x = x xor (x shl 21)
@@ -802,11 +837,21 @@ public class RandomSamplingFacetsCollector(
 
     /** Samples [matchingDocs] across [reader]'s leaves in ascending doc order. */
     public fun sample(reader: IndexReader, matchingDocs: Collection<Int>): Set<Int> {
-        val orderedOriginal = LinkedHashSet<Int>(matchingDocs.size)
-        val leafDocsList = ArrayList<Pair<Int, List<Int>>>()
+        val leafDocsList = ArrayList<Pair<LeafReaderContext, List<Int>>>()
         for (ctx in reader.leaves()) {
             val base = collectLeafBaseHits(ctx, matchingDocs)
-            leafDocsList.add(ctx.docBase to base)
+            leafDocsList.add(ctx to base)
+        }
+        lastReaderLeaves = leafDocsList
+        sampledMatchingDocsCache = sampleLeafDocs(leafDocsList)
+        return sampledMatchingDocs
+    }
+
+    private fun sampleLeafDocs(
+        leafDocsList: List<Pair<LeafReaderContext, List<Int>>>,
+    ): List<FacetsCollector.MatchingDocs> {
+        val orderedOriginal = LinkedHashSet<Int>()
+        for ((ctx, base) in leafDocsList) {
             for (local in base) {
                 orderedOriginal.add(ctx.docBase + local)
             }
@@ -819,14 +864,18 @@ public class RandomSamplingFacetsCollector(
         if (totalHits <= sampleSize) {
             samplingRate = 1.0
             sampledMatchingDocs = orderedOriginal
-            return sampledMatchingDocs
+            return leafDocsList.mapNotNull { (ctx, base) ->
+                if (base.isEmpty()) null
+                else FacetsCollector.MatchingDocs(ctx, base.toIntArray(), base.size)
+            }
         }
 
         samplingRate = sampleSize.toDouble() / totalHits
         val binSize = (1.0 / samplingRate).toInt()
         val sampled = LinkedHashSet<Int>()
+        val sampledLeaves = ArrayList<FacetsCollector.MatchingDocs>()
 
-        for ((docBase, docsInLeaf) in leafDocsList) {
+        for ((ctx, docsInLeaf) in leafDocsList) {
             var counter = 0
             var limit: Int
             var randomIndex: Int
@@ -837,9 +886,11 @@ public class RandomSamplingFacetsCollector(
                 limit = binSize
                 randomIndex = nextInt(binSize)
             }
+            val sampledLocal = ArrayList<Int>()
             for (local in docsInLeaf) {
                 if (counter == randomIndex) {
-                    sampled.add(docBase + local)
+                    sampled.add(ctx.docBase + local)
+                    sampledLocal.add(local)
                 }
                 counter++
                 if (counter >= limit) {
@@ -855,9 +906,12 @@ public class RandomSamplingFacetsCollector(
                 leftoverBin = limit - counter
                 leftoverIndex = if (randomIndex > counter) randomIndex - counter else NOT_CALCULATED
             }
+            if (sampledLocal.isNotEmpty()) {
+                sampledLeaves.add(FacetsCollector.MatchingDocs(ctx, sampledLocal.toIntArray(), docsInLeaf.size))
+            }
         }
         sampledMatchingDocs = sampled
-        return sampledMatchingDocs
+        return sampledLeaves
     }
 
     /**
@@ -892,8 +946,31 @@ public class RandomSamplingFacetsCollector(
         return result.copy(value = correctedTotal, labelValues = fixedLabelValues)
     }
 
-    private companion object {
+    public companion object {
         private const val NOT_CALCULATED = -1
+
+        /**
+         * Creates a [CollectorManager] reducing slice [RandomSamplingFacetsCollector]s across
+         * segments, matching Apache Lucene's `RandomSamplingFacetsCollector.createManager`.
+         */
+        public fun createManager(
+            sampleSize: Int,
+            seed: Long = 0L,
+        ): CollectorManager<RandomSamplingFacetsCollector, RandomSamplingFacetsCollector> =
+            object : CollectorManager<RandomSamplingFacetsCollector, RandomSamplingFacetsCollector> {
+                override fun newCollector(): RandomSamplingFacetsCollector =
+                    RandomSamplingFacetsCollector(sampleSize, seed)
+
+                override fun reduce(collectors: Collection<RandomSamplingFacetsCollector>): RandomSamplingFacetsCollector {
+                    if (collectors.isEmpty()) return RandomSamplingFacetsCollector(sampleSize, seed)
+                    val merged = RandomSamplingFacetsCollector(sampleSize, seed)
+                    for (c in collectors) {
+                        merged.collectedLeaves.addAll(c.collectedLeaves)
+                    }
+                    merged.getMatchingDocs()
+                    return merged
+                }
+            }
 
         private fun termDocFreq(reader: IndexReader, field: String, term: String): Int {
             var total = 0
