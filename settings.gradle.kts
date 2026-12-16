@@ -35,3 +35,4 @@ include(":kucene-highlighter") // snippet extraction with matched spans
 include(":kucene-vectors")     // HNSW vector search for hybrid BM25 + embeddings
 include(":kucene-suggest")     // prefix, fuzzy, and infix autocomplete suggesters
 include(":kucene-spatial3d")   // 3D ellipsoidal Geo3D geometry and point search
+include(":kucene-spatial-extras") // Spatial4j shape model, prefix trees, bbox, and composite strategies

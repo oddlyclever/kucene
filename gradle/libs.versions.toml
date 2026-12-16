@@ -48,6 +48,7 @@ lucene-classification = { module = "org.apache.lucene:lucene-classification", ve
 lucene-monitor = { module = "org.apache.lucene:lucene-monitor", version.ref = "lucene" }
 lucene-misc = { module = "org.apache.lucene:lucene-misc", version.ref = "lucene" }
 lucene-spatial3d = { module = "org.apache.lucene:lucene-spatial3d", version.ref = "lucene" }
+lucene-spatial-extras = { module = "org.apache.lucene:lucene-spatial-extras", version.ref = "lucene" }
 lucene9-core = { module = "org.apache.lucene:lucene-core", version.ref = "lucene9" }
 lucene9-backward-codecs = { module = "org.apache.lucene:lucene-backward-codecs", version.ref = "lucene9" }
 
