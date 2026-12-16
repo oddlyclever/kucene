@@ -197,7 +197,7 @@ public class Lucene90CompressingStoredFieldsReader private constructor(
     )
 
     /** Hints preloading the chunk owning [docID]. */
-    public fun prefetch(@Suppress("UNUSED_PARAMETER") docID: Int) {}
+    public override fun prefetch(@Suppress("UNUSED_PARAMETER") docID: Int) {}
 
     override fun document(docId: Int): StoredDocument {
         val values = delegate.document(docId)
@@ -454,7 +454,7 @@ public class Lucene90CompressingTermVectorsReader private constructor(
     )
 
     /** Hints preloading the chunk owning [docID]. */
-    public fun prefetch(@Suppress("UNUSED_PARAMETER") docID: Int) {}
+    public override fun prefetch(@Suppress("UNUSED_PARAMETER") docID: Int) {}
 
     override fun get(docId: Int): Map<String, Terms>? {
         val rawFields = delegate.get(docId) ?: return null
@@ -740,7 +740,7 @@ private class FieldTermVectorTerms(
             return SeekStatus.END
         }
 
-        public fun seekExact(ord: Long) {
+        public override fun seekExact(ord: Long) {
             idx = ord.toInt()
         }
 

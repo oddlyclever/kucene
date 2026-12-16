@@ -13,6 +13,12 @@ public sealed interface SpanQuery : Query {
             }
         }
 
+    /**
+     * Rewrites the multi-term wrappers inside this query against the whole index, as Lucene's span queries rewrite
+     * their clauses.
+     */
+    override fun rewrite(searcher: IndexSearcher): Query = rewriteSpanClauses(this, searcher)
+
     /** Indexed field searched by this span query. */
     public val field: String
 }
@@ -97,6 +103,31 @@ public sealed interface SpanRewriteMethod {
             require(size >= 1) { "size must be at least 1, got $size" }
         }
     }
+
+    /**
+     * At most [size] matching terms, the most frequent across the index by [order], like Lucene's
+     * `FrequentTermsSpanBooleanQueryRewrite`.
+     */
+    public data class FrequentTerms(
+        public val size: Int,
+        public val order: FrequentTermsOrder = FrequentTermsOrder.DocFreq,
+    ) : SpanRewriteMethod {
+        init {
+            require(size >= 1) { "size must be at least 1, got $size" }
+        }
+
+        /** The most terms kept, like Lucene's `getMaxSize`. */
+        public fun getMaxSize(): Int = size
+    }
+}
+
+/** How [SpanRewriteMethod.FrequentTerms] ranks terms, like Lucene's `DF_ORDER` and `DF_THEN_TTF_ORDER`. */
+public enum class FrequentTermsOrder {
+    /** By document frequency; the least frequent term is dropped first. */
+    DocFreq,
+
+    /** By document frequency, ties broken by total term frequency. */
+    DocFreqThenTotalTermFreq,
 }
 
 /** Matches the union of all spans produced by [clauses]. */
@@ -209,16 +240,57 @@ public data class SpanMultiTermQueryWrapper(
     /** How the matching terms become span terms, like Lucene's `SpanMultiTermQueryWrapper.setRewriteMethod`. */
     public val rewriteMethod: SpanRewriteMethod = SpanRewriteMethod.ScoringSpanQuery,
 ) : SpanQuery {
+    /** The terms this wrapper resolved to over a whole index when rewritten, or `null` before rewriting. */
+    private var resolvedTerms: Set<String>? = null
+
     /** The wrapped multi-term query, like Lucene's `SpanMultiTermQueryWrapper.getWrappedQuery`. */
     public fun getWrappedQuery(): Query = query
 
+    /** The rewrite method, like Lucene's `SpanMultiTermQueryWrapper.getRewriteMethod`. */
+    public fun rewriteMethod(): SpanRewriteMethod = rewriteMethod
+
+    /**
+     * Resolves the terms the [rewriteMethod] keeps over every segment of the searcher's index, as Lucene's
+     * `SpanMultiTermQueryWrapper.rewrite` does before it builds the span weight.
+     */
+    override fun rewrite(searcher: IndexSearcher): Query {
+        if (resolvedTerms != null) return this
+        // Lucene's ScoringRewrite visits the matching terms in byte order with index-wide statistics.
+        val stats = HashMap<String, LongArray>()
+        for (ctx in searcher.reader.leaves()) {
+            val te = ctx.reader.terms(field)?.iterator() ?: continue
+            while (true) {
+                val t = te.next() ?: break
+                if (!matchesMultiTermQuery(query, t)) continue
+                val acc = stats.getOrPut(t) { LongArray(2) }
+                acc[0] += te.docFreq().toLong()
+                acc[1] += te.totalTermFreq()
+            }
+        }
+        val sorted = stats.keys.sortedWith(::compareStringsUtf8)
+        val kept: Set<String> = when (val m = rewriteMethod) {
+            SpanRewriteMethod.ScoringSpanQuery -> stats.keys
+            // Lucene's TopTermsRewrite keeps, at equal boosts, the smallest terms in byte order.
+            is SpanRewriteMethod.TopTerms -> sorted.take(m.size).toSet()
+            is SpanRewriteMethod.FrequentTerms -> frequentTerms(sorted.map { it to stats.getValue(it) }, m)
+        }
+        return copy().also { it.resolvedTerms = kept }
+    }
+
+    // A rewritten wrapper differs from the original, so IndexSearcher.rewrite keeps the resolved one.
+    override fun equals(other: Any?): Boolean =
+        other is SpanMultiTermQueryWrapper && query == other.query && rewriteMethod == other.rewriteMethod && resolvedTerms == other.resolvedTerms
+
+    override fun hashCode(): Int = (31 * query.hashCode() + rewriteMethod.hashCode()) * 31 + resolvedTerms.hashCode()
+
     /** The matching terms of [terms] this wrapper expands to, after its [rewriteMethod]. */
     internal fun expand(terms: Iterable<String>): List<String> {
+        resolvedTerms?.let { kept -> return terms.filter { it in kept } }
         val matching = terms.filter { matchesMultiTermQuery(query, it) }
         return when (val m = rewriteMethod) {
             SpanRewriteMethod.ScoringSpanQuery -> matching
-            // Lucene's TopTermsRewrite keeps, at equal boosts, the smallest terms in byte order.
             is SpanRewriteMethod.TopTerms -> matching.sortedWith(::compareStringsUtf8).take(m.size)
+            is SpanRewriteMethod.FrequentTerms -> matching.sortedWith(::compareStringsUtf8).take(m.size)
         }
     }
 
@@ -632,4 +704,75 @@ internal fun spanSloppyFreq(spans: List<SpanMatch>): Float {
         freq = (freq + 1.0 / (1.0 + s.width)).toFloat()
     }
     return freq
+}
+
+/**
+ * The terms Lucene's `FrequentTermsSpanBooleanQueryRewrite` keeps: [stats] (term to docFreq and totalTermFreq, in
+ * byte order) offered in order to Lucene's bounded `PriorityQueue`, whose tie handling decides which equal terms stay.
+ */
+private fun frequentTerms(stats: List<Pair<String, LongArray>>, method: SpanRewriteMethod.FrequentTerms): Set<String> {
+    fun lessThan(a: Pair<String, LongArray>, b: Pair<String, LongArray>): Boolean {
+        val c = a.second[0].compareTo(b.second[0])
+        if (c != 0 || method.order == FrequentTermsOrder.DocFreq) return c < 0
+        return a.second[1] < b.second[1]
+    }
+    val maxSize = method.size
+    val heap = arrayOfNulls<Pair<String, LongArray>>(maxSize + 1)
+    var size = 0
+    fun upHeap(origPos: Int) {
+        var i = origPos
+        val node = heap[i]!!
+        var j = i ushr 1
+        while (j > 0 && lessThan(node, heap[j]!!)) {
+            heap[i] = heap[j]
+            i = j
+            j = j ushr 1
+        }
+        heap[i] = node
+    }
+    fun downHeap(start: Int) {
+        var i = start
+        val node = heap[i]!!
+        var j = i shl 1
+        var k = j + 1
+        if (k <= size && lessThan(heap[k]!!, heap[j]!!)) j = k
+        while (j <= size && lessThan(heap[j]!!, node)) {
+            heap[i] = heap[j]
+            i = j
+            j = i shl 1
+            k = j + 1
+            if (k <= size && lessThan(heap[k]!!, heap[j]!!)) j = k
+        }
+        heap[i] = node
+    }
+    for (e in stats) {
+        if (size < maxSize) {
+            size++
+            heap[size] = e
+            upHeap(size)
+        } else if (lessThan(heap[1]!!, e)) {
+            heap[1] = e
+            downHeap(1)
+        }
+    }
+    return (1..size).mapTo(HashSet()) { heap[it]!!.first }
+}
+
+/** [query] with every [SpanMultiTermQueryWrapper] it holds rewritten against [searcher]'s index. */
+internal fun rewriteSpanClauses(query: SpanQuery, searcher: IndexSearcher): SpanQuery {
+    fun r(q: SpanQuery): SpanQuery = if (q is SpanMultiTermQueryWrapper) q.rewrite(searcher) as SpanQuery else rewriteSpanClauses(q, searcher)
+    return when (query) {
+        is SpanNearQuery -> query.copy(clauses = query.clauses.map(::r))
+        is SpanOrQuery -> query.copy(clauses = query.clauses.map(::r))
+        is SpanNotQuery -> query.copy(include = r(query.include), exclude = r(query.exclude))
+        is SpanPositionRangeQuery -> query.copy(match = r(query.match))
+        is SpanFirstQuery -> query.copy(match = r(query.match))
+        is SpanContainingQuery -> query.copy(big = r(query.big), little = r(query.little))
+        is SpanWithinQuery -> query.copy(big = r(query.big), little = r(query.little))
+        is FieldMaskingSpanQuery -> query.copy(maskedQuery = r(query.maskedQuery))
+        is PayloadScoreQuery -> query.copy(wrappedQuery = r(query.wrappedQuery))
+        is SpanMultiTermQueryWrapper -> query.rewrite(searcher) as SpanQuery
+        // Leaves, and wrappers whose subclasses Kucene cannot rebuild generically, keep their clauses as they are.
+        else -> query
+    }
 }

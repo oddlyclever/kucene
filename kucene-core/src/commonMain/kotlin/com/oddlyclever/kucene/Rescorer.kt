@@ -192,6 +192,30 @@ public data class RescoreTopNQuery(
 
     public companion object {
         /**
+         * Creates a [RescoreTopNQuery] scoring matches using full-precision float vectors in
+         * [field], matching Lucene's `RescoreTopNQuery.createFullPrecisionRescorerQuery`.
+         */
+        public fun createFullPrecisionRescorerQuery(
+            inQuery: Query,
+            targetVector: FloatArray,
+            field: String,
+            n: Int,
+        ): RescoreTopNQuery =
+            RescoreTopNQuery(inQuery, FullPrecisionFloatVectorSimilarityValuesSource(targetVector, field), n)
+
+        /**
+         * Creates a [RescoreTopNQuery] scoring matches using full-precision float16 vectors in
+         * [field], matching Lucene's `RescoreTopNQuery.createFullPrecisionRescorerQuery`.
+         */
+        public fun createFullPrecisionRescorerQuery(
+            inQuery: Query,
+            targetVector: ShortArray,
+            field: String,
+            n: Int,
+        ): RescoreTopNQuery =
+            RescoreTopNQuery(inQuery, FullPrecisionFloat16VectorSimilarityValuesSource(targetVector, field), n)
+
+        /**
          * Creates a [RescoreTopNQuery] scoring matches with a [DoubleValuesSource.LateInteraction]
          * field, matching Lucene's `RescoreTopNQuery.createLateInteractionQuery`.
          */

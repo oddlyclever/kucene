@@ -71,6 +71,10 @@ public abstract class FilteredTermsEnum protected constructor(
 
     override fun impacts(flags: Int): ImpactsEnum = tenum.impacts(flags)
 
+    override fun ord(): Long = tenum.ord()
+
+    override fun termState(): TermState = tenum.termState()
+
     override fun seekExact(term: String): Boolean =
         throw UnsupportedOperationException("${this::class.simpleName} does not support seeking")
 

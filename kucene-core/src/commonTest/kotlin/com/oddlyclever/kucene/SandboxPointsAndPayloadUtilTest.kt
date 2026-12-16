@@ -161,7 +161,7 @@ class SandboxPointsAndPayloadUtilTest {
         val reader = object : IndexReader() {
             private val ctx = listOf(LeafReaderContext(leaf, 0, 0))
             override fun leaves(): List<LeafReaderContext> = ctx
-            override fun close() = leaf.close()
+            override fun doClose() = leaf.close()
         }
 
         val util = PayloadSpanUtil(reader)

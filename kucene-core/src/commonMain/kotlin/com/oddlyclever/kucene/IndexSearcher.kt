@@ -1,7 +1,9 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.CompositeReader
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.IndexReader
+import com.oddlyclever.kucene.store.index.IndexReaderContext
 import com.oddlyclever.kucene.store.index.StoredFields
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
@@ -54,6 +56,29 @@ public class IndexSearcher(
                 require(value >= 1) { "maxClauseCount must be >= 1" }
                 field = value
             }
+
+        private val DEFAULT_SIMILARITY: Similarity = BM25Similarity()
+        private var defaultQueryCache: QueryCache? = null
+        private var defaultQueryCachingPolicy: QueryCachingPolicy = UsageTrackingQueryCachingPolicy()
+
+        /** Returns the default [Similarity] used by [IndexSearcher], matching Lucene's `IndexSearcher.getDefaultSimilarity`. */
+        public fun getDefaultSimilarity(): Similarity = DEFAULT_SIMILARITY
+
+        /** Returns the default [QueryCache] installed on new [IndexSearcher] instances, matching Lucene's `IndexSearcher.getDefaultQueryCache`. */
+        public fun getDefaultQueryCache(): QueryCache? = defaultQueryCache
+
+        /** Sets the default [QueryCache] for newly constructed [IndexSearcher] instances. */
+        public fun setDefaultQueryCache(cache: QueryCache?) {
+            defaultQueryCache = cache
+        }
+
+        /** Returns the default [QueryCachingPolicy] used by [IndexSearcher], matching Lucene's `IndexSearcher.getDefaultQueryCachingPolicy`. */
+        public fun getDefaultQueryCachingPolicy(): QueryCachingPolicy = defaultQueryCachingPolicy
+
+        /** Sets the default [QueryCachingPolicy] for newly constructed [IndexSearcher] instances. */
+        public fun setDefaultQueryCachingPolicy(policy: QueryCachingPolicy) {
+            defaultQueryCachingPolicy = policy
+        }
     }
 
     /** Whether [q] has only `Should` clauses and needs at most one of them, like Lucene's `isPureDisjunction`. */
@@ -148,11 +173,21 @@ public class IndexSearcher(
     /** Returns `true` if the most recent search terminated early due to [timeout]. */
     public fun timedOut(): Boolean = lastTimedOut
 
+    /** Returns the top-level [IndexReaderContext] of [reader], matching Lucene's `IndexSearcher.getTopReaderContext`. */
+    public fun getTopReaderContext(): IndexReaderContext =
+        if (reader is CompositeReader) {
+            reader.getContext()
+        } else {
+            object : CompositeReader() {
+                override fun getSequentialSubReaders(): List<IndexReader> = listOf(reader)
+            }.getContext()
+        }
+
     /** Optional filter query cache used for non-scoring [Collector] searches and [count]. */
-    public var queryCache: LRUQueryCache? = null
+    public var queryCache: LRUQueryCache? = defaultQueryCache as? LRUQueryCache
 
     /** Policy governing which queries are admitted to [queryCache]. */
-    public var queryCachingPolicy: QueryCachingPolicy = UsageTrackingQueryCachingPolicy()
+    public var queryCachingPolicy: QueryCachingPolicy = defaultQueryCachingPolicy
 
     private fun unwrapForCache(query: Query): Query {
         var q = query
@@ -1703,6 +1738,14 @@ public class IndexSearcher(
                         val local = d - ctx.docBase
                         if (fv.exists(local)) minMatch[d] = maxOf(1L, fv.longVal(local))
                     }
+                }
+            }
+            is LongValuesSource.FromDoubleValuesSource -> {
+                val vals = functionValues.values(m.source, candidates, null)
+                for (d in candidates) {
+                    val v = vals[d] ?: continue
+                    val lv = if (m.sortable) com.oddlyclever.kucene.store.NumericUtils.doubleToSortableLong(v) else v.toLong()
+                    minMatch[d] = maxOf(1L, lv)
                 }
             }
         }

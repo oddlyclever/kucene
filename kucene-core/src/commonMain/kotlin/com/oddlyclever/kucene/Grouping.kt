@@ -1956,7 +1956,7 @@ private fun GroupSelector<*>.selectorNeedsScores(): Boolean = when (this) {
 private fun leavesIndexSearcher(leaves: List<LeafReaderContext>): IndexSearcher {
     val reader = object : IndexReader() {
         override fun leaves(): List<LeafReaderContext> = leaves
-        override fun close() {}
+        override fun doClose() {}
     }
     return IndexSearcher(reader)
 }

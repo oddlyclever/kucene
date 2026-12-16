@@ -160,11 +160,11 @@ class IndexCoreApisTest {
             listOf(
                 object : IndexReader() {
                     override fun leaves() = listOf(LeafReaderContext(numLeafHigh, 0, 0))
-                    override fun close() {}
+                    override fun doClose() {}
                 },
                 object : IndexReader() {
                     override fun leaves() = listOf(LeafReaderContext(numLeafLow, 0, 0))
-                    override fun close() {}
+                    override fun doClose() {}
                 },
             ),
             closeSubReaders = false,

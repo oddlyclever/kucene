@@ -95,6 +95,54 @@ public enum class VectorSimilarityFunction(internal val code: Byte) {
     MaximumInnerProduct(3),
     ;
 
+    /**
+     * The similarity score of [v1] and [v2], higher being closer, like Lucene's
+     * `VectorSimilarityFunction.compare(float[], float[])`. Sums follow Lucene's scalar loops; Lucene fuses
+     * multiply-adds on CPUs with fast FMA, so its result can differ in the last bit there.
+     */
+    public fun compare(v1: FloatArray, v2: FloatArray): Float {
+        require(v1.size == v2.size) { "vector dimensions differ: ${v1.size}!=${v2.size}" }
+        return when (this) {
+            Euclidean -> 1f / (1f + floatSquareDistance(v1, v2))
+            DotProduct -> maxOf((1 + floatDot(v1, v2)) / 2, 0f)
+            Cosine -> maxOf((1 + floatCosine(v1, v2)) / 2, 0f)
+            MaximumInnerProduct -> floatDot(v1, v2).let { if (it < 0) 1 / (1 + -1 * it) else it + 1 }
+        }
+    }
+
+    /** The similarity score of [v1] and [v2], higher being closer, like Lucene's `VectorSimilarityFunction.compare(byte[], byte[])`. */
+    public fun compare(v1: ByteArray, v2: ByteArray): Float {
+        require(v1.size == v2.size) { "vector dimensions differ: ${v1.size}!=${v2.size}" }
+        return when (this) {
+            Euclidean -> {
+                var sum = 0
+                for (i in v1.indices) {
+                    val d = v1[i] - v2[i]
+                    sum += d * d
+                }
+                1f / (1f + sum)
+            }
+            DotProduct -> 0.5f + byteDot(v1, v2) / (v1.size * (1 shl 15)).toFloat()
+            Cosine -> {
+                var sum = 0
+                var norm1 = 0
+                var norm2 = 0
+                for (i in v1.indices) {
+                    val a = v1[i].toInt()
+                    val b = v2[i].toInt()
+                    sum += a * b
+                    norm1 += a * a
+                    norm2 += b * b
+                }
+                (1 + (sum / kotlin.math.sqrt(norm1.toDouble() * norm2.toDouble())).toFloat()) / 2
+            }
+            MaximumInnerProduct -> {
+                val d = byteDot(v1, v2).toFloat()
+                if (d < 0) 1f / (1f - d) else d + 1f
+            }
+        }
+    }
+
     internal companion object {
         fun fromCode(code: Byte): VectorSimilarityFunction =
             entries.firstOrNull { it.code == code } ?: throw CorruptIndexException("invalid distance function: $code")
@@ -414,4 +462,91 @@ public object Lucene94FieldInfosFormat {
         }
         return fileName
     }
+}
+
+private fun byteDot(a: ByteArray, b: ByteArray): Int {
+    var total = 0
+    for (i in a.indices) total += a[i] * b[i]
+    return total
+}
+
+// Lucene's DefaultVectorUtilSupport loops, unrolled the same way so sums round alike.
+private fun floatDot(a: FloatArray, b: FloatArray): Float {
+    var res = 0f
+    var i = 0
+    if (a.size > 32) {
+        var acc1 = 0f
+        var acc2 = 0f
+        var acc3 = 0f
+        var acc4 = 0f
+        val upper = a.size and 3.inv()
+        while (i < upper) {
+            acc1 += a[i] * b[i]
+            acc2 += a[i + 1] * b[i + 1]
+            acc3 += a[i + 2] * b[i + 2]
+            acc4 += a[i + 3] * b[i + 3]
+            i += 4
+        }
+        res += acc1 + acc2 + acc3 + acc4
+    }
+    while (i < a.size) {
+        res += a[i] * b[i]
+        i++
+    }
+    return res
+}
+
+private fun floatCosine(a: FloatArray, b: FloatArray): Float {
+    var sum = 0f
+    var norm1 = 0f
+    var norm2 = 0f
+    var i = 0
+    if (a.size > 32) {
+        var sum1 = 0f
+        var sum2 = 0f
+        var n11 = 0f
+        var n12 = 0f
+        var n21 = 0f
+        var n22 = 0f
+        val upper = a.size and 1.inv()
+        while (i < upper) {
+            sum1 += a[i] * b[i]; n11 += a[i] * a[i]; n21 += b[i] * b[i]
+            sum2 += a[i + 1] * b[i + 1]; n12 += a[i + 1] * a[i + 1]; n22 += b[i + 1] * b[i + 1]
+            i += 2
+        }
+        sum += sum1 + sum2
+        norm1 += n11 + n12
+        norm2 += n21 + n22
+    }
+    while (i < a.size) {
+        sum += a[i] * b[i]; norm1 += a[i] * a[i]; norm2 += b[i] * b[i]
+        i++
+    }
+    return (sum / kotlin.math.sqrt(norm1.toDouble() * norm2.toDouble())).toFloat()
+}
+
+private fun floatSquareDistance(a: FloatArray, b: FloatArray): Float {
+    var res = 0f
+    var i = 0
+    if (a.size > 32) {
+        var acc1 = 0f
+        var acc2 = 0f
+        var acc3 = 0f
+        var acc4 = 0f
+        val upper = a.size and 3.inv()
+        while (i < upper) {
+            val d1 = a[i] - b[i]; acc1 += d1 * d1
+            val d2 = a[i + 1] - b[i + 1]; acc2 += d2 * d2
+            val d3 = a[i + 2] - b[i + 2]; acc3 += d3 * d3
+            val d4 = a[i + 3] - b[i + 3]; acc4 += d4 * d4
+            i += 4
+        }
+        res += acc1 + acc2 + acc3 + acc4
+    }
+    while (i < a.size) {
+        val d = a[i] - b[i]
+        res += d * d
+        i++
+    }
+    return res
 }

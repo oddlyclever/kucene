@@ -187,7 +187,7 @@ class ExtendedFunctionValuesTest {
         val searcher = IndexSearcher(MultiReader(listOf(object : IndexReader() {
             private val ctx = listOf(LeafReaderContext(leaf, 0, 0))
             override fun leaves(): List<LeafReaderContext> = ctx
-            override fun close() {}
+            override fun doClose() {}
         })))
 
         val fHits = searcher.search(

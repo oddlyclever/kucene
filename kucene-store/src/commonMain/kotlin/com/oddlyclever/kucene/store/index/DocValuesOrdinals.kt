@@ -32,7 +32,7 @@ internal class OrdinalTermsEnum(private val count: Int, private val lookup: (Int
     private var current: ByteArray? = null
 
     /** The ordinal of the current term, like Lucene's `TermsEnum.ord`. */
-    fun ord(): Long = ord.toLong()
+    override fun ord(): Long = ord.toLong()
 
     override fun next(): String? {
         if (ord + 1 >= count) {

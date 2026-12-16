@@ -98,7 +98,7 @@ class UniformSplitRoundTripTest {
             for ((field, expected) in data) {
                 val terms = assertNotNull(producer.terms(field)) as UniformSplitTerms
                 assertEquals(expected.size.toLong(), terms.size())
-                assertEquals(BytesRef(expected.keys.last().encodeToByteArray()).length, terms.getMax()?.length)
+                assertEquals(BytesRef(expected.keys.last().encodeToByteArray()).length, terms.getMax()?.size)
                 val te = terms.iterator()
                 for ((term, docs) in expected) {
                     assertEquals(term, te.next())

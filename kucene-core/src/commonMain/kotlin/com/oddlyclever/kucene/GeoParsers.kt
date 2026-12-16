@@ -223,6 +223,45 @@ public class GeoRectangle(
 }
 
 /**
+ * Geographic circle defined by center `(lat, lon)` in degrees and `radius` in meters,
+ * matching Apache Lucene's `org.apache.lucene.geo.Circle`.
+ */
+public class Circle(
+    private val lat: Double,
+    private val lon: Double,
+    private val radiusMeters: Double,
+) : LatLonGeometry() {
+    init {
+        GeoEncoding.checkLatitude(lat)
+        GeoEncoding.checkLongitude(lon)
+        require(radiusMeters.isFinite() && radiusMeters >= 0.0) {
+            "radiusMeters: '$radiusMeters' is invalid"
+        }
+    }
+
+    /** Returns the center's latitude in degrees. */
+    public fun getLat(): Double = lat
+
+    /** Returns the center's longitude in degrees. */
+    public fun getLon(): Double = lon
+
+    /** Returns the radius in meters. */
+    public fun getRadius(): Double = radiusMeters
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is Circle && lat == other.lat && lon == other.lon && radiusMeters == other.radiusMeters)
+
+    override fun hashCode(): Int {
+        var result = lat.hashCode()
+        result = 31 * result + lon.hashCode()
+        result = 31 * result + radiusMeters.hashCode()
+        return result
+    }
+
+    override fun toString(): String = "Circle([$lat,$lon] radius = $radiusMeters meters)"
+}
+
+/**
  * Minimal GeoJSON parser extracting either a `Polygon` or `MultiPolygon` from top-level geometry,
  * a `Feature`, or a single-feature `FeatureCollection`.
  *

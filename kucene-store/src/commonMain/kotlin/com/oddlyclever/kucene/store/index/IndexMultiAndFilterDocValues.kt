@@ -847,6 +847,7 @@ public open class FilterSortedDocValues(
     override fun getValueCount(): Int = inValues.getValueCount()
     override fun lookupTerm(key: ByteArray): Int = inValues.lookupTerm(key)
     override fun termsEnum(): TermsEnum = inValues.termsEnum()
+    override fun intersect(automaton: com.oddlyclever.kucene.store.automaton.CompiledAutomaton): TermsEnum = inValues.intersect(automaton)
 }
 
 /**
@@ -863,6 +864,8 @@ public open class FilterSortedNumericDocValues(
     override fun cost(): Long = inValues.cost()
     override fun advanceExact(target: Int): Boolean = inValues.advanceExact(target)
     override fun longValues(): LongArray = inValues.longValues()
+    override fun docValueCount(): Int = inValues.docValueCount()
+    override fun nextValue(): Long = inValues.nextValue()
 }
 
 /**
@@ -884,4 +887,5 @@ public open class FilterSortedSetDocValues(
     override fun getValueCount(): Long = inValues.getValueCount()
     override fun lookupTerm(key: ByteArray): Long = inValues.lookupTerm(key)
     override fun termsEnum(): TermsEnum = inValues.termsEnum()
+    override fun intersect(automaton: com.oddlyclever.kucene.store.automaton.CompiledAutomaton): TermsEnum = inValues.intersect(automaton)
 }

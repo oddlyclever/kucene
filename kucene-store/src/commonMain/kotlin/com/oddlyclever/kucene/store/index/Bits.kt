@@ -242,6 +242,23 @@ public class FixedBitSet : BitSet {
         }
     }
 
+    /**
+     * ORs [mask] of [maskLen] bits starting at [startBit], matching Apache Lucene's
+     * `FixedBitSet.orMask(int, long, int)`.
+     */
+    public fun orMask(startBit: Int, mask: Long, maskLen: Int) {
+        require(startBit >= 0 && maskLen in 0..64 && startBit + maskLen <= numBits) {
+            "startBit=$startBit, maskLen=$maskLen, numBits=$numBits"
+        }
+        if (maskLen == 0) return
+        val wordIndex = startBit ushr 6
+        val bitOffset = startBit and 63
+        words[wordIndex] = words[wordIndex] or (mask shl bitOffset)
+        if (bitOffset + maskLen > 64) {
+            words[wordIndex + 1] = words[wordIndex + 1] or (mask ushr (64 - bitOffset))
+        }
+    }
+
     /** Clears bit [index] to `0`. */
     override fun clear(index: Int) {
         checkIndex(index)

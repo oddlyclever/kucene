@@ -112,6 +112,9 @@ public class PointInSetQuery(
         .sortedWith { a, b -> compareUnsigned(a, b) }
         .fold(ArrayList<ByteArray>()) { acc, p -> if (acc.isEmpty() || !acc.last().contentEquals(p)) acc.add(p); acc }
 
+    /** Returns the number of indexed point dimensions, matching Lucene's `PointInSetQuery.getNumDims`. */
+    public fun getNumDims(): Int = packedPoints.firstOrNull()?.let { it.size / bytesPerDim } ?: 1
+
     init {
         require(bytesPerDim > 0) { "bytesPerDim must be > 0" }
         val size = this.packedPoints.firstOrNull()?.size
@@ -178,6 +181,9 @@ public data class LatLonDocValuesQuery(public val field: String, public val shap
  * Lucene picks whichever is cheaper per segment; this implementation always evaluates [indexQuery].
  */
 public data class IndexOrDocValuesQuery(public val indexQuery: Query, public val dvQuery: Query) : Query {
+    /** Returns the doc-values fallback query, matching Lucene's `IndexOrDocValuesQuery.getRandomAccessQuery`. */
+    public fun getRandomAccessQuery(): Query = dvQuery
+
     /** Scores through the index query; both queries match the same documents, as Lucene requires. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         searcher.createWeight(indexQuery, scoreMode, boost)

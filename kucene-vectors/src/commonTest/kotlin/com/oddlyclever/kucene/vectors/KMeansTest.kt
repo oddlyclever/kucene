@@ -39,7 +39,9 @@ class KMeansTest {
         val reader = SampleReader.createSampleReader(arrayValues(data), 16, seed = 11L)
         assertEquals(16, reader.size())
         assertEquals(2, reader.dimension())
+        assertEquals(2 * Float.SIZE_BYTES, reader.getVectorByteLength())
         assertFailsWith<IllegalStateException> { reader.ordToDoc(0) }
+        assertFailsWith<IllegalStateException> { reader.copy() }
     }
 
     @Test

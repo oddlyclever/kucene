@@ -1207,7 +1207,7 @@ public class FuzzyLikeThisQuery(
  */
 public class NearestFuzzyQuery(
     private val analyzer: Analyzer = StandardAnalyzer,
-) {
+) : Query {
     private val fieldVals = ArrayList<FuzzyFieldVal>()
 
     /** Adds [queryString] analyzed against [fieldName] for fuzzy variant expansion. */
@@ -1225,6 +1225,15 @@ public class NearestFuzzyQuery(
         ignoreTF = false,
         returnMatchNoDocsWhenEmpty = true,
     )
+
+    /** Rewrites against the searcher's reader, as Lucene's `NearestFuzzyQuery.rewrite(IndexSearcher)` does. */
+    override fun rewrite(searcher: IndexSearcher): Query = rewrite(searcher.reader)
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(rewrite(searcher), scoreMode, boost)
+
+    /** Visits this query as a leaf, as Lucene's `NearestFuzzyQuery.visit` does. */
+    override fun visit(visitor: QueryVisitor): Unit = visitor.visitLeaf(this)
 
     private companion object {
         const val MAX_VARIANTS_PER_TERM = 50

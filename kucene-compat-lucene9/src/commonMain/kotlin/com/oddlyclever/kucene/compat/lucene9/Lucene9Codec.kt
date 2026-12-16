@@ -695,7 +695,7 @@ private class Lucene9CompositeIndexReader(
 ) : IndexReader() {
     override fun leaves(): List<LeafReaderContext> = leafContexts
 
-    override fun close() {
+    override fun doClose() {
         var firstError: Throwable? = null
         for (ctx in leafContexts) {
             try {

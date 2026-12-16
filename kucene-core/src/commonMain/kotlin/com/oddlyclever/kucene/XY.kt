@@ -99,6 +99,23 @@ public class XYPolygon(public val x: FloatArray, public val y: FloatArray, publi
         val v2 = (cx - ax) * (by - ay)
         return if (v1 > v2) 1 else if (v1 < v2) -1 else 0
     }
+
+    public companion object {
+        /** Formats cartesian vertex arrays ([xs], [ys]) as a GeoJSON coordinate array string. */
+        public fun verticesToGeoJSON(xs: FloatArray, ys: FloatArray): String {
+            require(xs.size == ys.size) { "xs and ys must have the same length" }
+            val sb = StringBuilder()
+            sb.append('[')
+            for (i in xs.indices) {
+                sb.append('[').append(xs[i]).append(", ").append(ys[i]).append(']')
+                if (i != xs.lastIndex) {
+                    sb.append(", ")
+                }
+            }
+            sb.append(']')
+            return sb.toString()
+        }
+    }
 }
 
 /** The region an [XYPointQuery] matches. */

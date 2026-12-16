@@ -289,8 +289,8 @@ class BlockTreeOrdsTest {
 
             val bodyReader = reader.terms("body") as OrdsFieldReader
             assertEquals(bodyTerms.size.toLong(), bodyReader.size())
-            assertEquals(bodyTerms.first().first, bodyReader.getMin()!!.utf8ToString())
-            assertEquals(bodyTerms.last().first, bodyReader.getMax()!!.utf8ToString())
+            assertEquals(bodyTerms.first().first, bodyReader.getMin()!!.decodeToString())
+            assertEquals(bodyTerms.last().first, bodyReader.getMax()!!.decodeToString())
 
             // Sequential walk verifying term and ordinal alignment
             val te: OrdsSegmentTermsEnum = bodyReader.iterator()

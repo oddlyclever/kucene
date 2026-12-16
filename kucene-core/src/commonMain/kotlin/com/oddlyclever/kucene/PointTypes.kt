@@ -1170,6 +1170,15 @@ public abstract class MultiRangeQuery(
             docs.asSequence()
         }
 
+    /** Rewrites empty [MultiRangeQuery] to [MatchNoDocsQuery]. */
+    override fun rewrite(searcher: IndexSearcher): Query =
+        if (rangeClauses.isEmpty()) MatchNoDocsQuery else this
+
+    /** Visits this query as a field-filtered leaf in [visitor]. */
+    override fun visit(visitor: QueryVisitor) {
+        if (visitor.acceptField(field)) visitor.visitLeaf(this)
+    }
+
 
     /** Single packed N-dimensional inclusive `[lowerValue, upperValue]` clause. */
     public class RangeClause(

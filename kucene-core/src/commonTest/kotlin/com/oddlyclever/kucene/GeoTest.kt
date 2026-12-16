@@ -2,6 +2,9 @@ package com.oddlyclever.kucene
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** Geo queries and distances on every target; the constants are Lucene 10.6's values on the JVM. */
 class GeoTest {
@@ -28,5 +31,33 @@ class GeoTest {
         assertEquals(setOf("la"), names(LatLonQuery("loc", GeoShape.Polygons(listOf(Polygon(usa.lats, usa.lons, listOf(hole)))))))
         val sorted = index.search(MatchAllDocsQuery, 4, Sort(listOf(SortField.LatLonDistance("loc", 35.0, -115.0)))).scoreDocs.map { index.document(it.docId).fields.first().value }
         assertEquals(listOf("la", "nyc", "samoa", "fiji"), sorted)
+    }
+
+    @Test
+    fun circleXYPolygonGeoJsonAndTessellatorTriangleWork() {
+        val c = Circle(48.8584, 2.2945, 1000.5)
+        assertEquals(48.8584, c.getLat())
+        assertEquals(2.2945, c.getLon())
+        assertEquals(1000.5, c.getRadius())
+        assertEquals("Circle([48.8584,2.2945] radius = 1000.5 meters)", c.toString())
+        assertFailsWith<IllegalArgumentException> { Circle(91.0, 0.0, 10.0) }
+        assertFailsWith<IllegalArgumentException> { Circle(0.0, 0.0, -1.0) }
+        val comp = LatLonGeometry.create(c)
+        assertTrue(comp.contains(2.2945, 48.8584))
+        assertFalse(comp.contains(10.0, 10.0))
+
+        assertEquals(
+            "[[1.25, 2.5], [3.5, 4.75]]",
+            XYPolygon.verticesToGeoJSON(floatArrayOf(1.25f, 3.5f), floatArrayOf(2.5f, 4.75f)),
+        )
+
+        val triPoly = Polygon(doubleArrayOf(0.0, 0.0, 1.0, 1.0, 0.0), doubleArrayOf(0.0, 1.0, 1.0, 0.0, 0.0))
+        val tris = Tessellator.tessellate(triPoly)
+        assertEquals(2, tris.size)
+        val t0 = tris[0]
+        assertEquals(t0.aX, t0.getEncodedX(0))
+        assertEquals(t0.bY, t0.getEncodedY(1))
+        assertEquals(t0.ab, t0.isEdgefromPolygon(0))
+        assertFailsWith<IndexOutOfBoundsException> { t0.getEncodedX(3) }
     }
 }

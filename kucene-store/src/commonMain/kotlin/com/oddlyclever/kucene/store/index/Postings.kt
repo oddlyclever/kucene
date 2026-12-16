@@ -1,5 +1,8 @@
 package com.oddlyclever.kucene.store.index
 
+import com.oddlyclever.kucene.store.IOBooleanSupplier
+import com.oddlyclever.kucene.store.automaton.CompiledAutomaton
+
 /**
  * Forward cursor over sorted non-negative document IDs, ending with [NO_MORE_DOCS].
  */
@@ -155,6 +158,9 @@ public abstract class PostingsEnum : DocIdSetIterator() {
     public open fun payload(): ByteArray? = null
 
     public companion object {
+        /** Whether [flags] request [feature], like Lucene's `PostingsEnum.featureRequested`. */
+        public fun featureRequested(flags: Int, feature: Short): Boolean = (flags and feature.toInt()) == feature.toInt()
+
         /** Only document IDs are required. */
         public const val NONE: Int = 0
 
@@ -266,6 +272,46 @@ public abstract class TermsEnum {
      * [DocIdSetIterator.NO_MORE_DOCS].
      */
     public open fun impacts(flags: Int = PostingsEnum.FREQS): ImpactsEnum = DefaultImpactsEnum(postings(flags))
+
+    /** Ordinal of the current term, like Lucene's `TermsEnum.ord`; throws [UnsupportedOperationException] where unsupported. */
+    public open fun ord(): Long = throw UnsupportedOperationException()
+
+    /** Seeks to ordinal [ord], like Lucene's `TermsEnum.seekExact(long)`; throws [UnsupportedOperationException] where unsupported. */
+    public open fun seekExact(ord: Long): Unit = throw UnsupportedOperationException()
+
+    /** A snapshot of the current term's position, to seek back with [seekExact], like Lucene's `TermsEnum.termState`. */
+    public open fun termState(): TermState = DefaultTermState(term())
+
+    /** Seeks to [term] using a [state] from [termState], like Lucene's `TermsEnum.seekExact(BytesRef, TermState)`. */
+    public open fun seekExact(term: String, state: TermState) {
+        if (!seekExact(term)) throw IllegalArgumentException("term '$term' does not exist")
+    }
+
+    /** An exact seek to [term], deferred until the supplier is called, like Lucene's `TermsEnum.prepareSeekExact`. */
+    public open fun prepareSeekExact(term: String): IOBooleanSupplier = IOBooleanSupplier { seekExact(term) }
+
+    /** Whether [seekExact] should be preferred over [seekCeil], like Lucene's `TermsEnum.preferSeekExact`; `false` by default. */
+    public open fun preferSeekExact(): Boolean = false
+
+    private class DefaultTermState(private var text: String) : TermState() {
+        override fun copyFrom(other: TermState) {
+            if (other is DefaultTermState) text = other.text
+        }
+
+        override fun clone(): TermState = DefaultTermState(text)
+    }
+
+    public companion object {
+        /** An enum with no terms, like Lucene's `TermsEnum.EMPTY`. */
+        public val EMPTY: TermsEnum = object : TermsEnum() {
+            override fun next(): String? = null
+            override fun seekCeil(term: String): SeekStatus = SeekStatus.END
+            override fun term(): String = throw IllegalStateException("this method should never be called")
+            override fun docFreq(): Int = throw IllegalStateException("this method should never be called")
+            override fun totalTermFreq(): Long = throw IllegalStateException("this method should never be called")
+            override fun postings(flags: Int): PostingsEnum = throw IllegalStateException("this method should never be called")
+        }
+    }
 }
 
 private class DefaultImpactsEnum(private val delegate: PostingsEnum) : ImpactsEnum() {
@@ -323,7 +369,53 @@ public abstract class Terms {
 
     /** Returns `true` if documents in this field store per-position payloads. */
     public open fun hasPayloads(): Boolean = false
+
+    /** The smallest term of the field in byte order, or `null` when it has none, like Lucene's `Terms.getMin`. */
+    public open fun getMin(): ByteArray? = iterator().let { if (it.next() == null) null else it.termBytes() }
+
+    /** The largest term of the field in byte order, or `null` when it has none, like Lucene's `Terms.getMax`. */
+    public open fun getMax(): ByteArray? {
+        val te = iterator()
+        var last: ByteArray? = null
+        while (te.next() != null) last = te.termBytes()
+        return last
+    }
+
+    /**
+     * Terms accepted by [compiled], starting after [startTerm] when given, like Lucene's `Terms.intersect`. Only
+     * [CompiledAutomaton.AUTOMATON_TYPE.NORMAL] automata are accepted, as in Lucene.
+     */
+    public fun intersect(compiled: CompiledAutomaton): TermsEnum = intersect(compiled, null as String?)
+
+    /** As [intersect], enumerating only terms after [startTerm] when it is given. */
+    public open fun intersect(compiled: CompiledAutomaton, startTerm: String?): TermsEnum {
+        require(compiled.type == CompiledAutomaton.AUTOMATON_TYPE.NORMAL) { "please use CompiledAutomaton.getTermsEnum instead" }
+        val te = iterator()
+        return if (startTerm == null) AutomatonTermsEnum(te, compiled) else object : FilteredTermsEnum(AutomatonTermsEnum(te, compiled), startWithSeek = false) {
+            override fun accept(term: String): AcceptStatus =
+                if (compareUtf8(term, startTerm) <= 0) AcceptStatus.NO else AcceptStatus.YES
+        }
+    }
+
+    /** Implementation-specific statistics, like Lucene's `Terms.getStats`; a summary string by default. */
+    public open fun getStats(): Any = "impl=${this::class.simpleName},size=${size()},docCount=${docCount()},sumTotalTermFreq=${sumTotalTermFreq()},sumDocFreq=${sumDocFreq()}"
+
+    public companion object {
+        /** The [Terms] of [field] in [reader], or an empty one when the field has none, like Lucene's `Terms.getTerms`. */
+        public fun getTerms(reader: LeafReader, field: String): Terms = reader.terms(field) ?: EMPTY
+
+        /** A field with no terms, like Lucene's `Terms.EMPTY`. */
+        public val EMPTY: Terms = object : Terms() {
+            override fun size(): Long = 0
+            override fun docCount(): Int = 0
+            override fun sumTotalTermFreq(): Long = 0
+            override fun sumDocFreq(): Long = 0
+            override fun iterator(): TermsEnum = TermsEnum.EMPTY
+        }
+    }
 }
+
+private fun compareUtf8(a: String, b: String): Int = compareUnsignedBytes(a.encodeToByteArray(), b.encodeToByteArray())
 
 /**
  * Per-document 64-bit integer values (including encoded BM25 length norms).
@@ -336,6 +428,19 @@ public abstract class NumericDocValues : DocIdSetIterator() {
 
     /** Numeric value at the current [docID]. */
     public abstract fun longValue(): Long
+
+    /**
+     * Sets bit `doc - offset` in [bitSet] for each document in `[fromDoc, toDoc)` whose value lies in
+     * `[minValue, maxValue]`, like Lucene's `NumericDocValues.rangeIntoBitSet`.
+     */
+    public open fun rangeIntoBitSet(fromDoc: Int, toDoc: Int, minValue: Long, maxValue: Long, bitSet: FixedBitSet, offset: Int) {
+        for (d in fromDoc until toDoc) {
+            if (advanceExact(d)) {
+                val v = longValue()
+                if (v in minValue..maxValue) bitSet.set(d - offset)
+            }
+        }
+    }
 }
 
 /**
@@ -367,6 +472,22 @@ public abstract class SortedDocValues : DocIdSetIterator() {
 
     /** The dictionary as a [TermsEnum], in ordinal order, like Lucene's `SortedDocValues.termsEnum`. */
     public open fun termsEnum(): TermsEnum = OrdinalTermsEnum(getValueCount(), ::lookupOrd)
+
+    /** The dictionary's terms accepted by [automaton], like Lucene's `SortedDocValues.intersect`. */
+    public open fun intersect(automaton: CompiledAutomaton): TermsEnum = intersectTerms(termsEnum(), automaton)
+
+    /**
+     * Sets bit `doc - offset` in [bitSet] for each document in `[fromDoc, toDoc)` whose ordinal lies in
+     * `[minOrd, maxOrd]`, like Lucene's `SortedDocValues.ordinalRangeIntoBitSet`.
+     */
+    public open fun ordinalRangeIntoBitSet(fromDoc: Int, toDoc: Int, minOrd: Long, maxOrd: Long, bitSet: FixedBitSet, offset: Int) {
+        var doc = if (docID() >= fromDoc) docID() else advance(fromDoc)
+        while (doc < toDoc) {
+            val ord = ordValue().toLong()
+            if (ord in minOrd..maxOrd) bitSet.set(doc - offset)
+            doc = nextDoc()
+        }
+    }
 }
 
 /**
@@ -380,6 +501,14 @@ public abstract class BinaryDocValues : DocIdSetIterator() {
 
     /** Byte array value at the current [docID]. */
     public abstract fun binaryValue(): ByteArray
+
+    /**
+     * Fills `values[valuesOffset + i]` with a copy of the value of `docs[docsOffset + i]`, or `null` when it has
+     * none, for `i` below [size], like Lucene's `BinaryDocValues.binaryValues`. [docs] must be ascending.
+     */
+    public open fun binaryValues(size: Int, docs: IntArray, values: Array<ByteArray?>, docsOffset: Int = 0, valuesOffset: Int = 0) {
+        for (i in 0 until size) values[valuesOffset + i] = if (advanceExact(docs[docsOffset + i])) binaryValue().copyOf() else null
+    }
 }
 
 /**
@@ -393,6 +522,45 @@ public abstract class SortedNumericDocValues : DocIdSetIterator() {
 
     /** The values at the current [docID], in ascending order. */
     public abstract fun longValues(): LongArray
+
+    private var cursorDoc = -2
+    private var cursorValues = LongArray(0)
+    private var cursorIndex = 0
+
+    private fun cursor(): LongArray {
+        if (cursorDoc != docID()) {
+            cursorDoc = docID()
+            cursorValues = longValues()
+            cursorIndex = 0
+        }
+        return cursorValues
+    }
+
+    /** Number of values of the current document, like Lucene's `SortedNumericDocValues.docValueCount`. */
+    public open fun docValueCount(): Int = cursor().size
+
+    /**
+     * The current document's next value, in ascending order, like Lucene's `SortedNumericDocValues.nextValue`.
+     * Call it at most [docValueCount] times per document.
+     */
+    public open fun nextValue(): Long = cursor()[cursorIndex++]
+
+    /**
+     * Sets bit `doc - offset` in [bitSet] for each document in `[fromDoc, toDoc)` with a value in
+     * `[minValue, maxValue]`, like Lucene's `SortedNumericDocValues.rangeIntoBitSet`.
+     */
+    public open fun rangeIntoBitSet(fromDoc: Int, toDoc: Int, minValue: Long, maxValue: Long, bitSet: FixedBitSet, offset: Int) {
+        for (doc in fromDoc until toDoc) {
+            if (advanceExact(doc)) {
+                for (value in longValues()) {
+                    if (value >= minValue) {
+                        if (value <= maxValue) bitSet.set(doc - offset)
+                        break
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -436,6 +604,9 @@ public abstract class SortedSetDocValues : DocIdSetIterator() {
 
     /** The dictionary as a [TermsEnum], in ordinal order, like Lucene's `SortedSetDocValues.termsEnum`. */
     public open fun termsEnum(): TermsEnum = OrdinalTermsEnum(getValueCount().toInt()) { lookupOrd(it.toLong()) }
+
+    /** The dictionary's terms accepted by [automaton], like Lucene's `SortedSetDocValues.intersect`. */
+    public open fun intersect(automaton: CompiledAutomaton): TermsEnum = intersectTerms(termsEnum(), automaton)
 }
 
 /**
@@ -595,6 +766,27 @@ public abstract class FloatVectorValues : KnnVectorValues() {
     override fun getEncoding(): VectorEncoding = VectorEncoding.FLOAT32
 
     override fun copy(): FloatVectorValues = this
+
+    public companion object {
+        /** Dense values over [vectors], one per document in order, like Lucene's `FloatVectorValues.fromFloats`. */
+        public fun fromFloats(vectors: List<FloatArray>, dim: Int): FloatVectorValues = object : FloatVectorValues() {
+            override fun dimension(): Int = dim
+            override fun size(): Int = vectors.size
+            override fun vectorValue(ord: Int): FloatArray = vectors[ord]
+            override fun ordToDoc(ord: Int): Int = ord
+        }
+
+        /**
+         * Throws [IllegalStateException] when [field] in [reader] holds vectors not encoded as
+         * [VectorEncoding.FLOAT32], like Lucene's `FloatVectorValues.checkField`.
+         */
+        public fun checkField(reader: LeafReader, field: String) {
+            val fi = reader.fieldInfos.fieldInfo(field) ?: return
+            check(!(fi.vectorDimension > 0 && fi.vectorEncoding != VectorEncoding.FLOAT32)) {
+                "Unexpected vector encoding (${fi.vectorEncoding}) for field $field(expected=${VectorEncoding.FLOAT32})"
+            }
+        }
+    }
 }
 
 /**
@@ -616,6 +808,27 @@ public abstract class ByteVectorValues : KnnVectorValues() {
     override fun getEncoding(): VectorEncoding = VectorEncoding.BYTE
 
     override fun copy(): ByteVectorValues = this
+
+    public companion object {
+        /** Dense values over [vectors], one per document in order, like Lucene's `ByteVectorValues.fromBytes`. */
+        public fun fromBytes(vectors: List<ByteArray>, dim: Int): ByteVectorValues = object : ByteVectorValues() {
+            override fun dimension(): Int = dim
+            override fun size(): Int = vectors.size
+            override fun vectorValue(ord: Int): ByteArray = vectors[ord]
+            override fun ordToDoc(ord: Int): Int = ord
+        }
+
+        /**
+         * Throws [IllegalStateException] when [field] in [reader] holds vectors not encoded as
+         * [VectorEncoding.BYTE], like Lucene's `ByteVectorValues.checkField`.
+         */
+        public fun checkField(reader: LeafReader, field: String) {
+            val fi = reader.fieldInfos.fieldInfo(field) ?: return
+            check(!(fi.vectorDimension > 0 && fi.vectorEncoding != VectorEncoding.BYTE)) {
+                "Unexpected vector encoding (${fi.vectorEncoding}) for field $field(expected=${VectorEncoding.BYTE})"
+            }
+        }
+    }
 }
 
 /**
@@ -638,4 +851,12 @@ public abstract class Float16VectorValues : KnnVectorValues() {
     override fun getEncoding(): VectorEncoding = VectorEncoding.FLOAT16
 
     override fun copy(): Float16VectorValues = this
+}
+
+/** [te] narrowed to the terms [automaton] accepts, as Lucene's doc-values `intersect` does. */
+private fun intersectTerms(te: TermsEnum, automaton: CompiledAutomaton): TermsEnum = when (automaton.type) {
+    CompiledAutomaton.AUTOMATON_TYPE.NONE -> TermsEnum.EMPTY
+    CompiledAutomaton.AUTOMATON_TYPE.ALL -> te
+    CompiledAutomaton.AUTOMATON_TYPE.SINGLE -> SingleTermsEnum(te, automaton.term!!.decodeToString())
+    CompiledAutomaton.AUTOMATON_TYPE.NORMAL -> AutomatonTermsEnum(te, automaton)
 }

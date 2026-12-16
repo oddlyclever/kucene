@@ -699,7 +699,7 @@ private class InMemoryIndexReader(
 
     override fun leaves(): List<LeafReaderContext> = contextList
 
-    override fun close() {
+    override fun doClose() {
         leaf.close()
     }
 }

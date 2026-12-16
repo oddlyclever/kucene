@@ -392,6 +392,58 @@ public class Lucene10IndexWriter(
     public fun updateBinaryDocValue(term: Term, field: String, value: ByteArray): Unit =
         updateDocValue(term, IndexableField.DocValue.binary(field, value))
 
+    /**
+     * Sets sorted-numeric doc-values [field] to the single [value] on every document matching [term], replacing all
+     * of its values, as Lucene's `updateSortedNumericDocValue`.
+     */
+    public fun updateSortedNumericDocValue(term: Term, field: String, value: Long): Unit =
+        updateDocValue(term, IndexableField.DocValue.sortedNumeric(field, value))
+
+    /**
+     * Deletes document [docId] of [reader] when its segment is still in this writer, returning a positive sequence
+     * number, or `-1` when the segment has since merged away, as Lucene's `tryDeleteDocument`.
+     */
+    public fun tryDeleteDocument(reader: Lucene10IndexReader, docId: Int): Long {
+        checkOpen()
+        val (sci, local) = segmentOf(reader, docId) ?: return -1
+        withSegment(sci) { seg ->
+            val live = liveDocsOf(sci, seg)
+            if (live.isLive(local)) {
+                live.delete(local)
+                dirtyLiveDocs += sci.info.name
+            }
+        }
+        return ++changeVersion
+    }
+
+    /**
+     * Sets numeric or binary doc values [updates] on document [docId] of [reader] when its segment is still in this
+     * writer, returning a positive sequence number, or `-1` otherwise, as Lucene's `tryUpdateDocValue`.
+     */
+    public fun tryUpdateDocValue(reader: Lucene10IndexReader, docId: Int, vararg updates: IndexableField.DocValue): Long {
+        checkOpen()
+        for (u in updates) require(u.type == DocValuesType.Numeric || u.type == DocValuesType.Binary) { "can only update NUMERIC or BINARY fields: ${u.name}" }
+        val (sci, local) = segmentOf(reader, docId) ?: return -1
+        for (u in updates) {
+            schemaFor(u)
+            pendingUpdates.getOrPut(sci.info.name) { LinkedHashMap() }.getOrPut(u.name) { HashMap() }[local] = u
+        }
+        return ++changeVersion
+    }
+
+    /** The writer's segment holding [docId] of [reader], with the segment-local doc, or `null` when it is gone. */
+    private fun segmentOf(reader: Lucene10IndexReader, docId: Int): Pair<SegmentCommitInfo, Int>? {
+        var base = 0
+        for (seg in reader.segments) {
+            if (docId < base + seg.maxDoc) {
+                val sci = infos.segments.firstOrNull { it.info.name == seg.commit.info.name } ?: return null
+                return sci to (docId - base)
+            }
+            base += seg.maxDoc
+        }
+        throw IllegalArgumentException("docID $docId is out of bounds for a reader of $base docs")
+    }
+
     /** Applies multiple doc-values updates atomically to documents matching [term]. */
     public fun updateDocValues(term: Term, vararg updates: IndexableField.DocValue) {
         for (update in updates) {
@@ -438,7 +490,9 @@ public class Lucene10IndexWriter(
 
     private fun updateDocValue(term: Term, value: IndexableField.DocValue) {
         checkOpen()
-        require(value.type == DocValuesType.Numeric || value.type == DocValuesType.Binary) { "only numeric and binary doc values can be updated" }
+        require(value.type == DocValuesType.Numeric || value.type == DocValuesType.Binary || value.type == DocValuesType.SortedNumeric) {
+            "only numeric, binary and sorted-numeric doc values can be updated"
+        }
         schemaFor(value)
         var anyUpdated = false
         for (i in buffered.indices) if (!bufferedDeleted[i] && contains(buffered[i], term)) {
@@ -459,17 +513,21 @@ public class Lucene10IndexWriter(
     }
 
     /**
-     * Writes pending doc-values updates as new generation files beside each segment (`_N_<gen>.fnm` and
-     * `_N_<gen>_Lucene90_0.dv*`), as Lucene's `ReadersAndUpdates.writeFieldUpdates` does: each updated
-     * field is rewritten whole in the new generation, and the new field infos record its generation.
+     * Writes pending doc-values updates as new generation files beside each segment, as Lucene's
+     * `ReadersAndUpdates.writeFieldUpdates` does: each updated field is rewritten whole in a doc-values generation
+     * of its own (`_N_<dvGen>_Lucene90_0.dv*`), and one new field-infos generation (`_N_<fiGen>.fnm`) records them.
      */
     private fun writePendingUpdates() {
         for ((name, byField) in pendingUpdates.toList()) {
             val index = infos.segments.indexOfFirst { it.info.name == name }
             if (index < 0) continue
             val sci = infos.segments[index]
-            val gen = maxOf(sci.fieldInfosGen, sci.docValuesGen, 0L) + 1
-            val gen36 = gen.toString(36)
+            // As Lucene's ReadersAndUpdates: each updated field is written in its own doc-values generation, and the
+            // field infos in one new field-infos generation.
+            val fiGen = if (sci.fieldInfosGen == -1L) 1L else sci.fieldInfosGen + 1
+            var nextDvGen = if (sci.docValuesGen == -1L) 1L else sci.docValuesGen + 1
+            val genOf = LinkedHashMap<String, Long>().also { m -> for (f in byField.keys) m[f] = nextDvGen++ }
+            val lastDvGen = nextDvGen - 1
             withSegment(sci) { seg ->
                 val updated = LinkedHashMap<String, FieldInfo>()
                 for (field in byField.keys) {
@@ -480,33 +538,42 @@ public class Lucene10IndexWriter(
                     attrs["PerFieldDocValuesFormat.suffix"] = "0"
                     updated[field] = (local ?: global).copy(
                         docValuesType = global.docValuesType, docValuesSkipIndex = DocValuesSkipIndexType.None,
-                        docValuesGen = gen, attributes = attrs, isSoftDeletesField = field == config.softDeletesField,
+                        docValuesGen = genOf.getValue(field), attributes = attrs, isSoftDeletesField = field == config.softDeletesField,
                     )
                 }
                 val newInfos = seg.fieldInfos.map { updated[it.name] ?: it } + updated.values.filter { seg.fieldInfos[it.name] == null }
                 val fieldInfos = FieldInfos(newInfos)
                 val values = updated.map { (field, info) ->
                     val current = HashMap<Int, IndexableField.DocValue>()
+                    val multi = HashMap<Int, LongArray>()
                     when (val dv = seg.docValues[info.number]) {
                         is DocValuesField.Numeric -> for ((i, d) in dv.docs.withIndex()) current[d] = IndexableField.DocValue.numeric(field, dv.values[i])
                         is DocValuesField.Binary -> for ((i, d) in dv.docs.withIndex()) current[d] = IndexableField.DocValue.binary(field, dv.values[i])
+                        is DocValuesField.SortedNumeric -> for ((i, d) in dv.docs.withIndex()) multi[d] = dv.values[i]
                         else -> Unit
                     }
                     current.putAll(byField.getValue(field))
-                    val docs = current.keys.sorted().toIntArray()
+                    // A sorted-numeric update replaces all of a document's values with the one value, as Lucene's does.
+                    for ((d, v) in byField.getValue(field)) multi[d] = longArrayOf(v.long)
                     info to when (info.docValuesType) {
-                        DocValuesType.Numeric -> DocValuesField.Numeric(docs, LongArray(docs.size) { current.getValue(docs[it]).long })
-                        else -> DocValuesField.Binary(docs, docs.map { current.getValue(it).bytes!! })
+                        DocValuesType.Numeric -> current.keys.sorted().toIntArray().let { docs -> DocValuesField.Numeric(docs, LongArray(docs.size) { current.getValue(docs[it]).long }) }
+                        DocValuesType.SortedNumeric -> multi.keys.sorted().toIntArray().let { docs -> DocValuesField.SortedNumeric(docs, docs.map { multi.getValue(it) }) }
+                        else -> current.keys.sorted().toIntArray().let { docs -> DocValuesField.Binary(docs, docs.map { current.getValue(it).bytes!! }) }
                     }
                 }
-                val suffix = "${gen36}_${Lucene90DocValuesFormat.SUFFIX}"
-                Lucene90DocValuesFormat.write(dir, sci.info, values, suffix)
-                val dvFiles = listOf("dvd", "dvm", "dvs", "dvp").map { IndexFileNames.segmentFileName(sci.info.name, suffix, it) }.toSet()
-                val fnm = Lucene94FieldInfosFormat.write(dir, sci.info, fieldInfos, Lucene94FieldInfosFormat.FORMAT_DOCVALUE_SKIPPER, gen36)
-                newFiles += dvFiles + fnm
+                val filesByField = LinkedHashMap<Int, Set<String>>()
+                for ((info, field) in values) {
+                    val suffix = "${genOf.getValue(info.name).toString(36)}_${Lucene90DocValuesFormat.SUFFIX}"
+                    Lucene90DocValuesFormat.write(dir, sci.info, listOf(info to field), suffix)
+                    val dvFiles = listOf("dvd", "dvm", "dvs", "dvp").map { IndexFileNames.segmentFileName(sci.info.name, suffix, it) }.toSet()
+                    filesByField[info.number] = dvFiles
+                    newFiles += dvFiles
+                }
+                val fnm = Lucene94FieldInfosFormat.write(dir, sci.info, fieldInfos, Lucene94FieldInfosFormat.FORMAT_DOCVALUE_SKIPPER, fiGen.toString(36))
+                newFiles += fnm
                 infos.segments[index] = SegmentCommitInfo(
-                    sci.info, sci.delCount, sci.softDelCount, sci.delGen, gen, gen, IndexFileNames.randomId(),
-                    setOf(fnm), sci.docValuesUpdatesFiles + updated.values.associate { it.number to dvFiles }, sci.docValuesOverlays,
+                    sci.info, sci.delCount, sci.softDelCount, sci.delGen, fiGen, lastDvGen, IndexFileNames.randomId(),
+                    setOf(fnm), sci.docValuesUpdatesFiles + filesByField, sci.docValuesOverlays,
                 )
             }
         }

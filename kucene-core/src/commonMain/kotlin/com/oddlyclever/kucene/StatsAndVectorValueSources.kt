@@ -491,7 +491,7 @@ public open class QueryValueSource(
                 object : IndexReader() {
                     private val single = listOf(LeafReaderContext(readerContext.reader, 0, 0))
                     override fun leaves(): List<LeafReaderContext> = single
-                    override fun close() {}
+                    override fun doClose() {}
                 },
             )
             searcher.scoreQuery(query).also { context[this] = it }

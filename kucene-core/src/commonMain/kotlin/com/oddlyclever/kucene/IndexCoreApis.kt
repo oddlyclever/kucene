@@ -557,7 +557,7 @@ public abstract class SegmentOrder {
                     override val maxDoc: Int get() = entry.leaf.maxDoc
                     override val numDocs: Int get() = entry.leaf.numDocs
                     override fun leaves(): List<com.oddlyclever.kucene.store.index.LeafReaderContext> = single
-                    override fun close(): Unit = entry.leaf.close()
+                    override fun doClose(): Unit = entry.leaf.close()
                 }
             }
             return MultiReader(wrappedSubs, closeSubReaders = false)

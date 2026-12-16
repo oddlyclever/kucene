@@ -134,7 +134,7 @@ class LuceneMiscParityTest {
         return object : IndexReader() {
             private val leavesList = listOf(LeafReaderContext(wrappedLeaf, 0, 0))
             override fun leaves(): List<LeafReaderContext> = leavesList
-            override fun close() = wrappedLeaf.close()
+            override fun doClose() = wrappedLeaf.close()
         }
     }
 

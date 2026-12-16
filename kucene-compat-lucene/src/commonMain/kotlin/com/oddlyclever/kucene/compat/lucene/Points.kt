@@ -7,152 +7,20 @@ import com.oddlyclever.kucene.store.Directory
 import com.oddlyclever.kucene.store.IndexInput
 import com.oddlyclever.kucene.store.IndexOutput
 
-/**
- * Basic structural parameters for a BKD tree matching Apache Lucene's `BKDConfig`.
- *
- * @property numDims Total dimensions stored in leaf blocks (data dimensions included).
- * @property numIndexDims Number of leading dimensions indexed in internal tree nodes.
- * @property bytesPerDim Width in bytes of each encoded dimension value.
- * @property maxPointsInLeafNode Maximum points placed in a single leaf block.
- */
-public data class BkdConfig(
-    public val numDims: Int,
-    public val numIndexDims: Int,
-    public val bytesPerDim: Int,
-    public val maxPointsInLeafNode: Int = DEFAULT_MAX_POINTS_IN_LEAF_NODE,
-) {
-    /** Total bytes of one stored point across all [numDims] dimensions. */
-    public val packedBytesLength: Int get() = numDims * bytesPerDim
+/** Moved to kucene-store so any reader can expose points (`LeafReader.pointValues`); kept here as aliases. */
+public typealias BkdConfig = com.oddlyclever.kucene.store.index.BkdConfig
 
-    /** Bytes of one point's indexed prefix across [numIndexDims] dimensions. */
-    public val packedIndexBytesLength: Int get() = numIndexDims * bytesPerDim
+/** Alias of [com.oddlyclever.kucene.store.index.PointRelation]. */
+public typealias PointRelation = com.oddlyclever.kucene.store.index.PointRelation
 
-    /** Total bytes per stored point entry including its 4-byte document ID (`packedBytesLength + 4`). */
-    public val bytesPerDoc: Int get() = packedBytesLength + Int.SIZE_BYTES
+/** Alias of [com.oddlyclever.kucene.store.index.PointIntersectVisitor]. */
+public typealias PointIntersectVisitor = com.oddlyclever.kucene.store.index.PointIntersectVisitor
 
-    init {
-        require(numDims in 1..MAX_DIMS) { "numDims must be in 1..$MAX_DIMS (got $numDims)" }
-        require(numIndexDims in 1..MAX_INDEX_DIMS) {
-            "numIndexDims must be in 1..$MAX_INDEX_DIMS (got $numIndexDims)"
-        }
-        require(numIndexDims <= numDims) {
-            "numIndexDims ($numIndexDims) cannot exceed numDims ($numDims)"
-        }
-        require(bytesPerDim > 0) { "bytesPerDim must be positive (got $bytesPerDim)" }
-        require(maxPointsInLeafNode > 0) {
-            "maxPointsInLeafNode must be positive (got $maxPointsInLeafNode)"
-        }
-    }
+/** Alias of [com.oddlyclever.kucene.store.index.PointTree]. */
+public typealias PointTree = com.oddlyclever.kucene.store.index.PointTree
 
-    public companion object {
-        /** Default maximum number of points per leaf block. */
-        public const val DEFAULT_MAX_POINTS_IN_LEAF_NODE: Int = 512
-
-        /** Maximum supported total point dimensions. */
-        public const val MAX_DIMS: Int = 16
-
-        /** Maximum supported indexed point dimensions. */
-        public const val MAX_INDEX_DIMS: Int = 8
-
-        private val DEFAULT_CONFIGS: List<BkdConfig> = listOf(
-            BkdConfig(1, 1, 2, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(1, 1, 4, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(1, 1, 8, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(1, 1, 16, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(2, 2, 2, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(2, 2, 4, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(2, 2, 8, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(2, 2, 16, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-            BkdConfig(7, 4, 4, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
-        )
-
-        /**
-         * Returns a validated [BkdConfig] (reusing pooled default instances for common shapes),
-         * matching Apache Lucene's `BKDConfig.of`.
-         */
-        public fun of(
-            numDims: Int,
-            numIndexDims: Int,
-            bytesPerDim: Int,
-            maxPointsInLeafNode: Int = DEFAULT_MAX_POINTS_IN_LEAF_NODE,
-        ): BkdConfig {
-            val candidate = BkdConfig(numDims, numIndexDims, bytesPerDim, maxPointsInLeafNode)
-            val idx = DEFAULT_CONFIGS.indexOf(candidate)
-            return if (idx != -1) DEFAULT_CONFIGS[idx] else candidate
-        }
-
-        internal const val CODEC_NAME: String = "BKD"
-        internal const val VERSION_START: Int = 4
-        internal const val VERSION_LEAF_STORES_BOUNDS: Int = 5
-        internal const val VERSION_SELECTIVE_INDEXING: Int = 6
-        internal const val VERSION_LOW_CARDINALITY_LEAVES: Int = 7
-        internal const val VERSION_META_FILE: Int = 9
-        internal const val VERSION_VECTORIZE_BPV24_AND_INTRODUCE_BPV21: Int = 10
-        internal const val VERSION_CURRENT: Int = VERSION_VECTORIZE_BPV24_AND_INTRODUCE_BPV21
-    }
-}
-
-/** Spatial relationship between a BKD node's bounding box and a query region. */
-public enum class PointRelation {
-    /** Every point inside the cell satisfies the query. */
-    CellInsideQuery,
-
-    /** No point inside the cell satisfies the query. */
-    CellOutsideQuery,
-
-    /** The cell's bounding box overlaps the query boundary and must be inspected further. */
-    CellCrossesQuery,
-}
-
-/** Callback invoked while intersecting a [PointValues] BKD tree. */
-public interface PointIntersectVisitor {
-    /** Hints that at least [count] matching documents may be delivered in an upcoming leaf batch. */
-    public fun grow(count: Int) {}
-
-    /** Delivers [docId] from a cell known to be completely inside the query. */
-    public fun visit(docId: Int)
-
-    /**
-     * Delivers candidate [docId] and its packed bytes [packedValue].
-     *
-     * Callers that retain [packedValue] after this method returns must copy it because the buffer is
-     * reused across invocations.
-     */
-    public fun visit(docId: Int, packedValue: ByteArray)
-
-    /** Compares a cell bounding box `[minPackedValue, maxPackedValue]` against the query. */
-    public fun compare(minPackedValue: ByteArray, maxPackedValue: ByteArray): PointRelation
-}
-
-/** Mutable cursor over the nodes of one field's BKD tree. */
-public interface PointTree {
-    /** Returns an independent copy of this cursor positioned at the same node. */
-    public fun clone(): PointTree
-
-    /** Moves to this inner node's left child, returning `false` if already at a leaf. */
-    public fun moveToChild(): Boolean
-
-    /** Moves from a left child to its right sibling, returning `false` if none exists. */
-    public fun moveToSibling(): Boolean
-
-    /** Moves up to the parent node, returning `false` if already at the root of this cursor. */
-    public fun moveToParent(): Boolean
-
-    /** Lower bound of the current node across indexed dimensions (`packedIndexBytesLength` bytes). */
-    public val minPackedValue: ByteArray
-
-    /** Upper bound of the current node across indexed dimensions (`packedIndexBytesLength` bytes). */
-    public val maxPackedValue: ByteArray
-
-    /** Total number of points contained in the subtree rooted at the current node. */
-    public fun size(): Long
-
-    /** Visits every document ID in all leaves under the current node. */
-    public fun visitDocIds(visitor: PointIntersectVisitor)
-
-    /** Visits every `(docId, packedValue)` pair in all leaves under the current node. */
-    public fun visitDocValues(visitor: PointIntersectVisitor)
-}
+/** Alias of [com.oddlyclever.kucene.store.index.PointValues]. */
+public typealias PointValues = com.oddlyclever.kucene.store.index.PointValues
 
 /**
  * Raw point values for one field in a segment, laid out for writing with [Lucene90PointsFormat].
@@ -275,116 +143,6 @@ public object NumericPointUtils {
 
     /** Returns a new 8-byte array encoding [value]. */
     public fun encodeDouble(value: Double): ByteArray = ByteArray(8).also { doubleToSortableBytes(value, it) }
-}
-
-/**
- * Queryable interface over one field's indexed BKD points, matching Apache Lucene's `PointValues`.
- */
-public abstract class PointValues {
-    /** Geometry of this BKD tree. */
-    public abstract val config: BkdConfig
-
-    /** Global lower bound across indexed dimensions. */
-    public abstract val minPackedValue: ByteArray
-
-    /** Global upper bound across indexed dimensions. */
-    public abstract val maxPackedValue: ByteArray
-
-    /** Total number of point values stored across all documents in this field. */
-    public abstract val size: Long
-
-    /** Number of distinct documents that indexed at least one value in this field. */
-    public abstract val docCount: Int
-
-    /** Opens a new [PointTree] cursor positioned at the root of the tree. */
-    public abstract fun pointTree(): PointTree
-
-    /** Returns `pointTree()`, matching Lucene's `PointValues.getPointTree`. */
-    public fun getPointTree(): PointTree = pointTree()
-
-    /** Returns `config.numDims`, matching Lucene's `PointValues.getNumDimensions`. */
-    public fun getNumDimensions(): Int = config.numDims
-
-    /** Returns `config.numIndexDims`, matching Lucene's `PointValues.getNumIndexDimensions`. */
-    public fun getNumIndexDimensions(): Int = config.numIndexDims
-
-    /** Returns `config.bytesPerDim`, matching Lucene's `PointValues.getBytesPerDimension`. */
-    public fun getBytesPerDimension(): Int = config.bytesPerDim
-
-    /** Returns [size], matching Lucene's `PointValues.size`. */
-    public fun size(): Long = size
-
-    /** Walks the tree with [visitor], pruning subtrees outside the query region. */
-    public fun intersect(visitor: PointIntersectVisitor) {
-        intersectTree(pointTree(), visitor)
-    }
-
-    /**
-     * Returns sorted unique document IDs containing at least one point inside the inclusive box
-     * `[lowerInclusive, upperInclusive]` across all `config.numIndexDims` dimensions.
-     */
-    public fun rangeQuery(lowerInclusive: ByteArray, upperInclusive: ByteArray): IntArray {
-        val indexBytes = config.packedIndexBytesLength
-        require(lowerInclusive.size == indexBytes && upperInclusive.size == indexBytes) {
-            "Range bounds must have $indexBytes bytes (got ${lowerInclusive.size} and ${upperInclusive.size})"
-        }
-        val numIndexDims = config.numIndexDims
-        val bytesPerDim = config.bytesPerDim
-        val matched = LinkedHashSet<Int>()
-        intersect(
-            object : PointIntersectVisitor {
-                override fun visit(docId: Int) {
-                    matched.add(docId)
-                }
-
-                override fun visit(docId: Int, packedValue: ByteArray) {
-                    for (dim in 0 until numIndexDims) {
-                        val off = dim * bytesPerDim
-                        if (compareUnsigned(packedValue, off, lowerInclusive, off, bytesPerDim) < 0) return
-                        if (compareUnsigned(packedValue, off, upperInclusive, off, bytesPerDim) > 0) return
-                    }
-                    matched.add(docId)
-                }
-
-                override fun compare(minPackedValue: ByteArray, maxPackedValue: ByteArray): PointRelation {
-                    var crosses = false
-                    for (dim in 0 until numIndexDims) {
-                        val off = dim * bytesPerDim
-                        if (compareUnsigned(maxPackedValue, off, lowerInclusive, off, bytesPerDim) < 0 ||
-                            compareUnsigned(minPackedValue, off, upperInclusive, off, bytesPerDim) > 0
-                        ) {
-                            return PointRelation.CellOutsideQuery
-                        }
-                        if (compareUnsigned(minPackedValue, off, lowerInclusive, off, bytesPerDim) < 0 ||
-                            compareUnsigned(maxPackedValue, off, upperInclusive, off, bytesPerDim) > 0
-                        ) {
-                            crosses = true
-                        }
-                    }
-                    return if (crosses) PointRelation.CellCrossesQuery else PointRelation.CellInsideQuery
-                }
-            },
-        )
-        return matched.toIntArray().also { it.sort() }
-    }
-
-    private fun intersectTree(tree: PointTree, visitor: PointIntersectVisitor) {
-        when (visitor.compare(tree.minPackedValue, tree.maxPackedValue)) {
-            PointRelation.CellInsideQuery -> tree.visitDocIds(visitor)
-            PointRelation.CellOutsideQuery -> Unit
-            PointRelation.CellCrossesQuery -> {
-                if (tree.moveToChild()) {
-                    while (true) {
-                        intersectTree(tree, visitor)
-                        if (!tree.moveToSibling()) break
-                    }
-                    tree.moveToParent()
-                } else {
-                    tree.visitDocValues(visitor)
-                }
-            }
-        }
-    }
 }
 
 /**

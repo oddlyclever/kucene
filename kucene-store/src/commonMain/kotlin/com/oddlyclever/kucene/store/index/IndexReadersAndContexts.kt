@@ -205,7 +205,7 @@ public abstract class BaseCompositeReader<R : IndexReader>(
     /** Returns the starting global docBase for child reader [readerIndex]. */
     protected fun readerBase(readerIndex: Int): Int = starts[readerIndex]
 
-    override fun close() {
+    override fun doClose() {
         var firstError: Throwable? = null
         for (sub in subReaders) {
             try {
@@ -235,7 +235,7 @@ public abstract class DirectoryReader protected constructor(
         override val maxDoc: Int get() = leaf.maxDoc
         override val numDocs: Int get() = leaf.numDocs
         override fun leaves(): List<LeafReaderContext> = single
-        override fun close(): Unit = leaf.close()
+        override fun doClose(): Unit = leaf.close()
     }
 
     /** Wrapped [LeafReader] sub-readers in segment order. */
@@ -315,7 +315,7 @@ public open class FilterDirectoryReader protected constructor(
     /** Returns the delegate [DirectoryReader] wrapped by this filter. */
     public fun getDelegate(): DirectoryReader = inReader
 
-    override fun close() {
+    override fun doClose() {
         inReader.close()
     }
 
@@ -395,7 +395,7 @@ public open class SoftDeletesDirectoryReaderWrapper(
  */
 public abstract class CodecReader : LeafReader() {
     /** Verifies checksums and structural integrity across codec files for this segment. */
-    public open fun checkIntegrity() {}
+    override fun checkIntegrity() {}
 
     /** Returns the [Fields] dictionary for this segment, if available. */
     public open fun fields(): Fields? = null

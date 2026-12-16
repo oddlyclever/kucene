@@ -140,10 +140,18 @@ class KeywordLiveAndMultiRangeTest {
         assertEquals(2, md[0].scores?.size)
 
         val tracker = CollectorMemoryTracker("bitset", 4096L)
-        val bits = index.search(q, MemoryAccountingBitsetCollectorManager(tracker))
+        val result = index.search(q, MemoryAccountingBitsetCollectorManager(tracker))
+        val bits = result.bitSet
+        assertEquals(tracker.getBytes(), result.totalBytesUsed)
+        // As Lucene 10.6: the merged set is sized to the highest match, and an empty result still has one bit.
+        assertEquals(2, bits.numBits)
+        assertEquals(1, MemoryAccountingBitsetCollectorManager(CollectorMemoryTracker("empty", 1_000)).reduce(emptyList()).bitSet.numBits)
+        // HumanReadableQuery rewrites to, and visits, the query it labels.
+        val labelled = HumanReadableQuery(q, "label")
+        assertEquals(q, labelled.rewrite(IndexSearcher(index.asReader())))
         assertTrue(bits.get(0))
         assertTrue(bits.get(1))
-        assertEquals(false, bits.get(2))
+        assertEquals(false, bits.numBits > 2 && bits.get(2))
         assertTrue(tracker.getBytes() > 0L)
 
         val tinyTracker = CollectorMemoryTracker("tiny", 40L)

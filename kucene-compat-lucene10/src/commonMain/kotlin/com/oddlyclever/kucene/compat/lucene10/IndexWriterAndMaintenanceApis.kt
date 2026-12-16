@@ -26,6 +26,14 @@ import com.oddlyclever.kucene.store.index.TwoPhaseCommit
  * norms are supplied explicitly to [Lucene10IndexWriter]).
  */
 public open class LiveIndexWriterConfig {
+    private var analyzerValue: com.oddlyclever.kucene.Analyzer = com.oddlyclever.kucene.StandardAnalyzer
+
+    /** The analyzer core documents' text is indexed with, like Lucene's `getAnalyzer` (ADR-0008). */
+    public fun getAnalyzer(): com.oddlyclever.kucene.Analyzer = analyzerValue
+
+    /** Sets the analyzer core documents' text is indexed with; Lucene fixes it at construction. */
+    public fun setAnalyzer(analyzer: com.oddlyclever.kucene.Analyzer): LiveIndexWriterConfig = apply { analyzerValue = analyzer }
+
     private var openModeValue: IndexWriterConfig.OpenMode = IndexWriterConfig.OpenMode.CREATE_OR_APPEND
     private var ramBufferSizeMBValue: Double = DEFAULT_RAM_BUFFER_SIZE_MB
     private var maxBufferedDocsValue: Int = 1_000
@@ -497,6 +505,24 @@ public open class IndexWriter(
         uncommitted = true
         return ++seqNo
     }
+
+    private val converter get() = CoreDocumentConverter(cfg.getAnalyzer())
+
+    /** Adds a core [doc], analyzed with the configured analyzer, as Lucene's `addDocument` (ADR-0008). */
+    public fun addDocument(doc: com.oddlyclever.kucene.Document): Long = addDocument(converter.convert(doc))
+
+    /** Atomically adds a block of core [docs], as Lucene's `addDocuments`. */
+    public fun addDocuments(docs: Iterable<com.oddlyclever.kucene.Document>): Long = converter.let { c -> addDocuments(docs.map(c::convert)) }
+
+    /** Replaces the documents matching [term] with core [doc], as Lucene's `updateDocument`. */
+    public fun updateDocument(term: Term, doc: com.oddlyclever.kucene.Document): Long = updateDocument(term, converter.convert(doc))
+
+    /** Adds the documents of a column-oriented [columnBatch], as Lucene's `addBatch`. */
+    public fun addBatch(columnBatch: com.oddlyclever.kucene.document.column.ColumnBatch): Long = addDocuments(converter.convert(columnBatch))
+
+    /** Atomically deletes the documents matching [term] and adds those of [columnBatch], as Lucene's `updateDocuments(Term, ColumnBatch)`. */
+    public fun updateDocuments(term: Term, columnBatch: com.oddlyclever.kucene.document.column.ColumnBatch): Long =
+        updateDocuments(term, converter.convert(columnBatch))
 
     /** Soft-deletes documents matching [term] via [softDeletes] and indexes [doc]. */
     public fun softUpdateDocument(

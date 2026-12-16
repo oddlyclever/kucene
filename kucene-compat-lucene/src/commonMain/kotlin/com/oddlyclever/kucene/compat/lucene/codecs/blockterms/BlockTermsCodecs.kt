@@ -1327,7 +1327,7 @@ public open class BlockTermsReader(
             }
 
             /** Seeks directly to term ordinal [ord] when supported by the backing [TermsIndexReaderBase]. */
-            fun seekExact(ord: Long) {
+            override fun seekExact(ord: Long) {
                 val idxEnum = indexEnum ?: throw IllegalStateException("terms index was not loaded")
                 require(ord in 0L until numTerms) { "ord=$ord out of bounds (0 until $numTerms)" }
                 inStream.seek(idxEnum.seek(ord))
@@ -1346,7 +1346,7 @@ public open class BlockTermsReader(
             }
 
             /** Returns the zero-based ordinal of the current term when supported by the terms index. */
-            fun ord(): Long {
+            override fun ord(): Long {
                 if (!doOrd) throw UnsupportedOperationException("terms index does not support ord()")
                 return state.ord
             }

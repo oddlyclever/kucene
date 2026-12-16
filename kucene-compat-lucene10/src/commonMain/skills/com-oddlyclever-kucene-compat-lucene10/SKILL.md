@@ -34,7 +34,16 @@ Lucene10IndexReader.open(directory).asStoreReader().use { reader ->
 }
 ```
 
-**Write** an index. The writer takes already-tokenized fields, so analyze text yourself (for example with an analyzer from `com.oddlyclever:kucene-core` or `com.oddlyclever:kucene-analysis`) and pass the tokens with their positions:
+**Write** an index from core documents, as with Lucene's `IndexWriter`: set the analyzer on the config and add `com.oddlyclever.kucene.Document`s, or a column-oriented `ColumnBatch` with `addBatch`. The writer inverts text with the analyzer, separates repeated values of a field by its position and offset gaps, and encodes points, doc values and stored values as Lucene does, so the segments match what Lucene writes for the same documents (ADR-0008):
+
+```kotlin
+IndexWriter(directory, IndexWriterConfig().apply { setAnalyzer(StandardAnalyzer) }).use { writer ->
+    writer.addDocument(Document.of(StringField("id", "1"), TextField("body", "quick brown fox", stored = true)))
+    writer.commit()
+}
+```
+
+**Write** at the lower level with `Lucene10IndexWriter`, which takes already-tokenized fields, so analyze text yourself (for example with an analyzer from `com.oddlyclever:kucene-core` or `com.oddlyclever:kucene-analysis`) and pass the tokens with their positions:
 
 ```kotlin
 Lucene10IndexWriter(directory).use { writer ->
@@ -58,7 +67,7 @@ For taxonomy faceting, `DirectoryTaxonomyWriter` (with `DiskOrdinalMap`, `Writer
 
 **Nothing is visible until `commit`.** Readers see only the last commit. `close()` without a commit discards everything since the previous commit, just as `rollback()` does. The symptom is an index that is empty, or missing recent documents, when it is reopened.
 
-**The writer does not analyze text.** `IndexableField.Indexed` takes `TokenOccurrence`s with explicit positions. Passing a whole sentence as one token produces a field that only matches the entire sentence.
+**`Lucene10IndexWriter` does not analyze text.** (`IndexWriter` with core documents does.) `IndexableField.Indexed` takes `TokenOccurrence`s with explicit positions. Passing a whole sentence as one token produces a field that only matches the entire sentence.
 
 **Stored and indexed are separate fields.** To both search a field and read it back, add an `Indexed` field and a `Stored` field with the same name.
 

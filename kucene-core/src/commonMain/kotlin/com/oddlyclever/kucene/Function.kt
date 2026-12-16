@@ -367,6 +367,45 @@ public sealed class DoubleValuesSource {
     /** A sort by this source's values, like Lucene's `DoubleValuesSource.getSortField`. */
     public fun getSortField(reverse: Boolean): SortField = SortField.Values(this, reverse)
 
+    /** Returns a rewritten [DoubleValuesSource] specialized for [searcher], matching Lucene's `DoubleValuesSource.rewrite`. */
+    public open fun rewrite(searcher: IndexSearcher): DoubleValuesSource = this
+
+    /** Converts this source to a [LongValuesSource] by truncating double values to `Long`, matching Lucene's `DoubleValuesSource.toLongValuesSource`. */
+    public fun toLongValuesSource(): LongValuesSource =
+        LongValuesSource.FromDoubleValuesSource(this, sortable = false)
+
+    /** Converts this source to a [LongValuesSource] via sortable long bit encoding, matching Lucene's `DoubleValuesSource.toSortableLongDoubleValuesSource`. */
+    public fun toSortableLongDoubleValuesSource(): LongValuesSource =
+        LongValuesSource.FromDoubleValuesSource(this, sortable = true)
+
+    /** Explains this source's value for local [docId] in [ctx], matching Lucene's `DoubleValuesSource.explain`. */
+    public fun explain(ctx: LeafReaderContext, docId: Int, scoreExplanation: Explanation): Explanation {
+        val evaluator = FunctionEvaluator(listOf(ctx), BM25Similarity()) { emptyMap() }
+        val globalDoc = ctx.docBase + docId
+        val vals = evaluator.values(
+            source = this,
+            docs = listOf(globalDoc),
+            scores = mapOf(globalDoc to scoreExplanation.value),
+        )
+        val v = vals[globalDoc]
+        return if (v != null) Explanation.match(v, toString()) else Explanation.noMatch(toString())
+    }
+
+    /** Custom decoded numeric doc-values field source created via [fromField]. */
+    public class DecodedField(
+        public val field: String,
+        public val decoder: (Long) -> Double,
+    ) : DoubleValuesSource() {
+        override fun toString(): String = "field($field)"
+    }
+
+    /** Wraps a [LongValuesSource] as a [DoubleValuesSource], created by [LongValuesSource.toDoubleValuesSource]. */
+    public data class FromLongValuesSource(
+        public val source: LongValuesSource,
+    ) : DoubleValuesSource() {
+        override fun toString(): String = "double($source)"
+    }
+
     /** How a numeric doc-values field's 64-bit value is turned into a double. */
     public enum class FieldDecoding {
         /** The value is a long (or int): converted with `toDouble()`. */
@@ -960,6 +999,17 @@ public sealed class DoubleValuesSource {
 
         /** Document frequency in [queryField] for the term stored in sorted doc-values [field], matching `JoinDocFreqValueSource`. */
         public fun joinDocFreq(field: String, queryField: String): DoubleValuesSource = JoinDocFreq(field, queryField)
+
+        /** Creates a [DoubleValuesSource] wrapping a numeric doc-values [field] with custom [decoder], matching Lucene's `DoubleValuesSource.fromField`. */
+        public fun fromField(field: String, decoder: (Long) -> Double): DoubleValuesSource =
+            DecodedField(field, decoder)
+
+        /** Creates a [DoubleValues] exposing [scorer]'s current score, matching Lucene's `DoubleValuesSource.fromScorer`. */
+        public fun fromScorer(scorer: Scorable): DoubleValues = object : DoubleValues() {
+            override fun doubleValue(): Double = scorer.score().toDouble()
+
+            override fun advanceExact(doc: Int): Boolean = true
+        }
     }
 }
 
@@ -986,6 +1036,7 @@ internal fun DoubleValuesSource.needsScores(): Boolean = when (this) {
     is DoubleValuesSource.Def -> sources.any { it.needsScores() }
     is DoubleValuesSource.If -> condition.needsScores() || trueSource.needsScores() || falseSource.needsScores()
     is DoubleValuesSource.ExpressionValues -> sources.any { it.needsScores() }
+    is DoubleValuesSource.FromLongValuesSource -> source.needsScores()
     else -> false
 }
 
@@ -1374,6 +1425,70 @@ internal class FunctionEvaluator(
             }
             val v = total.toDouble()
             docs.associateWith { v }
+        }
+        is DoubleValuesSource.DecodedField -> decodedFieldValues(source, docs, defaultMissingZero)
+        is DoubleValuesSource.FromLongValuesSource -> fromLongSourceValues(source.source, docs, scores, defaultMissingZero)
+    }
+
+    private fun decodedFieldValues(
+        source: DoubleValuesSource.DecodedField,
+        docs: List<Int>,
+        defaultMissingZero: Boolean,
+    ): Map<Int, Double> {
+        val result = HashMap<Int, Double>()
+        var i = 0
+        for (ctx in leaves) {
+            val end = ctx.docBase + ctx.reader.maxDoc
+            while (i < docs.size && docs[i] < ctx.docBase) i++
+            val dv = ctx.reader.numericDocValues(source.field)
+            while (i < docs.size && docs[i] < end) {
+                val doc = docs[i++]
+                if (dv != null && dv.advanceExact(doc - ctx.docBase)) {
+                    result[doc] = source.decoder(dv.longValue())
+                } else if (defaultMissingZero) {
+                    result[doc] = 0.0
+                }
+            }
+        }
+        return result
+    }
+
+    private fun fromLongSourceValues(
+        source: LongValuesSource,
+        docs: List<Int>,
+        scores: Map<Int, Double>?,
+        defaultMissingZero: Boolean,
+    ): Map<Int, Double> = when (source) {
+        is LongValuesSource.Constant -> docs.associateWith { source.value.toDouble() }
+        is LongValuesSource.Field -> {
+            val result = HashMap<Int, Double>()
+            var i = 0
+            for (ctx in leaves) {
+                val end = ctx.docBase + ctx.reader.maxDoc
+                while (i < docs.size && docs[i] < ctx.docBase) i++
+                val dv = ctx.reader.numericDocValues(source.field)
+                while (i < docs.size && docs[i] < end) {
+                    val doc = docs[i++]
+                    if (dv != null && dv.advanceExact(doc - ctx.docBase)) {
+                        result[doc] = dv.longValue().toDouble()
+                    } else if (defaultMissingZero) {
+                        result[doc] = 0.0
+                    }
+                }
+            }
+            result
+        }
+        is LongValuesSource.SumTotalTermFreq -> {
+            val sumTtf = fieldSumTotalTermFreq(source.field).toDouble()
+            docs.associateWith { sumTtf }
+        }
+        is LongValuesSource.FromValueSource -> fromValueSourceValues(source.valueSource, docs, defaultMissingZero)
+        is LongValuesSource.FromDoubleValuesSource -> {
+            val vals = values(source.source, docs, scores, defaultMissingZero)
+            vals.mapValues { (_, v) ->
+                if (source.sortable) com.oddlyclever.kucene.store.NumericUtils.doubleToSortableLong(v).toDouble()
+                else v.toLong().toDouble()
+            }
         }
     }
 

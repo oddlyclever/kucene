@@ -1,9 +1,11 @@
 package com.oddlyclever.kucene
 
 import com.oddlyclever.kucene.store.index.BinaryDocValues
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.FixedBitSet
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.NumericDocValues
+import com.oddlyclever.kucene.store.index.ReaderUtil
 import com.oddlyclever.kucene.store.index.SortedDocValues
 import com.oddlyclever.kucene.store.index.SortedNumericDocValues
 import com.oddlyclever.kucene.store.index.SortedSetDocValues
@@ -282,6 +284,14 @@ public class TopScoreDocCollector(
     /** Total number of matching documents observed across all leaves. */
     public var totalHits: Int = 0
         private set
+
+    private var earlyTerminated: Boolean = false
+
+    /**
+     * Returns whether collection terminated early before visiting every matching document,
+     * matching Lucene's `TopFieldCollector.isEarlyTerminated`.
+     */
+    public fun isEarlyTerminated(): Boolean = earlyTerminated
 
     private var docBase: Int = 0
     private var scorer: Scorable? = null
@@ -605,6 +615,14 @@ public class TopFieldCollector(
     public var totalHits: Int = 0
         private set
 
+    private var earlyTerminated: Boolean = false
+
+    /**
+     * Returns whether collection terminated early before visiting every matching document,
+     * matching Lucene's `TopFieldCollector.isEarlyTerminated`.
+     */
+    public fun isEarlyTerminated(): Boolean = earlyTerminated
+
     private val requiresScores: Boolean = sort.fields.any { sf ->
         val base = sf.unwrapPruning()
         base is SortField.Score || base is SortField.Custom || (base is SortField.Values && base.source.needsScores())
@@ -799,6 +817,65 @@ public class TopFieldCollector(
             fieldDocs = sorted.subList(start, end).toList(),
             fields = sort.fields,
         )
+    }
+
+    public companion object {
+        /**
+         * Populates relevance scores on [topDocs] by evaluating [query] through [searcher],
+         * updating elements in-place and returning [topDocs], matching Lucene's
+         * `TopFieldCollector.populateScores`.
+         */
+        public fun populateScores(
+            topDocs: Array<ScoreDoc>,
+            searcher: IndexSearcher,
+            query: Query,
+        ): Array<ScoreDoc> {
+            if (topDocs.isEmpty()) return topDocs
+            val order = topDocs.indices.sortedBy { topDocs[it].docId }
+            val weight = searcher.createWeight(searcher.rewrite(query), ScoreMode.COMPLETE, 1f)
+            val contexts = searcher.reader.leaves()
+            var currentContext: LeafReaderContext? = null
+            var currentScorer: Scorer? = null
+            for (origIdx in order) {
+                val sd = topDocs[origIdx]
+                if (currentContext == null || sd.docId >= currentContext.docBase + currentContext.reader.maxDoc) {
+                    require(sd.docId in 0 until searcher.reader.maxDoc) {
+                        "Doc id ${sd.docId} out of bounds for maxDoc=${searcher.reader.maxDoc}"
+                    }
+                    val leafIdx = ReaderUtil.subIndex(sd.docId, contexts)
+                    currentContext = contexts[leafIdx]
+                    val supplier = weight.scorerSupplier(currentContext)
+                        ?: throw IllegalArgumentException("Doc id ${sd.docId} doesn't match the query")
+                    currentScorer = supplier.get(1L)
+                }
+                val leafDoc = sd.docId - currentContext.docBase
+                require(leafDoc >= 0) { "Doc id ${sd.docId} out of order" }
+                val advanced = currentScorer!!.iterator().advance(leafDoc)
+                if (advanced != leafDoc) {
+                    throw IllegalArgumentException("Doc id ${sd.docId} doesn't match the query")
+                }
+                topDocs[origIdx] = sd.copy(score = currentScorer.score())
+            }
+            return topDocs
+        }
+
+        /**
+         * Returns a copy of [fieldDocs] with each hit's relevance score computed for [query] using
+         * [searcher], matching Lucene's `TopFieldCollector.populateScores`.
+         */
+        public fun populateScores(
+            fieldDocs: List<FieldDoc>,
+            searcher: IndexSearcher,
+            query: Query,
+        ): List<FieldDoc> {
+            if (fieldDocs.isEmpty()) return fieldDocs
+            val arr = Array(fieldDocs.size) { i ->
+                val fd = fieldDocs[i]
+                ScoreDoc(fd.docId, fd.score, fd.shardIndex)
+            }
+            populateScores(arr, searcher, query)
+            return List(fieldDocs.size) { i -> fieldDocs[i].copy(score = arr[i].score) }
+        }
     }
 }
 

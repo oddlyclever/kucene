@@ -1,6 +1,13 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.automaton.Automata
+import com.oddlyclever.kucene.store.automaton.Automaton
+import com.oddlyclever.kucene.store.automaton.CompiledAutomaton
+import com.oddlyclever.kucene.store.automaton.LevenshteinAutomata
+import com.oddlyclever.kucene.store.automaton.Operations
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.DocValuesType
+import com.oddlyclever.kucene.store.index.LeafReader
 
 /**
  * A query, matching Apache Lucene's `org.apache.lucene.search.Query`.
@@ -52,8 +59,62 @@ public data class TermInSetQuery(public val field: String, public val terms: Set
     /** The number of distinct terms, like Lucene's `TermInSetQuery.getTermsCount`. */
     public fun getTermsCount(): Long = terms.size.toLong()
 
+    /**
+     * Iterates over the UTF-8 byte encodings of [terms] in sorted unsigned byte order, matching
+     * Lucene's `TermInSetQuery.getBytesRefIterator`.
+     */
+    public fun getBytesRefIterator(): Iterator<ByteArray> =
+        terms.map { it.encodeToByteArray() }
+            .sortedWith { a, b ->
+                val len = minOf(a.size, b.size)
+                var cmp = 0
+                for (i in 0 until len) {
+                    val d = (a[i].toInt() and 0xFF) - (b[i].toInt() and 0xFF)
+                    if (d != 0) {
+                        cmp = d
+                        break
+                    }
+                }
+                if (cmp != 0) cmp else a.size - b.size
+            }
+            .iterator()
+
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         constantLeafWeight(this, boost, searcher.termInSetLeafDocs(this))
+
+    public companion object {
+        /**
+         * Wraps a [TermInSetQuery] index query with a [SortedDocValuesSetQuery] fallback in an
+         * [IndexOrDocValuesQuery], matching Lucene's `TermInSetQuery.newIndexOrDocValuesQuery`.
+         */
+        public fun newIndexOrDocValuesQuery(
+            field: String,
+            terms: Collection<String>,
+        ): IndexOrDocValuesQuery {
+            val termSet = terms.toCollection(LinkedHashSet())
+            return IndexOrDocValuesQuery(
+                indexQuery = TermInSetQuery(field, termSet),
+                dvQuery = SortedDocValuesSetQuery(field, termSet),
+            )
+        }
+
+        /**
+         * Overload accepting a [MultiTermRewrite] (kept for Lucene API compatibility alongside
+         * [TermInSetQuery]) and returning an [IndexOrDocValuesQuery].
+         */
+        public fun newIndexOrDocValuesQuery(
+            @Suppress("UNUSED_PARAMETER") rewriteMethod: MultiTermRewrite,
+            field: String,
+            terms: Collection<ByteArray>,
+        ): IndexOrDocValuesQuery = newIndexOrDocValuesQuery(field, terms.map { it.decodeToString() })
+
+        /** UTF-8 byte-array overload for [newIndexOrDocValuesQuery]. */
+        public fun newIndexOrDocValuesQuery(
+            field: String,
+            terms: Collection<ByteArray>,
+            @Suppress("UNUSED_PARAMETER") unused: Unit = Unit,
+        ): IndexOrDocValuesQuery = newIndexOrDocValuesQuery(field, terms.map { it.decodeToString() })
+    }
 }
 
 /**
@@ -64,6 +125,24 @@ public data class TermInSetQuery(public val field: String, public val terms: Set
 public data class FieldExistsQuery(public val field: String) : Query {
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         constantLeafWeight(this, boost, searcher.fieldExistsLeafDocs(field))
+
+    public companion object {
+        /**
+         * Returns the [DocIdSetIterator] for [field]'s doc values in [reader], or `null` if the
+         * field has no doc values, matching Lucene's `FieldExistsQuery.getDocValuesDocIdSetIterator`.
+         */
+        public fun getDocValuesDocIdSetIterator(field: String, reader: LeafReader): DocIdSetIterator? {
+            val fieldInfo = reader.fieldInfos.fieldInfo(field) ?: return null
+            return when (fieldInfo.docValuesType) {
+                DocValuesType.NONE -> null
+                DocValuesType.NUMERIC -> reader.numericDocValues(field)
+                DocValuesType.BINARY -> reader.binaryDocValues(field)
+                DocValuesType.SORTED -> reader.sortedDocValues(field)
+                DocValuesType.SORTED_NUMERIC -> reader.sortedNumericDocValues(field)
+                DocValuesType.SORTED_SET -> reader.sortedSetDocValues(field)
+            }
+        }
+    }
 }
 
 /**
@@ -109,6 +188,27 @@ public data class PrefixQuery(
 ) : Query {
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         multiTermConstantWeight(this, boost, field, prefix, { !it.startsWith(prefix) }, { it.startsWith(prefix) })
+
+    public companion object {
+        /** Builds a binary automaton accepting all terms starting with [prefix], matching Lucene's `PrefixQuery.toAutomaton`. */
+        public fun toAutomaton(prefix: ByteArray): Automaton {
+            val numStates = prefix.size + 1
+            val automaton = Automaton(numStates, numStates)
+            var lastState = automaton.createState()
+            for (b in prefix) {
+                val state = automaton.createState()
+                automaton.addTransition(lastState, state, b.toInt() and 0xFF)
+                lastState = state
+            }
+            automaton.setAccept(lastState, true)
+            automaton.addTransition(lastState, lastState, 0, 255)
+            automaton.finishState()
+            return automaton
+        }
+
+        /** UTF-8 string overload for [toAutomaton]. */
+        public fun toAutomaton(prefix: String): Automaton = toAutomaton(prefix.encodeToByteArray())
+    }
 }
 
 /**
@@ -125,6 +225,80 @@ public data class WildcardQuery(
             this, boost, field, literal.takeIf { it.isNotEmpty() },
             { literal.isNotEmpty() && !it.startsWith(literal) }, { matchesWildcardPattern(it, pattern) },
         )
+    }
+
+    public companion object {
+        /** String-matching wildcard (`*`) matching any sequence of characters. */
+        public const val WILDCARD_STRING: Char = '*'
+
+        /** Single-character wildcard (`?`). */
+        public const val WILDCARD_CHAR: Char = '?'
+
+        /** Escape character (`\`) treating the next character as literal. */
+        public const val WILDCARD_ESCAPE: Char = '\\'
+
+        /**
+         * Builds a Unicode code-point [Automaton] matching [term]'s pattern, matching Lucene's
+         * `WildcardQuery.toAutomaton`.
+         */
+        public fun toAutomaton(
+            term: QueryTerm,
+            determinizeWorkLimit: Int = Operations.DEFAULT_DETERMINIZE_WORK_LIMIT,
+        ): Automaton = toAutomaton(term.text, determinizeWorkLimit)
+
+        /**
+         * Builds a Unicode code-point [Automaton] matching [wildcardText], matching Lucene's
+         * `WildcardQuery.toAutomaton`.
+         */
+        public fun toAutomaton(
+            wildcardText: String,
+            determinizeWorkLimit: Int = Operations.DEFAULT_DETERMINIZE_WORK_LIMIT,
+        ): Automaton {
+            val automata = ArrayList<Automaton>()
+            var i = 0
+            while (i < wildcardText.length) {
+                val ch = wildcardText[i]
+                val isPair = ch.isHighSurrogate() && i + 1 < wildcardText.length && wildcardText[i + 1].isLowSurrogate()
+                val cp = if (isPair) {
+                    val hi = ch.code
+                    val lo = wildcardText[i + 1].code
+                    ((hi - 0xD800) shl 10) + (lo - 0xDC00) + 0x10000
+                } else {
+                    ch.code
+                }
+                var length = if (isPair) 2 else 1
+                when (cp) {
+                    WILDCARD_STRING.code -> {
+                        if (automata.isEmpty() || !Operations.isTotal(automata.last())) {
+                            automata.add(Automata.makeAnyString())
+                        }
+                    }
+                    WILDCARD_CHAR.code -> automata.add(Automata.makeAnyChar())
+                    WILDCARD_ESCAPE.code -> {
+                        if (i + length < wildcardText.length) {
+                            val nextCh = wildcardText[i + length]
+                            val nextPair = nextCh.isHighSurrogate() &&
+                                i + length + 1 < wildcardText.length &&
+                                wildcardText[i + length + 1].isLowSurrogate()
+                            val nextCp = if (nextPair) {
+                                val hi = nextCh.code
+                                val lo = wildcardText[i + length + 1].code
+                                ((hi - 0xD800) shl 10) + (lo - 0xDC00) + 0x10000
+                            } else {
+                                nextCh.code
+                            }
+                            length += if (nextPair) 2 else 1
+                            automata.add(Automata.makeChar(nextCp))
+                        } else {
+                            automata.add(Automata.makeChar(cp))
+                        }
+                    }
+                    else -> automata.add(Automata.makeChar(cp))
+                }
+                i += length
+            }
+            return Operations.determinize(Operations.concatenate(automata), determinizeWorkLimit)
+        }
     }
 }
 
@@ -151,6 +325,53 @@ public data class TermRangeQuery(
             { term -> upperTerm != null && term.compareTo(upperTerm).let { if (includeUpper) it > 0 else it >= 0 } },
             { matchesTermRange(it, lowerTerm, upperTerm, includeLower, includeUpper) },
         )
+
+    public companion object {
+        /** Constructs a UTF-8 [TermRangeQuery], matching Lucene's `TermRangeQuery.newStringRange`. */
+        public fun newStringRange(
+            field: String,
+            lowerTerm: String?,
+            upperTerm: String?,
+            includeLower: Boolean,
+            includeUpper: Boolean,
+        ): TermRangeQuery = TermRangeQuery(field, lowerTerm, upperTerm, includeLower, includeUpper)
+
+        /** Constructs a scored [MultiTermScoringQuery] over a [TermRangeQuery], matching Lucene's `TermRangeQuery.newStringRange`. */
+        public fun newStringRange(
+            field: String,
+            lowerTerm: String?,
+            upperTerm: String?,
+            includeLower: Boolean,
+            includeUpper: Boolean,
+            rewriteMethod: MultiTermRewrite,
+        ): MultiTermScoringQuery =
+            MultiTermScoringQuery(TermRangeQuery(field, lowerTerm, upperTerm, includeLower, includeUpper), rewriteMethod)
+
+        /** Builds a binary interval automaton over `[lowerTerm, upperTerm]`, matching Lucene's `TermRangeQuery.toAutomaton`. */
+        public fun toAutomaton(
+            lowerTerm: ByteArray?,
+            upperTerm: ByteArray?,
+            includeLower: Boolean,
+            includeUpper: Boolean,
+        ): Automaton = if (lowerTerm == null && upperTerm == null) {
+            Automata.makeAnyBinary()
+        } else {
+            Automata.makeBinaryInterval(lowerTerm, includeLower, upperTerm, includeUpper)
+        }
+
+        /** UTF-8 string overload for [toAutomaton]. */
+        public fun toAutomaton(
+            lowerTerm: String?,
+            upperTerm: String?,
+            includeLower: Boolean,
+            includeUpper: Boolean,
+        ): Automaton = toAutomaton(
+            lowerTerm?.encodeToByteArray(),
+            upperTerm?.encodeToByteArray(),
+            includeLower,
+            includeUpper,
+        )
+    }
 }
 
 /** Wraps [query] and multiplies its document scores by [boost]. */
@@ -210,6 +431,73 @@ public data class PhraseQuery(
             }
         }
     }
+
+    /**
+     * Mutable builder for constructing a [PhraseQuery], matching Lucene's `PhraseQuery.Builder`.
+     */
+    public class Builder {
+        private var slop: Int = 0
+        private var maxTerms: Int = Int.MAX_VALUE
+        private var field: String? = null
+        private val terms: ArrayList<String> = ArrayList()
+        private val positions: ArrayList<Int> = ArrayList()
+
+        /** Sets the phrase edit-distance slop (default `0`). */
+        public fun setSlop(slop: Int): Builder = apply {
+            require(slop >= 0) { "slop must be >= 0, got $slop" }
+            this.slop = slop
+        }
+
+        /**
+         * Limits the total number of terms allowed in this builder (`> 0`), matching Lucene's
+         * `PhraseQuery.Builder.setMaxTerms`. Throws [IllegalArgumentException] once exceeded.
+         */
+        public fun setMaxTerms(maxTerms: Int): Builder = apply {
+            require(maxTerms > 0) { "maxTerms must be > 0, got $maxTerms" }
+            this.maxTerms = maxTerms
+        }
+
+        /** Appends [term] on [field] immediately after the previous term's position. */
+        public fun add(field: String, term: String): Builder {
+            val nextPos = if (positions.isEmpty()) 0 else positions.last() + 1
+            return add(field, term, nextPos)
+        }
+
+        /** Appends [term] on [field] at [position]. */
+        public fun add(field: String, term: String, position: Int): Builder {
+            require(position >= 0) { "position must be >= 0, got $position" }
+            if (terms.size >= maxTerms) {
+                throw IllegalArgumentException("PhraseQuery cannot have more than $maxTerms terms")
+            }
+            val currentField = this.field
+            if (currentField == null) {
+                this.field = field
+            } else {
+                require(currentField == field) {
+                    "All terms must be on the same field: expected '$currentField', got '$field'"
+                }
+            }
+            if (positions.isNotEmpty()) {
+                val prev = positions.last()
+                require(position >= prev) { "positions must be non-decreasing: $prev > $position" }
+            }
+            terms.add(term)
+            positions.add(position)
+            return this
+        }
+
+        /** Appends [term] immediately after the previous term's position. */
+        public fun add(term: QueryTerm): Builder = add(term.field, term.text)
+
+        /** Appends [term] at explicit [position]. */
+        public fun add(term: QueryTerm, position: Int): Builder = add(term.field, term.text, position)
+
+        /** Builds the configured [PhraseQuery]. */
+        public fun build(): PhraseQuery {
+            val f = field ?: ""
+            return PhraseQuery(field = f, terms = terms.toList(), slop = slop, positions = positions.toList())
+        }
+    }
 }
 
 /**
@@ -246,6 +534,73 @@ public data class MultiPhraseQuery(
             require(positions[i] >= positions[i - 1]) {
                 "positions must be non-decreasing: ${positions[i - 1]} > ${positions[i]} at index $i"
             }
+        }
+    }
+
+    /**
+     * Mutable builder for constructing a [PhraseQuery], matching Lucene's `PhraseQuery.Builder`.
+     */
+    public class Builder {
+        private var slop: Int = 0
+        private var maxTerms: Int = Int.MAX_VALUE
+        private var field: String? = null
+        private val terms: ArrayList<String> = ArrayList()
+        private val positions: ArrayList<Int> = ArrayList()
+
+        /** Sets the phrase edit-distance slop (default `0`). */
+        public fun setSlop(slop: Int): Builder = apply {
+            require(slop >= 0) { "slop must be >= 0, got $slop" }
+            this.slop = slop
+        }
+
+        /**
+         * Limits the total number of terms allowed in this builder (`> 0`), matching Lucene's
+         * `PhraseQuery.Builder.setMaxTerms`. Throws [IllegalArgumentException] once exceeded.
+         */
+        public fun setMaxTerms(maxTerms: Int): Builder = apply {
+            require(maxTerms > 0) { "maxTerms must be > 0, got $maxTerms" }
+            this.maxTerms = maxTerms
+        }
+
+        /** Appends [term] on [field] immediately after the previous term's position. */
+        public fun add(field: String, term: String): Builder {
+            val nextPos = if (positions.isEmpty()) 0 else positions.last() + 1
+            return add(field, term, nextPos)
+        }
+
+        /** Appends [term] on [field] at [position]. */
+        public fun add(field: String, term: String, position: Int): Builder {
+            require(position >= 0) { "position must be >= 0, got $position" }
+            if (terms.size >= maxTerms) {
+                throw IllegalArgumentException("PhraseQuery cannot have more than $maxTerms terms")
+            }
+            val currentField = this.field
+            if (currentField == null) {
+                this.field = field
+            } else {
+                require(currentField == field) {
+                    "All terms must be on the same field: expected '$currentField', got '$field'"
+                }
+            }
+            if (positions.isNotEmpty()) {
+                val prev = positions.last()
+                require(position >= prev) { "positions must be non-decreasing: $prev > $position" }
+            }
+            terms.add(term)
+            positions.add(position)
+            return this
+        }
+
+        /** Appends [term] immediately after the previous term's position. */
+        public fun add(term: QueryTerm): Builder = add(term.field, term.text)
+
+        /** Appends [term] at explicit [position]. */
+        public fun add(term: QueryTerm, position: Int): Builder = add(term.field, term.text, position)
+
+        /** Builds the configured [PhraseQuery]. */
+        public fun build(): PhraseQuery {
+            val f = field ?: ""
+            return PhraseQuery(field = f, terms = terms.toList(), slop = slop, positions = positions.toList())
         }
     }
 }
@@ -338,7 +693,9 @@ public data class BooleanClause(
 public data class BooleanQuery(
     public val clauses: List<BooleanClause>,
     public val minimumNumberShouldMatch: Int = 0,
-) : Query {
+) : Query, Iterable<BooleanClause> {
+    /** Iterates over [clauses] in declaration order, matching Lucene's `BooleanQuery.iterator`. */
+    override fun iterator(): Iterator<BooleanClause> = clauses.iterator()
     init {
         require(minimumNumberShouldMatch >= 0) { "minimumNumberShouldMatch must be >= 0, got $minimumNumberShouldMatch" }
         if (clauses.size > IndexSearcher.maxClauseCount) throw IndexSearcher.TooManyClauses()
@@ -413,6 +770,10 @@ public data class FuzzyQuery(
         return !fuzzySimilarityBoost(qcp.size, candidate.toCodePoints().size, ed).isNaN()
     }
 
+    /** Returns the compiled automaton matching terms for this query, like Lucene's `FuzzyQuery.getAutomata`. */
+    public fun getAutomata(): CompiledAutomaton =
+        getFuzzyAutomaton(term, maxEdits, prefixLength, transpositions)
+
     public companion object {
         /** Maximum edit distance supported by [FuzzyQuery] (`2`). */
         public const val DEFAULT_MAX_EDITS: Int = 2
@@ -425,6 +786,42 @@ public data class FuzzyQuery(
 
         /** Whether adjacent transpositions count as a single edit by default (`true`). */
         public const val DEFAULT_TRANSPOSITIONS: Boolean = true
+
+        /**
+         * Returns the default [MultiTermRewrite] keeping up to [maxExpansions] terms, matching
+         * Lucene's `FuzzyQuery.defaultRewriteMethod`.
+         */
+        public fun defaultRewriteMethod(maxExpansions: Int): MultiTermRewrite =
+            MultiTermRewrite.TopTermsBlendedFreqScoring(maxExpansions)
+
+        /**
+         * Builds the [CompiledAutomaton] matching terms within [maxEdits] edits of [term] with
+         * [prefixLength] exact prefix code points, matching Lucene's `FuzzyQuery.getFuzzyAutomaton`.
+         */
+        public fun getFuzzyAutomaton(
+            term: String,
+            maxEdits: Int,
+            prefixLength: Int,
+            transpositions: Boolean,
+        ): CompiledAutomaton {
+            require(maxEdits in 0..DEFAULT_MAX_EDITS) {
+                "maxEdits must be in 0..$DEFAULT_MAX_EDITS, got $maxEdits"
+            }
+            require(prefixLength >= 0) { "prefixLength must be >= 0, got $prefixLength" }
+            var splitIdx = 0
+            var cpCount = 0
+            while (splitIdx < term.length && cpCount < prefixLength) {
+                val ch = term[splitIdx]
+                splitIdx += if (ch.isHighSurrogate() && splitIdx + 1 < term.length && term[splitIdx + 1].isLowSurrogate()) 2 else 1
+                cpCount++
+            }
+            val prefix = term.substring(0, splitIdx)
+            val suffix = term.substring(splitIdx)
+            val automaton = checkNotNull(LevenshteinAutomata(suffix, transpositions).toAutomaton(maxEdits, prefix)) {
+                "Unsupported maxEdits=$maxEdits"
+            }
+            return CompiledAutomaton(automaton)
+        }
 
         /**
          * Converts a similarity float threshold `[0.0, 1.0)` or explicit integer edit count `>= 1.0`
@@ -446,7 +843,9 @@ public data class FuzzyQuery(
 public data class DisjunctionMaxQuery(
     public val disjuncts: List<Query>,
     public val tieBreakerMultiplier: Float = 0.0f,
-) : Query {
+) : Query, Iterable<Query> {
+    /** Iterates over [disjuncts] in declaration order, matching Lucene's `DisjunctionMaxQuery.iterator`. */
+    override fun iterator(): Iterator<Query> = disjuncts.iterator()
     /** Scores the best disjunct plus the others times the tie-breaker, the boost passed to each disjunct as in Lucene. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         disjunctionMaxWeight(searcher, this, scoreMode, boost)

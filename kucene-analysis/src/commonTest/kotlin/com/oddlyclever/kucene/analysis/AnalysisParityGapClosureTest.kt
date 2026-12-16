@@ -380,4 +380,42 @@ class AnalysisParityGapClosureTest {
         val lattice = ViterbiNBest.Lattice<MorphData>()
         assertEquals(0, lattice.getRootBase())
     }
+
+    @Test
+    fun analysisFactorySpiAndStopFilterMakeStopSetWork() {
+        val stopSet = StopFilter.makeStopSet(listOf("The", "And"), ignoreCase = true)
+        assertTrue(stopSet.contains("the"))
+        assertTrue(stopSet.contains("AND"))
+        val filtered = StopFilter(stopSet).filter(
+            listOf(Token("The", 0, 0, 3), Token("cat", 1, 4, 7)),
+        )
+        assertEquals(listOf("cat"), filtered.map { it.term })
+        val arrSet = StopFilter.makeStopSet("Alpha", "Beta")
+        assertTrue(arrSet.contains("Alpha"))
+        assertFalse(arrSet.contains("alpha"))
+
+        val f = object : TokenFilterFactory(mapOf("class" to "custom.MyFilter", "delim" to ":")) {
+            val ch = requireChar("delim")
+            init { ensureNoUnknownArgs() }
+            override fun create(): TokenFilter = TokenFilter { it }
+        }
+        assertEquals(':', f.ch)
+        assertEquals("custom.MyFilter", f.getClassArg())
+        assertFalse(f.isExplicitLuceneMatchVersion())
+        f.setExplicitLuceneMatchVersion(true)
+        assertTrue(f.isExplicitLuceneMatchVersion())
+
+        assertTrue("htmlstrip" in CharFilterFactory.availableCharFilters())
+        assertTrue("standard" in TokenizerFactory.availableTokenizers())
+        assertTrue("lowercase" in TokenFilterFactory.availableTokenFilters())
+        assertEquals(HTMLStripCharFilterFactory::class, CharFilterFactory.lookupClass("htmlStrip"))
+        assertEquals(StandardTokenizerFactory::class, TokenizerFactory.lookupClass("standard"))
+        assertEquals(LowerCaseFilterFactory::class, TokenFilterFactory.lookupClass("lowercase"))
+        assertEquals(HTMLStripCharFilterFactory.NAME, CharFilterFactory.findSPIName(HTMLStripCharFilterFactory::class))
+        assertEquals(StandardTokenizerFactory.NAME, TokenizerFactory.findSPIName(StandardTokenizerFactory::class))
+        assertEquals(LowerCaseFilterFactory.NAME, TokenFilterFactory.findSPIName(LowerCaseFilterFactory::class))
+        assertTrue(CharFilterFactory.forName("htmlStrip") is HTMLStripCharFilterFactory)
+        assertTrue(TokenizerFactory.forName("standard") is StandardTokenizerFactory)
+        assertTrue(TokenFilterFactory.forName("lowercase") is LowerCaseFilterFactory)
+    }
 }

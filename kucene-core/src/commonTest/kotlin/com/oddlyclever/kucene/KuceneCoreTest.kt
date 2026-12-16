@@ -318,7 +318,7 @@ class KuceneCoreTest {
                 com.oddlyclever.kucene.store.index.LeafReaderContext(filteredLeaf2, ord = 1, docBase = leaf1.asReader().maxDoc),
             )
             override fun leaves() = ctxs
-            override fun close() = ctxs.forEach { it.reader.close() }
+            override fun doClose() = ctxs.forEach { it.reader.close() }
         }
 
         deletedMulti.use { reader ->

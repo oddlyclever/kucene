@@ -235,7 +235,7 @@ class ValueSourceFieldTest {
         val reader = object : IndexReader() {
             private val ctx = LeafReaderContext(filteredLeaf, 0, 0)
             override fun leaves(): List<LeafReaderContext> = listOf(ctx)
-            override fun close() {}
+            override fun doClose() {}
         }
         val leafCtx = reader.leaves().single()
         val searcher = IndexSearcher(reader)

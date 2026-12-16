@@ -113,7 +113,7 @@ class HighlighterParityGapClosureTest {
         }
         val compositeWithTv = object : IndexReader() {
             override fun leaves(): List<LeafReaderContext> = listOf(LeafReaderContext(leafWithTv, 0, 0))
-            override fun close() = Unit
+            override fun doClose() = Unit
         }
 
         assertEquals(expectedTokens, TokenSources.getAnyTokenStream(leafWithTv, 0, "body", StandardAnalyzer))

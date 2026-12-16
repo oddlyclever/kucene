@@ -91,13 +91,13 @@ public class FieldReader(
     private val cachedTerms: List<TermEntry> by lazy { blockTreeReader.allTerms(fieldTerms) }
 
     /** Returns the lexicographically smallest term in this field. */
-    public fun getMin(): ByteArray = fieldTerms.minTerm.copyOf()
+    public override fun getMin(): ByteArray = fieldTerms.minTerm.copyOf()
 
     /** Returns the lexicographically largest term in this field. */
-    public fun getMax(): ByteArray = fieldTerms.maxTerm.copyOf()
+    public override fun getMax(): ByteArray = fieldTerms.maxTerm.copyOf()
 
     /** Computes block-tree summary [Stats] for this field. */
-    public fun getStats(): Stats {
+    public override fun getStats(): Stats {
         val entries = cachedTerms
         return Stats(segment = segmentName, field = fieldInfo.name).apply {
             totalTermCount = fieldTerms.numTerms
@@ -131,7 +131,7 @@ public class FieldReader(
      * Returns a [TermsEnum] iterating all terms accepted by [compiled], starting strictly after
      * [startTerm] when non-null, matching Lucene's `FieldReader.intersect`.
      */
-    public fun intersect(compiled: CompiledAutomaton, startTerm: String? = null): TermsEnum {
+    override fun intersect(compiled: CompiledAutomaton, startTerm: String?): TermsEnum {
         require(compiled.type == CompiledAutomaton.AUTOMATON_TYPE.NORMAL) {
             "please use CompiledAutomaton.getTermsEnum instead"
         }
@@ -200,7 +200,7 @@ public class FieldReader(
             return if (lo < entries.size) SeekStatus.NOT_FOUND else SeekStatus.END
         }
 
-        public fun seekExact(ord: Long) {
+        public override fun seekExact(ord: Long) {
             index = ord.toInt()
         }
 

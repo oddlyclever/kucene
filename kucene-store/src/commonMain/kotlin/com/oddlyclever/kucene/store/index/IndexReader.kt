@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene.store.index
 
+import com.oddlyclever.kucene.store.AlreadyClosedException
+
 /**
  * Metadata describing the primary numeric (`INT` or `LONG`) index sort of a segment.
  *
@@ -22,6 +24,9 @@ public data class PrimaryNumericIndexSort(
 public interface TermVectors {
     /** Returns the map of indexed fields to term-vector [Terms] for [docId], or `null` if absent. */
     public fun get(docId: Int): Map<String, Terms>?
+
+    /** Hints that [docId] will be read soon, like Lucene's `TermVectors.prefetch`; does nothing by default. */
+    public fun prefetch(docId: Int) {}
 
     /** Returns term-vector [Terms] for [field] on [docId], or `null` if absent. */
     public fun get(docId: Int, field: String): Terms? = get(docId)?.get(field)
@@ -84,6 +89,30 @@ public abstract class LeafReader : AutoCloseable {
     public open fun sortedNumericDocValues(field: String): SortedNumericDocValues? = null
 
     /**
+     * [liveDocs] when they can also iterate deleted documents, or `null`, like Lucene's
+     * `LeafReader.getLiveDocsWithDeletedIterator`.
+     */
+    public fun getLiveDocsWithDeletedIterator(): LiveDocs? = liveDocs as? LiveDocs
+
+    /** The points of [field], or `null` when it has none, like Lucene's `LeafReader.getPointValues`. */
+    public open fun pointValues(field: String): PointValues? = null
+
+    /** The skip index of [field]'s doc values, or `null` when it has none, like Lucene's `LeafReader.getDocValuesSkipper`. */
+    public open fun docValuesSkipper(field: String): DocValuesSkipper? = null
+
+    /**
+     * Postings of [term] in [field] with [flags], or `null` when the term is absent, like Lucene's
+     * `LeafReader.postings(Term, int)`.
+     */
+    public fun postings(field: String, term: String, flags: Int = PostingsEnum.FREQS): PostingsEnum? {
+        val te = Terms.getTerms(this, field).iterator()
+        return if (te.seekExact(term)) te.postings(flags) else null
+    }
+
+    /** Checks the segment's checksums, like Lucene's `LeafReader.checkIntegrity`; readers with no checksums do nothing. */
+    public open fun checkIntegrity() {}
+
+    /**
      * Primary numeric index sort field (`INT` or `LONG`) recorded for this segment, or `null` if the
      * segment is unsorted or sorted by a non-integer/non-numeric field.
      */
@@ -130,6 +159,15 @@ public abstract class LeafReader : AutoCloseable {
 
     /** Returns the [TermVectors] reader for this segment, or [TermVectors.EMPTY] when absent. */
     public open fun termVectors(): TermVectors = TermVectors.EMPTY
+
+    /**
+     * A key for caching data that survives deletions, like Lucene's `LeafReader.getCoreCacheHelper`; `null`, as
+     * Lucene allows, for readers not suitable for caching.
+     */
+    public open fun getCoreCacheHelper(): IndexReader.CacheHelper? = null
+
+    /** A key for caching data of this reader, deletions included, like Lucene's `getReaderCacheHelper`; `null` by default. */
+    public open fun getReaderCacheHelper(): IndexReader.CacheHelper? = null
 }
 
 /**
@@ -155,7 +193,10 @@ public data class LeafReaderContext(
     public val reader: LeafReader,
     public val ord: Int,
     public val docBase: Int,
-)
+) {
+    /** A leaf has no children, like Lucene's `LeafReaderContext.children`, which returns `null`. */
+    public fun children(): List<LeafReaderContext>? = null
+}
 
 /**
  * Composite reader over one or more immutable [LeafReader] segments.
@@ -163,6 +204,114 @@ public data class LeafReaderContext(
 public abstract class IndexReader : AutoCloseable {
     /** Ordered list of leaf segment contexts with monotonically increasing `docBase`. */
     public abstract fun leaves(): List<LeafReaderContext>
+
+    private var refCount = 1
+    private var closed = false
+    private val cacheHelper: CacheHelper by lazy { DefaultCacheHelper() }
+
+    /** The reader's reference count, like Lucene's `IndexReader.getRefCount`: 1 when opened, 0 once released. */
+    public fun getRefCount(): Int = refCount
+
+    /** Takes a reference, like Lucene's `IndexReader.incRef`; throws [AlreadyClosedException] once released. */
+    public fun incRef() {
+        if (!tryIncRef()) ensureOpen()
+    }
+
+    /** Takes a reference when the reader is still open, like Lucene's `IndexReader.tryIncRef`. */
+    public fun tryIncRef(): Boolean {
+        if (refCount <= 0) return false
+        refCount++
+        return true
+    }
+
+    /**
+     * Releases a reference, like Lucene's `IndexReader.decRef`. The last release closes the reader ([doClose]) and
+     * notifies the [getReaderCacheHelper] listeners.
+     */
+    public fun decRef() {
+        if (refCount <= 0) throw AlreadyClosedException("this IndexReader is closed")
+        refCount--
+        if (refCount == 0) {
+            closed = true
+            try {
+                doClose()
+            } finally {
+                (cacheHelperOrNull() as? DefaultCacheHelper)?.fireClosed()
+            }
+        }
+    }
+
+    /** Releases the opener's reference, once, like Lucene's `IndexReader.close`; the reader closes when no references remain. */
+    final override fun close() {
+        if (!closed) {
+            closed = true
+            if (refCount > 0) decRef()
+        }
+    }
+
+    /** Releases the reader's resources when its last reference goes, like Lucene's `IndexReader.doClose`. */
+    protected open fun doClose() {}
+
+    /** Throws [AlreadyClosedException] once every reference is released, like Lucene's `IndexReader.ensureOpen`. */
+    protected fun ensureOpen() {
+        if (refCount <= 0) throw AlreadyClosedException("this IndexReader is closed")
+    }
+
+    /**
+     * A key and close notifications for caching data derived from this reader, like Lucene's
+     * `IndexReader.getReaderCacheHelper`.
+     */
+    public open fun getReaderCacheHelper(): CacheHelper? = cacheHelper
+
+    private var cacheHelperCreated = false
+
+    private fun cacheHelperOrNull(): CacheHelper? = if (cacheHelperCreated) cacheHelper else null
+
+    private inner class DefaultCacheHelper : CacheHelper {
+        init {
+            cacheHelperCreated = true
+        }
+
+        private val key = CacheKey()
+        private val listeners = ArrayList<ClosedListener>()
+
+        override fun getKey(): CacheKey = key
+
+        override fun addClosedListener(listener: ClosedListener) {
+            ensureOpen()
+            listeners += listener
+        }
+
+        fun fireClosed() {
+            var first: Throwable? = null
+            for (l in listeners) {
+                try {
+                    l.onClose(key)
+                } catch (t: Throwable) {
+                    if (first == null) first = t else first.addSuppressed(t)
+                }
+            }
+            if (first != null) throw first
+        }
+    }
+
+    /** A cache key and close notifications for a reader, like Lucene's `IndexReader.CacheHelper`. */
+    public interface CacheHelper {
+        /** The key identifying the cached data. */
+        public fun getKey(): CacheKey
+
+        /** Calls [listener] when the data behind the key goes away. */
+        public fun addClosedListener(listener: ClosedListener)
+    }
+
+    /** An identity key for caches, like Lucene's `IndexReader.CacheKey`. */
+    public class CacheKey
+
+    /** Called when a reader's cached data goes away, like Lucene's `IndexReader.ClosedListener`. */
+    public fun interface ClosedListener {
+        /** [key] is no longer in use. */
+        public fun onClose(key: CacheKey)
+    }
 
     /** Total document ID space across all leaves (`sum of leaf.maxDoc`). */
     public open val maxDoc: Int
@@ -259,14 +408,18 @@ public class MultiReader(
         }
     }
 
+    init {
+        // As Lucene's MultiReader: sub-readers it does not close are referenced for as long as it lives.
+        if (!closeSubReaders) for (sub in subReaders) sub.incRef()
+    }
+
     override fun leaves(): List<LeafReaderContext> = leafContexts
 
-    override fun close() {
-        if (!closeSubReaders) return
+    override fun doClose() {
         var firstError: Throwable? = null
         for (sub in subReaders) {
             try {
-                sub.close()
+                if (closeSubReaders) sub.close() else sub.decRef()
             } catch (t: Throwable) {
                 if (firstError == null) firstError = t else firstError.addSuppressed(t)
             }

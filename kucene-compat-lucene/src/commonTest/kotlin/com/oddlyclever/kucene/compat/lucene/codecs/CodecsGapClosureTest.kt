@@ -358,7 +358,31 @@ class CodecsGapClosureTest {
         val pfReadState = SegmentReadState(dir, seg, FieldInfos(listOf(pfVecField)), IOContext.READONCE)
         val fieldsReader = perField.fieldsReader(pfReadState)
         assertTrue(fieldsReader is PerFieldKnnVectorsFormat.FieldsReader)
+        assertNotNull(fieldsReader.getFieldReader("vec"))
+        assertNull(fieldsReader.getFieldReader("missing"))
         assertEquals(2, fieldsReader.getVectorCount(pfVecField))
+
+        // KnnVectorsWriter.MergedVectorValues mergeFloatVectorValues / mergeByteVectorValues / hasVectorValues
+        assertTrue(KnnVectorsWriter.MergedVectorValues.hasVectorValues(FieldInfos(listOf(pfVecField)), "vec"))
+        assertFalse(KnnVectorsWriter.MergedVectorValues.hasVectorValues(FieldInfos(emptyList()), "vec"))
+        val mergeInfos = FieldInfos(listOf(pfVecField))
+        val mergeState = MergeState(
+            docMaps = arrayOf(MergeState.DocMap { it }),
+            segmentInfo = seg,
+            mergeFieldInfos = mergeInfos,
+            fieldInfos = arrayOf(mergeInfos),
+            liveDocs = arrayOfNulls(1),
+            maxDocs = intArrayOf(2),
+        )
+        val mergedFloats = KnnVectorsWriter.MergedVectorValues.mergeFloatVectorValues(pfVecField, mergeState, listOf(fieldsReader))
+        assertEquals(2, mergedFloats.size())
+        assertEquals(4, mergedFloats.dimension())
+        val mIt = mergedFloats.iterator()
+        assertEquals(0, mIt.nextDoc())
+        assertContentEquals(floatArrayOf(1f, 0f, 0f, 0f), mergedFloats.vectorValue(0))
+        assertEquals(1, mIt.nextDoc())
+        assertContentEquals(floatArrayOf(0f, 1f, 0f, 0f), mergedFloats.vectorValue(1))
+
         fieldsReader.finishMerge()
         fieldsReader.close()
     }

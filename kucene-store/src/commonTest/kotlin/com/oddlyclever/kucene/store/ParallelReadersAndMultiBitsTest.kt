@@ -60,7 +60,7 @@ class ParallelReadersAndMultiBitsTest {
             }
         }
         override fun leaves(): List<LeafReaderContext> = ctxs
-        override fun close() {
+        override fun doClose() {
             leaves.forEach { it.close() }
         }
     }

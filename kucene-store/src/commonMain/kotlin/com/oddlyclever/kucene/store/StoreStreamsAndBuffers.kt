@@ -42,7 +42,10 @@ public interface RandomAccessInput {
         return lo or hi
     }
 
-    /** Hints to the backing storage that `[offset, offset + length)` may soon be accessed. */
+    /**
+     * Hints to the backing storage that `[offset, offset + length)` may soon be accessed, matching
+     * Apache Lucene's `RandomAccessInput.prefetch`.
+     */
     public fun prefetch(offset: Long, length: Long) {}
 
     /** Returns whether backing pages are resident in memory, or `null` if unknown. */
@@ -208,6 +211,14 @@ public open class FilterIndexInput protected constructor(
 
     override fun slice(sliceDescription: String, offset: Long, length: Long): IndexInput =
         FilterIndexInput(sliceDescription, `in`.slice(sliceDescription, offset, length))
+
+    override fun prefetch(offset: Long, length: Long): Unit = `in`.prefetch(offset, length)
+
+    override fun updateIOContext(context: IOContext): Unit = `in`.updateIOContext(context)
+
+    override fun isEfficientFor(context: IOContext): Boolean = `in`.isEfficientFor(context)
+
+    override fun isLoaded(): Boolean? = `in`.isLoaded()
 
     override fun close(): Unit = `in`.close()
 
@@ -667,6 +678,21 @@ public class ByteBuffersIndexInput(
             sliceDescription,
             isClone = true,
         )
+    }
+
+    /** Returns a bounded zero-seek [RandomAccessInput] slice over `[offset, offset + length)`. */
+    override fun randomAccessSlice(offset: Long, length: Long): RandomAccessInput {
+        ensureOpen()
+        return input.slice(offset, length)
+    }
+
+    override fun prefetch(offset: Long, length: Long) {
+        ensureOpen()
+    }
+
+    override fun isLoaded(): Boolean? {
+        ensureOpen()
+        return null
     }
 
     override fun close() {

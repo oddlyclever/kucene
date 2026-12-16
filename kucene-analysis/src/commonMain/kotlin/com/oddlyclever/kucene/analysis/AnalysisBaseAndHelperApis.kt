@@ -23,6 +23,13 @@ public abstract class AbstractAnalysisFactory(
     /** Optional Lucene compatibility version string supplied via `"luceneMatchVersion"`. */
     public val luceneMatchVersion: String? = remainingArgs.remove(LUCENE_MATCH_VERSION_PARAM)
 
+    private var explicitLuceneMatchVersion: Boolean = false
+
+    init {
+        remainingArgs.remove(CLASS_NAME)
+        remainingArgs.remove(SPI_NAME)
+    }
+
     /** Consumes and returns parameter [name], or [defaultVal] if absent. */
     protected fun get(name: String, defaultVal: String? = null): String? =
         remainingArgs.remove(name) ?: defaultVal
@@ -72,6 +79,15 @@ public abstract class AbstractAnalysisFactory(
         return raw[0]
     }
 
+    /** Consumes and parses required single-character parameter [name], matching `AbstractAnalysisFactory.requireChar`. */
+    protected fun requireChar(name: String): Char {
+        val raw = require(name)
+        if (raw.length != 1) {
+            throw IllegalArgumentException("Configuration Error: '$name' should be a char ($raw)")
+        }
+        return raw[0]
+    }
+
     /** Consumes comma-separated set parameter [name], returning `null` if absent. */
     protected fun getSet(name: String): Set<String>? {
         val raw = remainingArgs.remove(name) ?: return null
@@ -86,9 +102,26 @@ public abstract class AbstractAnalysisFactory(
         require(remainingArgs.isEmpty()) { "Unknown parameters: $remainingArgs" }
     }
 
+    /**
+     * Returns the serialized `"class"` argument if provided, otherwise the factory class name,
+     * matching Lucene's `AbstractAnalysisFactory.getClassArg`.
+     */
+    public fun getClassArg(): String = originalArgs[CLASS_NAME] ?: (this::class.simpleName ?: "")
+
+    /** Returns whether `"luceneMatchVersion"` was explicitly configured on this factory. */
+    public fun isExplicitLuceneMatchVersion(): Boolean = explicitLuceneMatchVersion
+
+    /** Sets whether `"luceneMatchVersion"` was explicitly configured on this factory. */
+    public fun setExplicitLuceneMatchVersion(isExplicitLuceneMatchVersion: Boolean) {
+        this.explicitLuceneMatchVersion = isExplicitLuceneMatchVersion
+    }
+
     public companion object {
         /** Parameter key specifying the Lucene match version (`"luceneMatchVersion"`). */
         public const val LUCENE_MATCH_VERSION_PARAM: String = "luceneMatchVersion"
+
+        private const val CLASS_NAME: String = "class"
+        private const val SPI_NAME: String = "name"
     }
 
     /** Splits comma-delimited resource [fileNames], ignoring blank entries. */
@@ -158,6 +191,38 @@ public abstract class CharFilterFactory(
 
     /** Applies [normalize] directly to [text]. */
     public open fun normalize(text: String): String = normalize().filter(text).text
+
+    public companion object {
+        private val loader: AnalysisSPILoader<CharFilterFactory> by lazy {
+            AnalysisSPILoader(CharFilterFactory::class).apply {
+                register(HTMLStripCharFilterFactory.NAME, HTMLStripCharFilterFactory::class) { HTMLStripCharFilterFactory(it) }
+                register(MappingCharFilterFactory.NAME, MappingCharFilterFactory::class) { MappingCharFilterFactory(it) }
+                register(CJKWidthCharFilterFactory.NAME, CJKWidthCharFilterFactory::class) { CJKWidthCharFilterFactory(it) }
+                register(PersianCharFilterFactory.NAME, PersianCharFilterFactory::class) { PersianCharFilterFactory(it) }
+                register(ThaiCharFilterFactory.NAME, ThaiCharFilterFactory::class) { ThaiCharFilterFactory(it) }
+                register(PatternReplaceCharFilterFactory.NAME, PatternReplaceCharFilterFactory::class) { PatternReplaceCharFilterFactory(it) }
+            }
+        }
+
+        /** Instantiates a [CharFilterFactory] registered under [name] with [args]. */
+        public fun forName(name: String, args: Map<String, String> = emptyMap()): CharFilterFactory =
+            loader.newInstance(name, args)
+
+        /** Returns the [KClass] for the [CharFilterFactory] registered under [name]. */
+        public fun lookupClass(name: String): KClass<out CharFilterFactory> = loader.lookupClass(name)
+
+        /** Returns all registered [CharFilterFactory] SPI names. */
+        public fun availableCharFilters(): Set<String> = loader.availableServices()
+
+        /** Returns the canonical SPI name for [serviceClass]. */
+        public fun findSPIName(serviceClass: KClass<out CharFilterFactory>): String =
+            loader.findSPIName(serviceClass)
+
+        /** Replaces registered [CharFilterFactory] entries from [registrations]. */
+        public fun reloadCharFilters(registrations: Map<String, AnalysisSPILoader.FactoryRegistration<CharFilterFactory>>) {
+            loader.reload(registrations)
+        }
+    }
 }
 
 /**
@@ -168,6 +233,46 @@ public abstract class TokenizerFactory(
 ) : AbstractAnalysisFactory(args) {
     /** Creates the configured tokenizer [Analyzer]. */
     public abstract fun create(): Analyzer
+
+    public companion object {
+        private val loader: AnalysisSPILoader<TokenizerFactory> by lazy {
+            AnalysisSPILoader(TokenizerFactory::class).apply {
+                register(KeywordTokenizerFactory.NAME, KeywordTokenizerFactory::class) { KeywordTokenizerFactory(it) }
+                register(LetterTokenizerFactory.NAME, LetterTokenizerFactory::class) { LetterTokenizerFactory(it) }
+                register(WhitespaceTokenizerFactory.NAME, WhitespaceTokenizerFactory::class) { WhitespaceTokenizerFactory(it) }
+                register(ClassicTokenizerFactory.NAME, ClassicTokenizerFactory::class) { ClassicTokenizerFactory(it) }
+                register(UAX29URLEmailTokenizerFactory.NAME, UAX29URLEmailTokenizerFactory::class) { UAX29URLEmailTokenizerFactory(it) }
+                register(WikipediaTokenizerFactory.NAME, WikipediaTokenizerFactory::class) { WikipediaTokenizerFactory(it) }
+                register(PathHierarchyTokenizerFactory.NAME, PathHierarchyTokenizerFactory::class) { PathHierarchyTokenizerFactory(it) }
+                register(EdgeNGramTokenizerFactory.NAME, EdgeNGramTokenizerFactory::class) { EdgeNGramTokenizerFactory(it) }
+                register(NGramTokenizerFactory.NAME, NGramTokenizerFactory::class) { NGramTokenizerFactory(it) }
+                register(ThaiTokenizerFactory.NAME, ThaiTokenizerFactory::class) { ThaiTokenizerFactory(it) }
+                register(PatternTokenizerFactory.NAME, PatternTokenizerFactory::class) { PatternTokenizerFactory(it) }
+                register(SimplePatternSplitTokenizerFactory.NAME, SimplePatternSplitTokenizerFactory::class) { SimplePatternSplitTokenizerFactory(it) }
+                register(SimplePatternTokenizerFactory.NAME, SimplePatternTokenizerFactory::class) { SimplePatternTokenizerFactory(it) }
+                register(StandardTokenizerFactory.NAME, StandardTokenizerFactory::class) { StandardTokenizerFactory(it) }
+            }
+        }
+
+        /** Instantiates a [TokenizerFactory] registered under [name] with [args]. */
+        public fun forName(name: String, args: Map<String, String> = emptyMap()): TokenizerFactory =
+            loader.newInstance(name, args)
+
+        /** Returns the [KClass] for the [TokenizerFactory] registered under [name]. */
+        public fun lookupClass(name: String): KClass<out TokenizerFactory> = loader.lookupClass(name)
+
+        /** Returns all registered [TokenizerFactory] SPI names. */
+        public fun availableTokenizers(): Set<String> = loader.availableServices()
+
+        /** Returns the canonical SPI name for [serviceClass]. */
+        public fun findSPIName(serviceClass: KClass<out TokenizerFactory>): String =
+            loader.findSPIName(serviceClass)
+
+        /** Replaces registered [TokenizerFactory] entries from [registrations]. */
+        public fun reloadTokenizers(registrations: Map<String, AnalysisSPILoader.FactoryRegistration<TokenizerFactory>>) {
+            loader.reload(registrations)
+        }
+    }
 }
 
 /**
@@ -187,6 +292,153 @@ public abstract class TokenFilterFactory(
 
     /** Applies [normalize] directly to [tokens]. */
     public open fun normalize(tokens: List<Token>): List<Token> = normalize().filter(tokens)
+
+    public companion object {
+        private val loader: AnalysisSPILoader<TokenFilterFactory> by lazy {
+            AnalysisSPILoader(TokenFilterFactory::class).apply {
+                register(CaseFoldingFilterFactory.NAME, CaseFoldingFilterFactory::class) { CaseFoldingFilterFactory(it) }
+                register(DecimalDigitFilterFactory.NAME, DecimalDigitFilterFactory::class) { DecimalDigitFilterFactory(it) }
+                register(FlattenGraphFilterFactory.NAME, FlattenGraphFilterFactory::class) { FlattenGraphFilterFactory(it) }
+                register(LowerCaseFilterFactory.NAME, LowerCaseFilterFactory::class) { LowerCaseFilterFactory(it) }
+                register(StopFilterFactory.NAME, StopFilterFactory::class) { StopFilterFactory(it) }
+                register(TypeTokenFilterFactory.NAME, TypeTokenFilterFactory::class) { TypeTokenFilterFactory(it) }
+                register(UpperCaseFilterFactory.NAME, UpperCaseFilterFactory::class) { UpperCaseFilterFactory(it) }
+                register(ClassicFilterFactory.NAME, ClassicFilterFactory::class) { ClassicFilterFactory(it) }
+                register(EdgeNGramFilterFactory.NAME, EdgeNGramFilterFactory::class) { EdgeNGramFilterFactory(it) }
+                register(NGramFilterFactory.NAME, NGramFilterFactory::class) { NGramFilterFactory(it) }
+                register(MinHashFilterFactory.NAME, MinHashFilterFactory::class) { MinHashFilterFactory(it) }
+                register(ReverseStringFilterFactory.NAME, ReverseStringFilterFactory::class) { ReverseStringFilterFactory(it) }
+                register(FixedShingleFilterFactory.NAME, FixedShingleFilterFactory::class) { FixedShingleFilterFactory(it) }
+                register(ShingleFilterFactory.NAME, ShingleFilterFactory::class) { ShingleFilterFactory(it) }
+                register(ASCIIFoldingFilterFactory.NAME, ASCIIFoldingFilterFactory::class) { ASCIIFoldingFilterFactory(it) }
+                register(CapitalizationFilterFactory.NAME, CapitalizationFilterFactory::class) { CapitalizationFilterFactory(it) }
+                register(CodepointCountFilterFactory.NAME, CodepointCountFilterFactory::class) { CodepointCountFilterFactory(it) }
+                register(ConcatenateGraphFilterFactory.NAME, ConcatenateGraphFilterFactory::class) { ConcatenateGraphFilterFactory(it) }
+                register(DateRecognizerFilterFactory.NAME, DateRecognizerFilterFactory::class) { DateRecognizerFilterFactory(it) }
+                register(DelimitedTermFrequencyTokenFilterFactory.NAME, DelimitedTermFrequencyTokenFilterFactory::class) { DelimitedTermFrequencyTokenFilterFactory(it) }
+                register(DropIfFlaggedFilterFactory.NAME, DropIfFlaggedFilterFactory::class) { DropIfFlaggedFilterFactory(it) }
+                register(FingerprintFilterFactory.NAME, FingerprintFilterFactory::class) { FingerprintFilterFactory(it) }
+                register(FixBrokenOffsetsFilterFactory.NAME, FixBrokenOffsetsFilterFactory::class) { FixBrokenOffsetsFilterFactory(it) }
+                register(HyphenatedWordsFilterFactory.NAME, HyphenatedWordsFilterFactory::class) { HyphenatedWordsFilterFactory(it) }
+                register(KeepWordFilterFactory.NAME, KeepWordFilterFactory::class) { KeepWordFilterFactory(it) }
+                register(KeywordMarkerFilterFactory.NAME, KeywordMarkerFilterFactory::class) { KeywordMarkerFilterFactory(it) }
+                register(KeywordRepeatFilterFactory.NAME, KeywordRepeatFilterFactory::class) { KeywordRepeatFilterFactory(it) }
+                register(LengthFilterFactory.NAME, LengthFilterFactory::class) { LengthFilterFactory(it) }
+                register(LimitTokenCountFilterFactory.NAME, LimitTokenCountFilterFactory::class) { LimitTokenCountFilterFactory(it) }
+                register(LimitTokenOffsetFilterFactory.NAME, LimitTokenOffsetFilterFactory::class) { LimitTokenOffsetFilterFactory(it) }
+                register(LimitTokenPositionFilterFactory.NAME, LimitTokenPositionFilterFactory::class) { LimitTokenPositionFilterFactory(it) }
+                register(ProtectedTermFilterFactory.NAME, ProtectedTermFilterFactory::class) { ProtectedTermFilterFactory(it) }
+                register(RemoveDuplicatesTokenFilterFactory.NAME, RemoveDuplicatesTokenFilterFactory::class) { RemoveDuplicatesTokenFilterFactory(it) }
+                register(ScandinavianFoldingFilterFactory.NAME, ScandinavianFoldingFilterFactory::class) { ScandinavianFoldingFilterFactory(it) }
+                register(ScandinavianNormalizationFilterFactory.NAME, ScandinavianNormalizationFilterFactory::class) { ScandinavianNormalizationFilterFactory(it) }
+                register(StemmerOverrideFilterFactory.NAME, StemmerOverrideFilterFactory::class) { StemmerOverrideFilterFactory(it) }
+                register(TrimFilterFactory.NAME, TrimFilterFactory::class) { TrimFilterFactory(it) }
+                register(TruncateTokenFilterFactory.NAME, TruncateTokenFilterFactory::class) { TruncateTokenFilterFactory(it) }
+                register(TypeAsSynonymFilterFactory.NAME, TypeAsSynonymFilterFactory::class) { TypeAsSynonymFilterFactory(it) }
+                register(WordDelimiterFilterFactory.NAME, WordDelimiterFilterFactory::class) { WordDelimiterFilterFactory(it) }
+                register(WordDelimiterGraphFilterFactory.NAME, WordDelimiterGraphFilterFactory::class) { WordDelimiterGraphFilterFactory(it) }
+                register(ArabicNormalizationFilterFactory.NAME, ArabicNormalizationFilterFactory::class) { ArabicNormalizationFilterFactory(it) }
+                register(ArabicStemFilterFactory.NAME, ArabicStemFilterFactory::class) { ArabicStemFilterFactory(it) }
+                register(BulgarianStemFilterFactory.NAME, BulgarianStemFilterFactory::class) { BulgarianStemFilterFactory(it) }
+                register(BengaliNormalizationFilterFactory.NAME, BengaliNormalizationFilterFactory::class) { BengaliNormalizationFilterFactory(it) }
+                register(BengaliStemFilterFactory.NAME, BengaliStemFilterFactory::class) { BengaliStemFilterFactory(it) }
+                register(BrazilianStemFilterFactory.NAME, BrazilianStemFilterFactory::class) { BrazilianStemFilterFactory(it) }
+                register(CJKBigramFilterFactory.NAME, CJKBigramFilterFactory::class) { CJKBigramFilterFactory(it) }
+                register(CJKWidthFilterFactory.NAME, CJKWidthFilterFactory::class) { CJKWidthFilterFactory(it) }
+                register(SoraniNormalizationFilterFactory.NAME, SoraniNormalizationFilterFactory::class) { SoraniNormalizationFilterFactory(it) }
+                register(SoraniStemFilterFactory.NAME, SoraniStemFilterFactory::class) { SoraniStemFilterFactory(it) }
+                register(CzechStemFilterFactory.NAME, CzechStemFilterFactory::class) { CzechStemFilterFactory(it) }
+                register(GermanLightStemFilterFactory.NAME, GermanLightStemFilterFactory::class) { GermanLightStemFilterFactory(it) }
+                register(GermanMinimalStemFilterFactory.NAME, GermanMinimalStemFilterFactory::class) { GermanMinimalStemFilterFactory(it) }
+                register(GermanNormalizationFilterFactory.NAME, GermanNormalizationFilterFactory::class) { GermanNormalizationFilterFactory(it) }
+                register(GermanStemFilterFactory.NAME, GermanStemFilterFactory::class) { GermanStemFilterFactory(it) }
+                register(GreekLowerCaseFilterFactory.NAME, GreekLowerCaseFilterFactory::class) { GreekLowerCaseFilterFactory(it) }
+                register(GreekStemFilterFactory.NAME, GreekStemFilterFactory::class) { GreekStemFilterFactory(it) }
+                register(EnglishMinimalStemFilterFactory.NAME, EnglishMinimalStemFilterFactory::class) { EnglishMinimalStemFilterFactory(it) }
+                register(EnglishPossessiveFilterFactory.NAME, EnglishPossessiveFilterFactory::class) { EnglishPossessiveFilterFactory(it) }
+                register(KStemFilterFactory.NAME, KStemFilterFactory::class) { KStemFilterFactory(it) }
+                register(PorterStemFilterFactory.NAME, PorterStemFilterFactory::class) { PorterStemFilterFactory(it) }
+                register(SpanishLightStemFilterFactory.NAME, SpanishLightStemFilterFactory::class) { SpanishLightStemFilterFactory(it) }
+                register(SpanishMinimalStemFilterFactory.NAME, SpanishMinimalStemFilterFactory::class) { SpanishMinimalStemFilterFactory(it) }
+                register(SpanishPluralStemFilterFactory.NAME, SpanishPluralStemFilterFactory::class) { SpanishPluralStemFilterFactory(it) }
+                register(PersianNormalizationFilterFactory.NAME, PersianNormalizationFilterFactory::class) { PersianNormalizationFilterFactory(it) }
+                register(PersianStemFilterFactory.NAME, PersianStemFilterFactory::class) { PersianStemFilterFactory(it) }
+                register(FinnishLightStemFilterFactory.NAME, FinnishLightStemFilterFactory::class) { FinnishLightStemFilterFactory(it) }
+                register(FrenchLightStemFilterFactory.NAME, FrenchLightStemFilterFactory::class) { FrenchLightStemFilterFactory(it) }
+                register(FrenchMinimalStemFilterFactory.NAME, FrenchMinimalStemFilterFactory::class) { FrenchMinimalStemFilterFactory(it) }
+                register(IrishLowerCaseFilterFactory.NAME, IrishLowerCaseFilterFactory::class) { IrishLowerCaseFilterFactory(it) }
+                register(GalicianMinimalStemFilterFactory.NAME, GalicianMinimalStemFilterFactory::class) { GalicianMinimalStemFilterFactory(it) }
+                register(GalicianStemFilterFactory.NAME, GalicianStemFilterFactory::class) { GalicianStemFilterFactory(it) }
+                register(HindiNormalizationFilterFactory.NAME, HindiNormalizationFilterFactory::class) { HindiNormalizationFilterFactory(it) }
+                register(HindiStemFilterFactory.NAME, HindiStemFilterFactory::class) { HindiStemFilterFactory(it) }
+                register(HungarianLightStemFilterFactory.NAME, HungarianLightStemFilterFactory::class) { HungarianLightStemFilterFactory(it) }
+                register(IndonesianStemFilterFactory.NAME, IndonesianStemFilterFactory::class) { IndonesianStemFilterFactory(it) }
+                register(IndicNormalizationFilterFactory.NAME, IndicNormalizationFilterFactory::class) { IndicNormalizationFilterFactory(it) }
+                register(ItalianLightStemFilterFactory.NAME, ItalianLightStemFilterFactory::class) { ItalianLightStemFilterFactory(it) }
+                register(LatvianStemFilterFactory.NAME, LatvianStemFilterFactory::class) { LatvianStemFilterFactory(it) }
+                register(NorwegianLightStemFilterFactory.NAME, NorwegianLightStemFilterFactory::class) { NorwegianLightStemFilterFactory(it) }
+                register(NorwegianMinimalStemFilterFactory.NAME, NorwegianMinimalStemFilterFactory::class) { NorwegianMinimalStemFilterFactory(it) }
+                register(NorwegianNormalizationFilterFactory.NAME, NorwegianNormalizationFilterFactory::class) { NorwegianNormalizationFilterFactory(it) }
+                register(PortugueseLightStemFilterFactory.NAME, PortugueseLightStemFilterFactory::class) { PortugueseLightStemFilterFactory(it) }
+                register(PortugueseMinimalStemFilterFactory.NAME, PortugueseMinimalStemFilterFactory::class) { PortugueseMinimalStemFilterFactory(it) }
+                register(PortugueseStemFilterFactory.NAME, PortugueseStemFilterFactory::class) { PortugueseStemFilterFactory(it) }
+                register(RomanianNormalizationFilterFactory.NAME, RomanianNormalizationFilterFactory::class) { RomanianNormalizationFilterFactory(it) }
+                register(RussianLightStemFilterFactory.NAME, RussianLightStemFilterFactory::class) { RussianLightStemFilterFactory(it) }
+                register(SerbianNormalizationFilterFactory.NAME, SerbianNormalizationFilterFactory::class) { SerbianNormalizationFilterFactory(it) }
+                register(SwedishLightStemFilterFactory.NAME, SwedishLightStemFilterFactory::class) { SwedishLightStemFilterFactory(it) }
+                register(SwedishMinimalStemFilterFactory.NAME, SwedishMinimalStemFilterFactory::class) { SwedishMinimalStemFilterFactory(it) }
+                register(TeluguNormalizationFilterFactory.NAME, TeluguNormalizationFilterFactory::class) { TeluguNormalizationFilterFactory(it) }
+                register(TeluguStemFilterFactory.NAME, TeluguStemFilterFactory::class) { TeluguStemFilterFactory(it) }
+                register(ThaiNormalizationFilterFactory.NAME, ThaiNormalizationFilterFactory::class) { ThaiNormalizationFilterFactory(it) }
+                register(ThaiRepeatFilterFactory.NAME, ThaiRepeatFilterFactory::class) { ThaiRepeatFilterFactory(it) }
+                register(ApostropheFilterFactory.NAME, ApostropheFilterFactory::class) { ApostropheFilterFactory(it) }
+                register(TurkishLowerCaseFilterFactory.NAME, TurkishLowerCaseFilterFactory::class) { TurkishLowerCaseFilterFactory(it) }
+                register(ElisionFilterFactory.NAME, ElisionFilterFactory::class) { ElisionFilterFactory(it) }
+                register(DelimitedBoostTokenFilterFactory.NAME, DelimitedBoostTokenFilterFactory::class) { DelimitedBoostTokenFilterFactory(it) }
+                register(CommonGramsFilterFactory.NAME, CommonGramsFilterFactory::class) { CommonGramsFilterFactory(it) }
+                register(CommonGramsQueryFilterFactory.NAME, CommonGramsQueryFilterFactory::class) { CommonGramsQueryFilterFactory(it) }
+                register(DictionaryCompoundWordTokenFilterFactory.NAME, DictionaryCompoundWordTokenFilterFactory::class) { DictionaryCompoundWordTokenFilterFactory(it) }
+                register(HyphenationCompoundWordTokenFilterFactory.NAME, HyphenationCompoundWordTokenFilterFactory::class) { HyphenationCompoundWordTokenFilterFactory(it) }
+                register(PatternCaptureGroupFilterFactory.NAME, PatternCaptureGroupFilterFactory::class) { PatternCaptureGroupFilterFactory(it) }
+                register(PatternReplaceFilterFactory.NAME, PatternReplaceFilterFactory::class) { PatternReplaceFilterFactory(it) }
+                register(PatternTypingFilterFactory.NAME, PatternTypingFilterFactory::class) { PatternTypingFilterFactory(it) }
+                register(DelimitedPayloadTokenFilterFactory.NAME, DelimitedPayloadTokenFilterFactory::class) { DelimitedPayloadTokenFilterFactory(it) }
+                register(NumericPayloadTokenFilterFactory.NAME, NumericPayloadTokenFilterFactory::class) { NumericPayloadTokenFilterFactory(it) }
+                register(TokenOffsetPayloadTokenFilterFactory.NAME, TokenOffsetPayloadTokenFilterFactory::class) { TokenOffsetPayloadTokenFilterFactory(it) }
+                register(TypeAsPayloadTokenFilterFactory.NAME, TypeAsPayloadTokenFilterFactory::class) { TypeAsPayloadTokenFilterFactory(it) }
+                register(SynonymFilterFactory.NAME, SynonymFilterFactory::class) { SynonymFilterFactory(it) }
+                register(SynonymGraphFilterFactory.NAME, SynonymGraphFilterFactory::class) { SynonymGraphFilterFactory(it) }
+                register(Word2VecSynonymFilterFactory.NAME, Word2VecSynonymFilterFactory::class) { Word2VecSynonymFilterFactory(it) }
+                register(
+                    com.oddlyclever.kucene.analysis.hunspell.HunspellStemFilterFactory.NAME,
+                    com.oddlyclever.kucene.analysis.hunspell.HunspellStemFilterFactory::class,
+                ) { com.oddlyclever.kucene.analysis.hunspell.HunspellStemFilterFactory(it) }
+                register(
+                    com.oddlyclever.kucene.analysis.snowball.SnowballPorterFilterFactory.NAME,
+                    com.oddlyclever.kucene.analysis.snowball.SnowballPorterFilterFactory::class,
+                ) { com.oddlyclever.kucene.analysis.snowball.SnowballPorterFilterFactory(it) }
+            }
+        }
+
+        /** Instantiates a [TokenFilterFactory] registered under [name] with [args]. */
+        public fun forName(name: String, args: Map<String, String> = emptyMap()): TokenFilterFactory =
+            loader.newInstance(name, args)
+
+        /** Returns the [KClass] for the [TokenFilterFactory] registered under [name]. */
+        public fun lookupClass(name: String): KClass<out TokenFilterFactory> = loader.lookupClass(name)
+
+        /** Returns all registered [TokenFilterFactory] SPI names. */
+        public fun availableTokenFilters(): Set<String> = loader.availableServices()
+
+        /** Returns the canonical SPI name for [serviceClass]. */
+        public fun findSPIName(serviceClass: KClass<out TokenFilterFactory>): String =
+            loader.findSPIName(serviceClass)
+
+        /** Replaces registered [TokenFilterFactory] entries from [registrations]. */
+        public fun reloadTokenFilters(registrations: Map<String, AnalysisSPILoader.FactoryRegistration<TokenFilterFactory>>) {
+            loader.reload(registrations)
+        }
+    }
 }
 
 /**

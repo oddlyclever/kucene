@@ -812,6 +812,9 @@ public class LongAggregationsFacetRecorder(
                 is LongValuesSource.FromValueSource -> {
                     ValueSourceCursor(src.valueSource.getValues(mutableMapOf(), context))
                 }
+                is LongValuesSource.FromDoubleValuesSource -> {
+                    DoubleSourceCursor(context, src.source, src.sortable)
+                }
             }
         }
         val recorderMap = HashMap<Int, LongArray>()
@@ -909,6 +912,25 @@ public class LongAggregationsFacetRecorder(
         }
 
         override fun longValue(): Long = functionValues.longVal(currentDoc)
+    }
+
+    private class DoubleSourceCursor(
+        private val context: LeafReaderContext,
+        source: DoubleValuesSource,
+        private val sortable: Boolean,
+    ) : LeafLongCursor {
+        private val evaluator = FunctionEvaluator(listOf(context), BM25Similarity()) { emptyMap() }
+        private val src = source
+        private var currentValue: Long = 0L
+
+        override fun advanceExact(doc: Int): Boolean {
+            val globalDoc = context.docBase + doc
+            val v = evaluator.values(src, listOf(globalDoc), null)[globalDoc] ?: return false
+            currentValue = if (sortable) com.oddlyclever.kucene.store.NumericUtils.doubleToSortableLong(v) else v.toLong()
+            return true
+        }
+
+        override fun longValue(): Long = currentValue
     }
 
     private class LeafAggRecorder(

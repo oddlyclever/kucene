@@ -37,7 +37,7 @@ public class NativeIndexReader private constructor(
 
     override fun leaves(): List<LeafReaderContext> = contexts
 
-    override fun close() {
+    override fun doClose() {
         if (closed) return
         closed = true
         var firstErr: Throwable? = null

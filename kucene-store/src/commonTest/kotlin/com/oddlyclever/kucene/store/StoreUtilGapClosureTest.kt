@@ -146,4 +146,19 @@ class StoreUtilGapClosureTest {
         assertFalse("temp.bin" in dir.listAll())
         assertFalse(PrintStreamInfoStream().isSystemStream())
     }
+
+    @Test
+    fun fixedBitSetOrMaskAcrossWordBoundaries() {
+        val fbs = FixedBitSet(160)
+        fbs.orMask(0, 0b1011L, 4)
+        fbs.orMask(60, 0b1111_0101L, 8) // crosses word 0 -> word 1 boundary
+        assertTrue(fbs.get(0) && fbs.get(1) && !fbs.get(2) && fbs.get(3))
+        assertTrue(fbs.get(60) && !fbs.get(61) && fbs.get(62) && !fbs.get(63))
+        assertTrue(fbs.get(64) && fbs.get(65) && fbs.get(66) && fbs.get(67))
+        assertEquals(9, fbs.cardinality())
+        fbs.orMask(156, 0b1010L, 4)
+        assertTrue(fbs.get(157) && fbs.get(159))
+        assertFailsWith<IllegalArgumentException> { fbs.orMask(-1, 1L, 1) }
+        assertFailsWith<IllegalArgumentException> { fbs.orMask(158, 1L, 4) }
+    }
 }

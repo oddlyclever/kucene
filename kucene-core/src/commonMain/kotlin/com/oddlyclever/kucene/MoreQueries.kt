@@ -98,6 +98,24 @@ public sealed class LongValuesSource {
     /** Values read from a [ValueSource] via [ValueSource.asLongValuesSource]. */
     public data class FromValueSource(public val valueSource: ValueSource) : LongValuesSource()
 
+    /** Values converted from a [DoubleValuesSource] via `toLongValuesSource` or `toSortableLongDoubleValuesSource`. */
+    public data class FromDoubleValuesSource(
+        public val source: DoubleValuesSource,
+        public val sortable: Boolean = false,
+    ) : LongValuesSource()
+
+    /** Returns `true` if computing values depends on query relevance scores, matching Lucene's `LongValuesSource.needsScores`. */
+    public fun needsScores(): Boolean = when (this) {
+        is FromDoubleValuesSource -> source.needsScores()
+        else -> false
+    }
+
+    /** Wraps this source as a [DoubleValuesSource], matching Lucene's `LongValuesSource.toDoubleValuesSource`. */
+    public fun toDoubleValuesSource(): DoubleValuesSource = DoubleValuesSource.FromLongValuesSource(this)
+
+    /** Returns a [SortField] sorting by this source's values, matching Lucene's `LongValuesSource.getSortField`. */
+    public fun getSortField(reverse: Boolean): SortField = SortField.Values(toDoubleValuesSource(), reverse)
+
     public companion object {
         /** A constant, like Lucene's `LongValuesSource.constant`. */
         public fun constant(value: Long): LongValuesSource = Constant(value)

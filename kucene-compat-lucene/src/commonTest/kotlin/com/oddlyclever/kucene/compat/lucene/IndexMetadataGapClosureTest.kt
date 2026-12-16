@@ -239,7 +239,7 @@ class IndexMetadataGapClosureTest {
             override val maxDoc: Int = 2
             override val numDocs: Int = 2
             override fun leaves(): List<LeafReaderContext> = listOf(LeafReaderContext(leaf1, 0, 0), LeafReaderContext(leaf2, 1, 1))
-            override fun close() {}
+            override fun doClose() {}
         }
         val merged = StoreFieldInfos.getMergedFieldInfos(composite)
         assertEquals(2, merged.size)

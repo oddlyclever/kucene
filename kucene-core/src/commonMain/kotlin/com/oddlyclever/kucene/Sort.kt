@@ -2,6 +2,7 @@ package com.oddlyclever.kucene
 
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.DocValues
+import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.NumericDocValues
 import com.oddlyclever.kucene.store.index.SortedDocValues
@@ -14,6 +15,9 @@ import com.oddlyclever.kucene.store.index.SortedSetDocValues
 public sealed interface SortField {
     /** Whether higher values or lower values come first (`true` for descending / reversed order). */
     public val reverse: Boolean
+
+    /** Returns a rewritten [SortField] specialized for [searcher], matching Lucene's `SortField.rewrite`. */
+    public fun rewrite(searcher: IndexSearcher): SortField = this
 
     /** Orders documents by descending relevance score (or ascending when [reverse] is `true`). */
     public data class Score(override val reverse: Boolean = false) : SortField
@@ -482,6 +486,18 @@ public data class Sort(public val fields: List<SortField>) {
     /** Whether any field sorts by score, like Lucene's `Sort.needsScores`. */
     public fun needsScores(): Boolean = fields.any { it.unwrapPruning() is SortField.Score }
 
+    /** Rewrites all sort fields for [searcher], returning `this` if unchanged, matching Lucene's `Sort.rewrite`. */
+    public fun rewrite(searcher: IndexSearcher): Sort {
+        var changed = false
+        val rewritten = ArrayList<SortField>(fields.size)
+        for (sf in fields) {
+            val r = sf.rewrite(searcher)
+            if (r !== sf) changed = true
+            rewritten.add(r)
+        }
+        return if (changed) Sort(rewritten) else this
+    }
+
     init {
         require(fields.isNotEmpty()) { "Sort requires at least one SortField" }
     }
@@ -495,5 +511,18 @@ public data class Sort(public val fields: List<SortField>) {
 
         /** Convenience factory for building a [Sort] from vararg [SortField]s. */
         public fun of(vararg fields: SortField): Sort = Sort(fields.toList())
+
+        /**
+         * Returns the primary [SortField] recorded in [metaData], or `null` if unsorted, matching
+         * Lucene's `Sort.getPrimarySortField`.
+         */
+        public fun getPrimarySortField(metaData: LeafMetaData): SortField? =
+            metaData.sort?.fields?.firstOrNull()
+
+        /**
+         * Returns the primary index-sort field for [reader], or `null` when unavailable on a
+         * standalone [LeafReader] without [LeafMetaData], matching Lucene's `Sort.getPrimarySortField`.
+         */
+        public fun getPrimarySortField(@Suppress("UNUSED_PARAMETER") reader: LeafReader): SortField? = null
     }
 }

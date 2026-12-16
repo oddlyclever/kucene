@@ -155,7 +155,7 @@ public class DirectPostingsFormat : PostingsFormat {
         }
 
         /** Seeks directly to term ordinal [targetOrd]. */
-        fun seekExact(targetOrd: Long) {
+        override fun seekExact(targetOrd: Long) {
             require(targetOrd in 0L until entries.size.toLong()) {
                 "Ordinal $targetOrd out of bounds (0 until ${entries.size})"
             }
@@ -163,7 +163,7 @@ public class DirectPostingsFormat : PostingsFormat {
         }
 
         /** Returns the current zero-based term ordinal. */
-        fun ord(): Long = ord.toLong()
+        override fun ord(): Long = ord.toLong()
 
         override fun term(): String = entries[ord].term.decodeToString()
         override fun termBytes(): ByteArray = entries[ord].term.copyOf()

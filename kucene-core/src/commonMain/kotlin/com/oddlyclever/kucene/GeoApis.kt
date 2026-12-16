@@ -31,6 +31,7 @@ public abstract class LatLonGeometry : Geometry() {
                         }
                     }
                     is GeoLine -> parts.add(Line2D.fromLatLon(g))
+                    is Circle -> parts.add(LatLonCircle2D(g))
                     else -> throw IllegalArgumentException("Unsupported LatLonGeometry: ${g::class.simpleName}")
                 }
             }
@@ -728,6 +729,60 @@ internal class Circle2D(
 
     override fun withinLine(minX: Double, maxX: Double, minY: Double, maxY: Double, aX: Double, aY: Double, ab: Boolean, bX: Double, bY: Double): WithinRelation =
         if (ab && segmentIntersectsCircle(aX, aY, bX, bY)) WithinRelation.NotWithin else WithinRelation.Disjoint
+
+    override fun withinTriangle(
+        minX: Double, maxX: Double, minY: Double, maxY: Double,
+        aX: Double, aY: Double, ab: Boolean, bX: Double, bY: Double, bc: Boolean, cX: Double, cY: Double, ca: Boolean,
+    ): WithinRelation =
+        if (intersectsTriangle(minX, maxX, minY, maxY, aX, aY, bX, bY, cX, cY)) WithinRelation.Candidate else WithinRelation.Disjoint
+}
+
+internal class LatLonCircle2D(
+    circle: Circle,
+) : Component2D() {
+    private val lat: Double = circle.getLat()
+    private val lon: Double = circle.getLon()
+    private val distanceSortKey: Double = GeoUtils.distanceQuerySortKey(circle.getRadius())
+    private val axisLatValue: Double = GeoRectangle.axisLat(lat, circle.getRadius())
+    private val bbox: GeoRectangle = GeoRectangle.fromPointDistance(lat, lon, circle.getRadius())
+
+    override val minX: Double = if (bbox.crossesDateline()) -180.0 else bbox.minLon
+    override val maxX: Double = if (bbox.crossesDateline()) 180.0 else bbox.maxLon
+    override val minY: Double = bbox.minLat
+    override val maxY: Double = bbox.maxLat
+
+    override fun relate(minX: Double, maxX: Double, minY: Double, maxY: Double): ShapeDocValuesRelation {
+        if (Geo2D.disjoint(this.minX, this.maxX, this.minY, this.maxY, minX, maxX, minY, maxY)) {
+            return ShapeDocValuesRelation.CELL_OUTSIDE_QUERY
+        }
+        return GeoUtils.relate(minY, maxY, minX, maxX, lat, lon, distanceSortKey, axisLatValue)
+    }
+
+    override fun contains(x: Double, y: Double): Boolean =
+        SloppyMath.haversinSortKey(lat, lon, y, x) <= distanceSortKey
+
+    override fun intersectsLine(minX: Double, maxX: Double, minY: Double, maxY: Double, aX: Double, aY: Double, bX: Double, bY: Double): Boolean {
+        if (Geo2D.disjoint(this.minX, this.maxX, this.minY, this.maxY, minX, maxX, minY, maxY)) return false
+        return contains(aX, aY) || contains(bX, bY) || contains((aX + bX) * 0.5, (aY + bY) * 0.5)
+    }
+
+    override fun intersectsTriangle(minX: Double, maxX: Double, minY: Double, maxY: Double, aX: Double, aY: Double, bX: Double, bY: Double, cX: Double, cY: Double): Boolean {
+        if (Geo2D.disjoint(this.minX, this.maxX, this.minY, this.maxY, minX, maxX, minY, maxY)) return false
+        return contains(aX, aY) || contains(bX, bY) || contains(cX, cY) ||
+            Geo2D.pointInTriangle(minX, maxX, minY, maxY, lon, lat, aX, aY, bX, bY, cX, cY)
+    }
+
+    override fun containsLine(minX: Double, maxX: Double, minY: Double, maxY: Double, aX: Double, aY: Double, bX: Double, bY: Double): Boolean =
+        contains(aX, aY) && contains(bX, bY)
+
+    override fun containsTriangle(minX: Double, maxX: Double, minY: Double, maxY: Double, aX: Double, aY: Double, bX: Double, bY: Double, cX: Double, cY: Double): Boolean =
+        contains(aX, aY) && contains(bX, bY) && contains(cX, cY)
+
+    override fun withinPoint(x: Double, y: Double): WithinRelation =
+        if (contains(x, y)) WithinRelation.NotWithin else WithinRelation.Disjoint
+
+    override fun withinLine(minX: Double, maxX: Double, minY: Double, maxY: Double, aX: Double, aY: Double, ab: Boolean, bX: Double, bY: Double): WithinRelation =
+        if (ab && intersectsLine(minX, maxX, minY, maxY, aX, aY, bX, bY)) WithinRelation.NotWithin else WithinRelation.Disjoint
 
     override fun withinTriangle(
         minX: Double, maxX: Double, minY: Double, maxY: Double,

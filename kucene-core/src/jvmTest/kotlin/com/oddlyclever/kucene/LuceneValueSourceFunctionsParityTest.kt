@@ -144,7 +144,7 @@ class LuceneValueSourceFunctionsParityTest {
         val kReader = object : IndexReader() {
             private val ctx = LeafReaderContext(kVecLeaf, 0, 0)
             override fun leaves(): List<LeafReaderContext> = listOf(ctx)
-            override fun close() {}
+            override fun doClose() {}
         }
         val kLeaf = kReader.leaves().single()
         val kSearcher = IndexSearcher(kReader, similarity = ClassicSimilarity())

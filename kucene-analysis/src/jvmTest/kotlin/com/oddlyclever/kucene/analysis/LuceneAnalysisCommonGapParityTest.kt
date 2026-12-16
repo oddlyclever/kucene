@@ -7,8 +7,11 @@ import org.apache.lucene.analysis.Analyzer as LuceneAnalyzer
 import org.apache.lucene.analysis.CharArraySet
 import org.apache.lucene.analysis.CharFilterFactory as LuceneCharFilterFactory
 import org.apache.lucene.analysis.FilteringTokenFilter as LuceneFilteringTokenFilter
+import org.apache.lucene.analysis.StopFilter as LuceneStopFilter
 import org.apache.lucene.analysis.TokenFilterFactory as LuceneTokenFilterFactory
 import org.apache.lucene.analysis.TokenStream
+import org.apache.lucene.analysis.TokenizerFactory as LuceneTokenizerFactory
+import org.apache.lucene.analysis.standard.StandardTokenizerFactory as LuceneStandardTokenizerFactory
 import org.apache.lucene.analysis.ar.ArabicAnalyzer as LuceneArabicAnalyzer
 import org.apache.lucene.analysis.ar.ArabicNormalizationFilterFactory as LuceneArabicNormFactory
 import org.apache.lucene.analysis.bg.BulgarianAnalyzer as LuceneBulgarianAnalyzer
@@ -103,6 +106,7 @@ import org.apache.lucene.util.automaton.FiniteStringsIterator as LuceneFiniteStr
 import java.io.StringReader
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class LuceneAnalysisCommonGapParityTest {
 
@@ -375,6 +379,29 @@ class LuceneAnalysisCommonGapParityTest {
         assertEquals(listOf("cat"), LengthFilter(2, 4).filter(listOf(Token("a", 0, 0, 1), Token("cat", 1, 2, 5))).map { it.term })
         assertEquals(listOf("cat"), CodepointCountFilter(2, 4).filter(listOf(Token("a", 0, 0, 1), Token("cat", 1, 2, 5))).map { it.term })
         assertEquals(listOf("cat"), KeepWordFilter(setOf("cat")).filter(listOf(Token("a", 0, 0, 1), Token("cat", 1, 2, 5))).map { it.term })
+
+        // StopFilter.makeStopSet & Factory SPI parity
+        val lStop = LuceneStopFilter.makeStopSet(listOf("The", "And"), true)
+        val kStop = StopFilter.makeStopSet(listOf("The", "And"), true)
+        assertEquals(lStop.size, kStop.size)
+        assertEquals(lStop.contains("the"), kStop.contains("the"))
+        assertEquals(lStop.contains("Missing"), kStop.contains("Missing"))
+
+        val lTokFac = LuceneTokenizerFactory.forName("standard", mutableMapOf("maxTokenLength" to "12"))
+        val kTokFac = TokenizerFactory.forName("standard", mapOf("maxTokenLength" to "12"))
+        assertEquals(LuceneTokenizerFactory.findSPIName(LuceneStandardTokenizerFactory::class.java), TokenizerFactory.findSPIName(StandardTokenizerFactory::class))
+        assertEquals(
+            LuceneTokenFilterFactory.findSPIName(LuceneLowerCaseFactory::class.java).lowercase(),
+            TokenFilterFactory.findSPIName(LowerCaseFilterFactory::class).lowercase(),
+        )
+        assertEquals(
+            LuceneCharFilterFactory.findSPIName(LuceneMappingCharFactory::class.java).lowercase(),
+            CharFilterFactory.findSPIName(MappingCharFilterFactory::class).lowercase(),
+        )
+        assertTrue(lTokFac.isExplicitLuceneMatchVersion == kTokFac.isExplicitLuceneMatchVersion())
+        assertTrue("standard" in LuceneTokenizerFactory.availableTokenizers() && "standard" in TokenizerFactory.availableTokenizers())
+        assertTrue("lowercase" in LuceneTokenFilterFactory.availableTokenFilters() && "lowercase" in TokenFilterFactory.availableTokenFilters())
+        assertTrue("mapping" in LuceneCharFilterFactory.availableCharFilters() && "mapping" in CharFilterFactory.availableCharFilters())
     }
 }
 

@@ -47,7 +47,7 @@ public class QueryBitSetProducer(
                 val singleLeaf = object : IndexReader() {
                     private val leavesList = listOf(LeafReaderContext(reader, ord = 0, docBase = 0))
                     override fun leaves(): List<LeafReaderContext> = leavesList
-                    override fun close() {}
+                    override fun doClose() {}
                 }
                 val docIds = IndexSearcher(singleLeaf).matchingScores(query).keys
                 if (docIds.isEmpty()) {

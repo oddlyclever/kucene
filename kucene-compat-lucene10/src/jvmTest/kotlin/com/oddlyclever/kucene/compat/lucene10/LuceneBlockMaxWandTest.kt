@@ -112,7 +112,7 @@ class LuceneBlockMaxWandTest {
         }
         return object : IndexReader() {
             override fun leaves(): List<LeafReaderContext> = wrapped
-            override fun close() = delegate.close()
+            override fun doClose() = delegate.close()
         }
     }
 

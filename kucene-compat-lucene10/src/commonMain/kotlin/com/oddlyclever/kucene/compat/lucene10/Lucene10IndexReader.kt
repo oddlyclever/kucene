@@ -161,7 +161,40 @@ public class Lucene10IndexReader private constructor(
         segments.forEach { it.close() }
     }
 
+    /**
+     * The commit this reader opened, like Lucene's `DirectoryReader.getIndexCommit`; `null` for a near-real-time
+     * reader that read no `segments_N` file.
+     */
+    public fun getIndexCommit(dir: Directory): com.oddlyclever.kucene.store.index.IndexCommit? =
+        if (commit.segmentsFileName == null) null else ReaderCommit(commit, dir)
+
+    /** A commit as a reader sees it, like Lucene's `StandardDirectoryReader.ReaderCommit`: it cannot be deleted. */
+    private class ReaderCommit(private val infos: SegmentInfos, private val dir: Directory) : com.oddlyclever.kucene.store.index.IndexCommit() {
+        override fun getSegmentsFileName(): String = infos.segmentsFileName!!
+        override fun getFileNames(): Collection<String> = infos.files(true)
+        override fun getDirectory(): Directory = dir
+        override fun delete(): Unit = throw UnsupportedOperationException("This IndexCommit does not support deletions")
+        override fun isDeleted(): Boolean = false
+        override fun getSegmentCount(): Int = infos.size()
+        override fun getGeneration(): Long = infos.generation
+        override fun getUserData(): Map<String, String> = infos.userData
+        override fun toString(): String = "StandardDirectoryReader.ReaderCommit(${getSegmentsFileName()} files=${getFileNames()})"
+    }
+
     public companion object {
+        /**
+         * Every commit in [dir], oldest first, like Lucene's `DirectoryReader.listCommits`.
+         *
+         * @throws com.oddlyclever.kucene.store.index.IndexNotFoundException when [dir] holds no `segments_N` file.
+         */
+        public fun listCommits(dir: Directory): List<com.oddlyclever.kucene.store.index.IndexCommit> {
+            val names = dir.listAll().filter { it.startsWith("segments_") }
+            val commits = names.map { ReaderCommit(SegmentInfos.readCommit(dir, it, Lucene104Codec.segmentInfoReader), dir) }
+                .sortedBy { it.getGeneration() }
+            if (commits.isEmpty()) throw com.oddlyclever.kucene.store.index.IndexNotFoundException("no segments* file found in $dir: files: ${dir.listAll().toList()}")
+            return commits
+        }
+
         /** Opens the latest commit in [dir]. */
         public fun open(dir: Directory): Lucene10IndexReader {
             val infos = SegmentInfos.readLatestCommit(dir, Lucene104Codec.segmentInfoReader)

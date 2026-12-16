@@ -53,4 +53,33 @@ class LuceneGeoAccessorsParityTest {
             assertEquals(org.apache.lucene.geo.Rectangle.axisLat(lat, radius), GeoRectangle.axisLat(lat, radius), "lat=$lat r=$radius")
         }
     }
+
+    @Test
+    fun circleXYPolygonGeoJsonAndTriangleAccessorsMatchLucene() {
+        val kCircle = Circle(48.8584, 2.2945, 1000.0)
+        val lCircle = org.apache.lucene.geo.Circle(48.8584, 2.2945, 1000.0)
+        assertEquals(lCircle.lat, kCircle.getLat())
+        assertEquals(lCircle.lon, kCircle.getLon())
+        assertEquals(lCircle.radius, kCircle.getRadius())
+        assertEquals(lCircle.toString(), kCircle.toString())
+
+        val fx = floatArrayOf(0f, 1.5f, 3.25f)
+        val fy = floatArrayOf(0f, 2.5f, 0f)
+        assertEquals(org.apache.lucene.geo.XYPolygon.verticesToGeoJSON(fx, fy), XYPolygon.verticesToGeoJSON(fx, fy))
+
+        val poly = Polygon(doubleArrayOf(0.0, 0.0, 2.0, 2.0, 0.0), doubleArrayOf(0.0, 2.0, 2.0, 0.0, 0.0))
+        val kTris = Tessellator.tessellate(poly)
+        val lTris = org.apache.lucene.geo.Tessellator.tessellate(
+            org.apache.lucene.geo.Polygon(poly.lats, poly.lons),
+            false,
+        )
+        assertEquals(lTris.size, kTris.size)
+        for (i in kTris.indices) {
+            for (v in 0..2) {
+                assertEquals(lTris[i].getEncodedX(v), kTris[i].getEncodedX(v))
+                assertEquals(lTris[i].getEncodedY(v), kTris[i].getEncodedY(v))
+                assertEquals(lTris[i].isEdgefromPolygon(v), kTris[i].isEdgefromPolygon(v))
+            }
+        }
+    }
 }

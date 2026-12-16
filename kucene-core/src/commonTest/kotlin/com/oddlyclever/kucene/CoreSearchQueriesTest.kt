@@ -267,7 +267,7 @@ class CoreSearchQueriesTest {
         return object : IndexReader() {
             private val ctx = listOf(LeafReaderContext(wrappedLeaf, ord = 0, docBase = 0))
             override fun leaves(): List<LeafReaderContext> = ctx
-            override fun close() = wrappedLeaf.close()
+            override fun doClose() = wrappedLeaf.close()
         }
     }
 

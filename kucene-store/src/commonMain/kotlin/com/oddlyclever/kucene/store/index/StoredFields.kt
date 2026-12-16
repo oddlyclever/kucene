@@ -117,6 +117,9 @@ public interface StoredFields {
     /** Returns the stored fields for segment-local [docId]. */
     public fun document(docId: Int): StoredDocument
 
+    /** Hints that [docId] will be read soon, like Lucene's `StoredFields.prefetch`; does nothing by default. */
+    public fun prefetch(docId: Int) {}
+
     /** Dispatches stored fields for [docId] through [visitor]. */
     public fun document(docId: Int, visitor: StoredFieldVisitor) {
         val doc = document(docId)

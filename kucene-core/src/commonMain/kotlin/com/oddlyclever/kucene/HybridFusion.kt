@@ -254,7 +254,9 @@ public class LogOddsFusionQuery(
     weights: FloatArray? = null,
     logitMin: FloatArray? = null,
     logitMax: FloatArray? = null,
-) : Query {
+) : Query, Iterable<Query> {
+    /** Iterates over [clauses] in declaration order, matching Lucene's `LogOddsFusionQuery.iterator`. */
+    override fun iterator(): Iterator<Query> = clauses.iterator()
     /** Fuses the scores when the weight is created, with the boost where Lucene applies it. */
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         precomputedWeight(searcher, this, 1f, searcher.scoreLogOddsFusion(this, boost))

@@ -221,9 +221,9 @@ internal class OrdsFieldReader(
         null
     }
 
-    fun getMin(): BytesRef? = minTerm
+    override fun getMin(): ByteArray? = minTerm?.let { it.bytes.copyOfRange(it.offset, it.offset + it.length) }
 
-    fun getMax(): BytesRef? = maxTerm
+    override fun getMax(): ByteArray? = maxTerm?.let { it.bytes.copyOfRange(it.offset, it.offset + it.length) }
 
     fun getSumDocFreq(): Long = sumDocFreqValue
 
@@ -246,7 +246,12 @@ internal class OrdsFieldReader(
 
     override fun docCount(): Int = docCountValue
 
-    fun intersect(compiled: CompiledAutomaton, startTerm: BytesRef? = null): TermsEnum {
+    override fun intersect(compiled: CompiledAutomaton, startTerm: String?): TermsEnum =
+
+        intersect(compiled, startTerm?.let { BytesRef.fromUtf8(it) })
+
+
+    fun intersect(compiled: CompiledAutomaton, startTerm: BytesRef?): TermsEnum {
         require(compiled.type == CompiledAutomaton.AUTOMATON_TYPE.NORMAL) {
             "please use CompiledAutomaton.getTermsEnum instead"
         }
@@ -660,7 +665,7 @@ public class OrdsSegmentTermsEnum internal constructor(
     public fun termBytesRef(): BytesRef = termBuilder.get()
 
     /** Returns the zero-based ordinal of the current term. */
-    public fun ord(): Long {
+    public override fun ord(): Long {
         check(!eof && currentFrame.termOrd > 0L) { "Enum not positioned on a valid term" }
         return currentFrame.termOrd - 1L
     }
@@ -708,7 +713,7 @@ public class OrdsSegmentTermsEnum internal constructor(
     }
 
     /** Captures a reusable [TermState] (with ordinal) for the current term. */
-    public fun termState(): TermState {
+    public override fun termState(): TermState {
         currentFrame.decodeMetaData()
         val ts = currentFrame.state.clone()
         ts.ord = currentFrame.termOrd - 1L
@@ -716,7 +721,7 @@ public class OrdsSegmentTermsEnum internal constructor(
     }
 
     /** Seeks directly to the term at zero-based ordinal [targetOrd]. */
-    public fun seekExact(targetOrd: Long) {
+    public override fun seekExact(targetOrd: Long) {
         if (targetOrd < 0L || targetOrd >= fr.numTerms) {
             throw IllegalArgumentException(
                 "targetOrd out of bounds (got: $targetOrd, numTerms=${fr.numTerms})",

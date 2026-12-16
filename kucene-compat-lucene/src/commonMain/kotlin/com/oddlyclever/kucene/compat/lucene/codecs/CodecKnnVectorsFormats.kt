@@ -5,7 +5,10 @@ import com.oddlyclever.kucene.store.NamedSPILoader
 import com.oddlyclever.kucene.store.RamUsageEstimator
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
+import com.oddlyclever.kucene.store.index.DocIDMerger
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.FieldInfo
+import com.oddlyclever.kucene.store.index.FieldInfos
 import com.oddlyclever.kucene.store.index.Float16VectorValues
 import com.oddlyclever.kucene.store.index.FloatVectorValues
 import com.oddlyclever.kucene.store.index.KnnVectorValues.DocIndexIterator
@@ -194,7 +197,171 @@ public abstract class KnnVectorsWriter protected constructor() : AutoCloseable, 
         public val sources: List<V>,
         /** Remapped doc maps aligned to [sources]. */
         public val docMaps: List<MergeState.DocMap?>,
-    )
+    ) {
+        public companion object {
+            /**
+             * Returns `true` if [fieldInfos] records vector values for [fieldName], matching
+             * Lucene's `KnnVectorsWriter.MergedVectorValues.hasVectorValues`.
+             */
+            public fun hasVectorValues(fieldInfos: FieldInfos, fieldName: String): Boolean {
+                if (!fieldInfos.hasVectorValues()) return false
+                val info = fieldInfos.fieldInfo(fieldName)
+                return info != null && info.hasVectorValues()
+            }
+
+            /**
+             * Returns a unified forward-only [FloatVectorValues] view merging [readers] according to
+             * [mergeState], matching `KnnVectorsWriter.MergedVectorValues.mergeFloatVectorValues`.
+             */
+            public fun mergeFloatVectorValues(
+                fieldInfo: FieldInfo,
+                mergeState: MergeState,
+                readers: List<KnnVectorsReader?>,
+            ): FloatVectorValues {
+                require(fieldInfo.hasVectorValues() && fieldInfo.vectorEncoding == VectorEncoding.FLOAT32) {
+                    "Cannot merge vectors encoded as [${fieldInfo.vectorEncoding}] as ${VectorEncoding.FLOAT32}"
+                }
+                val subs = ArrayList<FloatVectorSub>()
+                for (i in readers.indices) {
+                    val srcInfos = mergeState.fieldInfos.getOrNull(i) ?: continue
+                    if (!hasVectorValues(srcInfos, fieldInfo.name)) continue
+                    val reader = readers[i] ?: continue
+                    val values = reader.getFloatVectorValues(fieldInfo.name) ?: continue
+                    subs.add(FloatVectorSub(mergeState.docMaps[i], values))
+                }
+                return MergedFloatVectorValues(fieldInfo.vectorDimension, subs, mergeState)
+            }
+
+            /**
+             * Returns a unified forward-only [ByteVectorValues] view merging [readers] according to
+             * [mergeState], matching `KnnVectorsWriter.MergedVectorValues.mergeByteVectorValues`.
+             */
+            public fun mergeByteVectorValues(
+                fieldInfo: FieldInfo,
+                mergeState: MergeState,
+                readers: List<KnnVectorsReader?>,
+            ): ByteVectorValues {
+                require(fieldInfo.hasVectorValues() && fieldInfo.vectorEncoding == VectorEncoding.BYTE) {
+                    "Cannot merge vectors encoded as [${fieldInfo.vectorEncoding}] as ${VectorEncoding.BYTE}"
+                }
+                val subs = ArrayList<ByteVectorSub>()
+                for (i in readers.indices) {
+                    val srcInfos = mergeState.fieldInfos.getOrNull(i) ?: continue
+                    if (!hasVectorValues(srcInfos, fieldInfo.name)) continue
+                    val reader = readers[i] ?: continue
+                    val values = reader.getByteVectorValues(fieldInfo.name) ?: continue
+                    subs.add(ByteVectorSub(mergeState.docMaps[i], values))
+                }
+                return MergedByteVectorValues(fieldInfo.vectorDimension, subs, mergeState)
+            }
+        }
+    }
+
+    private class FloatVectorSub(
+        docMap: MergeState.DocMap,
+        val values: FloatVectorValues,
+    ) : DocIDMerger.Sub(docMap) {
+        val iterator: DocIndexIterator = values.iterator()
+        override fun nextDoc(): Int = iterator.nextDoc()
+        fun index(): Int = iterator.index()
+    }
+
+    private class ByteVectorSub(
+        docMap: MergeState.DocMap,
+        val values: ByteVectorValues,
+    ) : DocIDMerger.Sub(docMap) {
+        val iterator: DocIndexIterator = values.iterator()
+        override fun nextDoc(): Int = iterator.nextDoc()
+        fun index(): Int = iterator.index()
+    }
+
+    private class MergedFloatVectorValues(
+        private val dim: Int,
+        private val subs: List<FloatVectorSub>,
+        mergeState: MergeState,
+    ) : FloatVectorValues() {
+        private val docIdMerger = DocIDMerger.of(subs, mergeState.needsIndexSort)
+        private val totalSize = subs.sumOf { it.values.size() }
+        private var docId = -1
+        private var lastOrd = -1
+        private var current: FloatVectorSub? = null
+
+        override fun dimension(): Int = subs.firstOrNull()?.values?.dimension() ?: dim
+        override fun size(): Int = totalSize
+        override fun ordToDoc(ord: Int): Int = throw UnsupportedOperationException()
+
+        override fun vectorValue(ord: Int): FloatArray {
+            check(ord == lastOrd) { "only supports forward iteration: ord=$ord, lastOrd=$lastOrd" }
+            val sub = current ?: error("iterator exhausted")
+            return sub.values.vectorValue(sub.index())
+        }
+
+        override fun iterator(): DocIndexIterator = object : DocIndexIterator() {
+            private var index = -1
+            override fun docID(): Int = docId
+            override fun index(): Int = index
+            override fun nextDoc(): Int {
+                val next = docIdMerger.next()
+                current = next
+                if (next == null) {
+                    docId = NO_MORE_DOCS
+                    index = NO_MORE_DOCS
+                } else {
+                    docId = next.mappedDocID
+                    lastOrd++
+                    index++
+                }
+                return docId
+            }
+
+            override fun advance(target: Int): Int = throw UnsupportedOperationException()
+            override fun cost(): Long = totalSize.toLong()
+        }
+    }
+
+    private class MergedByteVectorValues(
+        private val dim: Int,
+        private val subs: List<ByteVectorSub>,
+        mergeState: MergeState,
+    ) : ByteVectorValues() {
+        private val docIdMerger = DocIDMerger.of(subs, mergeState.needsIndexSort)
+        private val totalSize = subs.sumOf { it.values.size() }
+        private var docId = -1
+        private var lastOrd = -1
+        private var current: ByteVectorSub? = null
+
+        override fun dimension(): Int = subs.firstOrNull()?.values?.dimension() ?: dim
+        override fun size(): Int = totalSize
+        override fun ordToDoc(ord: Int): Int = throw UnsupportedOperationException()
+
+        override fun vectorValue(ord: Int): ByteArray {
+            check(ord == lastOrd) { "only supports forward iteration: ord=$ord, lastOrd=$lastOrd" }
+            val sub = current ?: error("iterator exhausted")
+            return sub.values.vectorValue(sub.index())
+        }
+
+        override fun iterator(): DocIndexIterator = object : DocIndexIterator() {
+            private var index = -1
+            override fun docID(): Int = docId
+            override fun index(): Int = index
+            override fun nextDoc(): Int {
+                val next = docIdMerger.next()
+                current = next
+                if (next == null) {
+                    docId = NO_MORE_DOCS
+                    index = NO_MORE_DOCS
+                } else {
+                    docId = next.mappedDocID
+                    lastOrd++
+                    index++
+                }
+                return docId
+            }
+
+            override fun advance(target: Int): Int = throw UnsupportedOperationException()
+            override fun cost(): Long = totalSize.toLong()
+        }
+    }
 
     /** Registers a field writer for [fieldInfo]. */
     public abstract fun addField(fieldInfo: FieldInfo): KnnFieldVectorsWriter<*>

@@ -66,10 +66,14 @@ public class Lucene10LeafReader internal constructor(private val segment: Lucene
 
     override val numDocs: Int get() = segment.maxDoc - (segment.liveDocs?.deletedCount ?: 0)
 
+    // As Lucene's Lucene90LiveDocsFormat, live docs read from a segment can also iterate live and deleted documents.
     override val liveDocs: Bits? = segment.liveDocs?.let { live ->
-        object : Bits {
+        object : com.oddlyclever.kucene.store.index.LiveDocs {
             override val length: Int get() = live.maxDoc
             override fun get(index: Int): Boolean = live.isLive(index)
+            override fun liveDocsIterator(): DocIdSetIterator = ArrayDocIdSetIterator((0 until live.maxDoc).filter { live.isLive(it) }.toIntArray())
+            override fun deletedDocsIterator(): DocIdSetIterator = ArrayDocIdSetIterator((0 until live.maxDoc).filter { !live.isLive(it) }.toIntArray())
+            override fun deletedCount(): Int = live.deletedCount
         }
     }
 
@@ -190,6 +194,11 @@ public class Lucene10LeafReader internal constructor(private val segment: Lucene
         }
         return ArrayDocIdSetIterator(points.rangeQuery(NumericPointUtils.encodeDouble(minValue), NumericPointUtils.encodeDouble(maxValue)))
     }
+
+    override fun pointValues(field: String): com.oddlyclever.kucene.store.index.PointValues? = segment.points?.get(field)
+
+    override fun docValuesSkipper(field: String): com.oddlyclever.kucene.store.index.DocValuesSkipper? =
+        segment.docValues(field)?.skipIndex?.newSkipper()
 
     override fun visitPoints(field: String, visit: (docId: Int, packedValue: ByteArray) -> Unit): Boolean {
         val points = segment.points?.get(field) ?: return false
@@ -312,7 +321,7 @@ public fun Lucene10IndexReader.asStoreReader(): IndexReader {
     return object : IndexReader() {
         override fun leaves(): List<LeafReaderContext> = leaves
 
-        override fun close() = owner.close()
+        override fun doClose() = owner.close()
     }
 }
 

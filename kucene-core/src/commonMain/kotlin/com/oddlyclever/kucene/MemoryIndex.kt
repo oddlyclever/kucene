@@ -409,7 +409,7 @@ public class MemoryIndex(
 
         override fun leaves(): List<LeafReaderContext> = contextList
 
-        override fun close() {
+        override fun doClose() {
             leaf.close()
         }
     }

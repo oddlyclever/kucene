@@ -297,7 +297,7 @@ public open class PhraseHelper(
         val singleLeafReader = object : IndexReader() {
             private val ctxList = listOf(LeafReaderContext(leafReader, ord = 0, docBase = 0))
             override fun leaves(): List<LeafReaderContext> = ctxList
-            override fun close(): Unit = Unit
+            override fun doClose(): Unit = Unit
         }
         val searcher = IndexSearcher(singleLeafReader)
         for (spanQuery in spanQueries) {

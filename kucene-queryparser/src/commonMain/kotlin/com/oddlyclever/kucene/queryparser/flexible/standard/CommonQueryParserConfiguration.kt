@@ -46,4 +46,22 @@ public interface CommonQueryParserConfiguration {
 
     /** Sets default [DateTools.Resolution] used when parsing date range bounds. */
     public fun setDateResolution(dateResolution: DateTools.Resolution)
+
+    /** Sets the locale date range bounds are read in, like Lucene's `setLocale`. */
+    public fun setLocale(locale: io.github.aughtone.types.locale.Locale)
+
+    /** The locale date range bounds are read in, like Lucene's `getLocale`. */
+    public fun getLocale(): io.github.aughtone.types.locale.Locale
+
+    /** Sets the time zone inclusive upper date bounds end their day in, like Lucene's `setTimeZone`. */
+    public fun setTimeZone(timeZone: kotlinx.datetime.TimeZone)
+
+    /** The time zone inclusive upper date bounds end their day in, like Lucene's `getTimeZone`. */
+    public fun getTimeZone(): kotlinx.datetime.TimeZone
+
+    /** Sets how multi-term queries score their terms, like Lucene's `setMultiTermRewriteMethod`. */
+    public fun setMultiTermRewriteMethod(method: com.oddlyclever.kucene.MultiTermRewrite?)
+
+    /** How multi-term queries score their terms, like Lucene's `getMultiTermRewriteMethod`. */
+    public fun getMultiTermRewriteMethod(): com.oddlyclever.kucene.MultiTermRewrite?
 }

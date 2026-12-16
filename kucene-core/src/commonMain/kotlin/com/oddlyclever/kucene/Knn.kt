@@ -35,6 +35,9 @@ public class KnnFloatVectorQuery(
         require(target.isNotEmpty()) { "target vector must not be empty" }
     }
 
+    /** Returns a defensive copy of [target], matching Lucene's `KnnFloatVectorQuery.getTargetCopy`. */
+    public fun getTargetCopy(): FloatArray = target.copyOf()
+
     override fun equals(other: Any?): Boolean =
         other is KnnFloatVectorQuery && field == other.field && target.contentEquals(other.target) && k == other.k && filter == other.filter
 
@@ -63,6 +66,9 @@ public class KnnByteVectorQuery(
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
     }
+
+    /** Returns a defensive copy of [target], matching Lucene's `KnnByteVectorQuery.getTargetCopy`. */
+    public fun getTargetCopy(): ByteArray = target.copyOf()
 
     override fun equals(other: Any?): Boolean =
         other is KnnByteVectorQuery && field == other.field && target.contentEquals(other.target) && k == other.k && filter == other.filter

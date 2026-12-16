@@ -357,6 +357,9 @@ public abstract class PerFieldKnnVectorsFormat protected constructor() : KnnVect
             }
         }
 
+        /** Returns the delegating [KnnVectorsReader] for [field], or `null` if absent. */
+        public fun getFieldReader(field: String): KnnVectorsReader? = byField[field]
+
         override fun checkIntegrity() {
             for (r in readers) r.checkIntegrity()
         }

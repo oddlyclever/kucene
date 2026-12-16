@@ -27,6 +27,10 @@ public typealias CorePlusExtensionsParser = XmlCorePlusExtensionsParser
  * `org.apache.lucene.queryparser.xml.DOMUtils`.
  */
 public object DOMUtils {
+    /** Appends a new [tagName] child to [parent], holding [text] when given, like Lucene's `DOMUtils.insertChild`. */
+    public fun insertChild(parent: XmlElement, tagName: String, text: String?): XmlElement =
+        parent.appendChild(XmlElement(tagName, emptyMap(), emptyList(), text ?: ""))
+
     /** Returns the first direct child named [tagName], throwing [ParserException] if absent. */
     public fun getChildByTagOrFail(element: XmlElement, tagName: String): XmlElement =
         element.getChildByTagOrFail(tagName)

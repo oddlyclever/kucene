@@ -157,7 +157,7 @@ class FacetsTest {
 
         override fun leaves(): List<LeafReaderContext> = leafContexts
 
-        override fun close() {}
+        override fun doClose() {}
     }
 
     private class SimpleFacetLeaf(

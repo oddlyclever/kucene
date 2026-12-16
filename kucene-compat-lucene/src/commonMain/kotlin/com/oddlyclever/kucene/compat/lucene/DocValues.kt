@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene.compat.lucene
 
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.DocValuesSkipper
 import com.oddlyclever.kucene.store.ByteArrayDataInput
 import com.oddlyclever.kucene.store.ByteArrayDataOutput
 import com.oddlyclever.kucene.store.CorruptIndexException
@@ -17,6 +19,13 @@ import com.oddlyclever.kucene.store.IndexOutput
 public sealed class DocValuesField {
     /** The documents that have a value, strictly increasing. */
     public abstract val docs: IntArray
+
+    /**
+     * The field's skip index as read from a Lucene segment (`.dvs`), or `null` when the field has none; open a
+     * cursor over it with [SkipIndex.newSkipper].
+     */
+    public var skipIndex: SkipIndex? = null
+        internal set
 
     /** The doc-values type this field is stored as. */
     public abstract val type: DocValuesType
@@ -707,6 +716,7 @@ public object Lucene90DocValuesFormat {
     public fun read(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos, segmentSuffix: String = SUFFIX): Map<Int, DocValuesField> {
         fun name(ext: String) = IndexFileNames.segmentFileName(segment.name, segmentSuffix, ext)
         val entries = ArrayList<Pair<Int, Entry>>()
+        val skipMetas = HashMap<Int, SkipMeta>()
         val version: Int
         dir.openChecksumInput(name(META_EXTENSION)).use { meta ->
             version = CodecUtil.checkIndexHeader(meta, META_CODEC, VERSION_START, VERSION_CURRENT, segment.id, segmentSuffix)
@@ -716,10 +726,14 @@ public object Lucene90DocValuesFormat {
                 val info = fieldInfos.byNumber(number) ?: throw CorruptIndexException("Invalid field number: $number")
                 val type = meta.readByte()
                 if (info.docValuesSkipIndex != DocValuesSkipIndexType.None) {
-                    repeat(4) { meta.readLong() }
-                    meta.readInt()
-                    meta.readInt()
-                    if (version >= VERSION_SKIPPER_MAX_VALUE_COUNT) meta.readInt()
+                    val offset = meta.readLong()
+                    val length = meta.readLong()
+                    val maxValue = meta.readLong()
+                    val minValue = meta.readLong()
+                    val docCount = meta.readInt()
+                    val maxDocId = meta.readInt()
+                    val maxValueCount = if (version >= VERSION_SKIPPER_MAX_VALUE_COUNT) meta.readInt() else if (docCount == 0) 0 else -1
+                    skipMetas[number] = SkipMeta(offset, length, minValue, maxValue, docCount, maxDocId, maxValueCount)
                 }
                 entries += number to when (type) {
                     NUMERIC -> Entry.Numeric(readNumeric(meta))
@@ -740,12 +754,22 @@ public object Lucene90DocValuesFormat {
             val dataVersion = CodecUtil.checkIndexHeader(data, DATA_CODEC, VERSION_START, VERSION_CURRENT, segment.id, segmentSuffix)
             if (dataVersion != version) throw CorruptIndexException("Format versions mismatch: meta=$version, data=$dataVersion")
             CodecUtil.checksumEntireFile(data)
+            val skipBytes = HashMap<Int, ByteArray>()
+            fun sliceSkips(input: IndexInput) {
+                for ((number, m) in skipMetas) {
+                    input.seek(m.offset)
+                    skipBytes[number] = ByteArray(m.length.toInt()).also { input.readBytes(it, 0, it.size) }
+                }
+            }
             if (version >= VERSION_SKIPPER_SEPARATE_FILE) {
                 dir.openInput(name(SKIP_INDEX_EXTENSION)).use { skip ->
                     val v = CodecUtil.checkIndexHeader(skip, SKIP_INDEX_CODEC, VERSION_SKIPPER_SEPARATE_FILE, VERSION_CURRENT, segment.id, segmentSuffix)
                     if (v != version) throw CorruptIndexException("Format versions mismatch: meta=$version, skipIndex=$v")
                     CodecUtil.checksumEntireFile(skip)
+                    sliceSkips(skip)
                 }
+            } else {
+                sliceSkips(data)
             }
             val disi = if (version >= VERSION_DISI_SEPARATE_FILE) dir.openInput(name(DISI_EXTENSION)) else null
             try {
@@ -755,12 +779,20 @@ public object Lucene90DocValuesFormat {
                     CodecUtil.checksumEntireFile(disi)
                 }
                 val r = Reader(data, disi ?: data, segment.maxDoc)
-                return entries.associate { (number, e) -> number to r.decode(e) }
+                return entries.associate { (number, e) ->
+                    number to r.decode(e).also { field ->
+                        skipMetas[number]?.let { m ->
+                            field.skipIndex = SkipIndex(skipBytes.getValue(number), m.minValue, m.maxValue, m.docCount, m.maxDocId, m.maxValueCount)
+                        }
+                    }
+                }
             } finally {
                 disi?.close()
             }
         }
     }
+
+    private class SkipMeta(val offset: Long, val length: Long, val minValue: Long, val maxValue: Long, val docCount: Int, val maxDocId: Int, val maxValueCount: Int)
 
     private class NumericEntry(
         val docsOffset: Long,
@@ -1029,4 +1061,86 @@ internal class BufferIndexOutput : IndexOutput("buffer", "buffer") {
     }
 
     override fun close() = Unit
+}
+
+/**
+ * A field's doc-values skip index, the intervals Lucene 10's `Lucene90DocValuesFormat` writes for fields indexed
+ * with `DocValuesSkipIndexType.RANGE`, with the field-wide bounds from the metadata.
+ */
+public class SkipIndex internal constructor(
+    private val bytes: ByteArray,
+    /** Smallest value in the field. */
+    public val minValue: Long,
+    /** Largest value in the field. */
+    public val maxValue: Long,
+    /** Documents with a value. */
+    public val docCount: Int,
+    /** Largest document with a value. */
+    public val maxDocId: Int,
+    /** Most values one document holds, or `-1` when unknown. */
+    public val maxValueCount: Int,
+) {
+    /** A fresh cursor over the intervals, as Lucene's `Lucene90DocValuesProducer.getSkipper` returns. */
+    public fun newSkipper(): DocValuesSkipper = object : DocValuesSkipper() {
+        private val input = ByteArrayDataInput(bytes)
+        private val minDocID = IntArray(MAX_LEVEL) { -1 }
+        private val maxDocID = IntArray(MAX_LEVEL) { -1 }
+        private val minValues = LongArray(MAX_LEVEL)
+        private val maxValues = LongArray(MAX_LEVEL)
+        private val docCounts = IntArray(MAX_LEVEL)
+        private var levels = 1
+
+        override fun advance(target: Int) {
+            if (target > maxDocId) {
+                minDocID.fill(DocIdSetIterator.NO_MORE_DOCS)
+                maxDocID.fill(DocIdSetIterator.NO_MORE_DOCS)
+                return
+            }
+            while (true) {
+                levels = input.readByte().toInt()
+                var valid = true
+                for (level in levels - 1 downTo 0) {
+                    maxDocID[level] = input.readInt()
+                    if (maxDocID[level] < target) {
+                        input.skipBytes(JUMP_LENGTH_PER_LEVEL[level])
+                        valid = false
+                        break
+                    }
+                    minDocID[level] = input.readInt()
+                    maxValues[level] = input.readLong()
+                    minValues[level] = input.readLong()
+                    docCounts[level] = input.readInt()
+                }
+                if (valid) {
+                    while (levels < MAX_LEVEL && maxDocID[levels] >= target) levels++
+                    return
+                }
+            }
+        }
+
+        override fun numLevels(): Int = levels
+        override fun minDocID(level: Int): Int = minDocID[level]
+        override fun maxDocID(level: Int): Int = maxDocID[level]
+        override fun docCount(level: Int): Int = docCounts[level]
+        override fun minValue(level: Int): Long = minValues[level]
+        override fun maxValue(level: Int): Long = maxValues[level]
+        override fun docCount(): Int = this@SkipIndex.docCount
+        override fun minValue(): Long = this@SkipIndex.minValue
+        override fun maxValue(): Long = this@SkipIndex.maxValue
+        override fun maxValueCount(): Int = this@SkipIndex.maxValueCount
+    }
+
+    private companion object {
+        const val MAX_LEVEL = 4
+        const val LEVEL_SHIFT = 3
+        const val INTERVAL_BYTES = 29L
+
+        // Bytes to skip past an interval at each level once its level byte and max doc have been read.
+        val JUMP_LENGTH_PER_LEVEL = LongArray(MAX_LEVEL).also { j ->
+            j[0] = INTERVAL_BYTES - 5L
+            for (level in 1 until MAX_LEVEL) {
+                j[level] = j[level - 1] + (1L shl (level * LEVEL_SHIFT)) * INTERVAL_BYTES - (1L shl ((level - 1) * LEVEL_SHIFT))
+            }
+        }
+    }
 }

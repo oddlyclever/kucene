@@ -116,10 +116,10 @@ public class OrdinalMappingLeafReader(
     override fun vectorGraph(field: String): VectorGraph? = delegate.vectorGraph(field)
 
     /** Returns `null` because remapped ordinals invalidate per-segment cache keys (matching Lucene). */
-    public fun getCoreCacheHelper(): Any? = null
+    public override fun getCoreCacheHelper(): com.oddlyclever.kucene.store.index.IndexReader.CacheHelper? = null
 
     /** Returns `null` because remapped ordinals invalidate per-segment cache keys (matching Lucene). */
-    public fun getReaderCacheHelper(): Any? = null
+    public override fun getReaderCacheHelper(): com.oddlyclever.kucene.store.index.IndexReader.CacheHelper? = null
 
     override fun close() {
         delegate.close()

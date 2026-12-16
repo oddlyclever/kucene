@@ -213,7 +213,7 @@ class ExtendedGroupingTest {
     private class SingleLeafReader(private val leaf: LeafReader) : IndexReader() {
         private val ctx = listOf(LeafReaderContext(leaf, 0, 0))
         override fun leaves(): List<LeafReaderContext> = ctx
-        override fun close() {}
+        override fun doClose() {}
     }
 
     private class BlockAndFacetLeafReader : LeafReader() {

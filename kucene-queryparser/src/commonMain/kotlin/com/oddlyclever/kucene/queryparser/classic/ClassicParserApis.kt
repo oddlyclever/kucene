@@ -394,6 +394,40 @@ public abstract class QueryParserBase(
     /** Whether analyzed multi-token runs should form phrase queries automatically (`false`). */
     public var autoGeneratePhraseQueries: Boolean = false
 
+    /** Default date resolution for range bounds that read as dates, like Lucene's `setDateResolution(Resolution)`. */
+    public var dateResolution: com.oddlyclever.kucene.DateTools.Resolution? = null
+
+    private val fieldDateResolutions = HashMap<String, com.oddlyclever.kucene.DateTools.Resolution>()
+
+    /** Sets the date resolution of [fieldName] alone, like Lucene's `setDateResolution(String, Resolution)`. */
+    public fun setDateResolution(fieldName: String, resolution: com.oddlyclever.kucene.DateTools.Resolution) {
+        fieldDateResolutions[fieldName] = resolution
+    }
+
+    /** The date resolution of [fieldName], like Lucene's `getDateResolution`. */
+    public fun getDateResolution(fieldName: String): com.oddlyclever.kucene.DateTools.Resolution? =
+        fieldDateResolutions[fieldName] ?: dateResolution
+
+    /** The locale date range bounds are read in, like Lucene's `setLocale`; the current locale by default. */
+    public var locale: io.github.aughtone.types.locale.Locale = io.github.aughtone.types.locale.Locale.current
+
+    /** The time zone inclusive upper date bounds end their day in, like Lucene's `setTimeZone`. */
+    public var timeZone: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.currentSystemDefault()
+
+    /** How multi-term queries score their terms, like Lucene's `setMultiTermRewriteMethod`; `null` keeps the constant-score default. */
+    public var multiTermRewriteMethod: com.oddlyclever.kucene.MultiTermRewrite? = null
+
+    /**
+     * The most automaton states regexp and wildcard construction may create, like Lucene's `setDeterminizeWorkLimit`
+     * (default 10,000, Lucene's `Operations.DEFAULT_DETERMINIZE_WORK_LIMIT`); validated and kept for API parity,
+     * since Kucene's automaton queries do not determinize.
+     */
+    public var determinizeWorkLimit: Int = 10_000
+        set(value) {
+            require(value > 0) { "determinizeWorkLimit must be > 0, got $value" }
+            field = value
+        }
+
     /** Initializes target [field] and [analyzer]. */
     public open fun init(field: String, analyzer: Analyzer) {
         this.defaultField = field

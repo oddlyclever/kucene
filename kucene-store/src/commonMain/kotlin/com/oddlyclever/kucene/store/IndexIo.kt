@@ -33,11 +33,92 @@ public abstract class IndexInput(
     /** Repositions [filePointer] to [pos] (`0 <= pos <= length`). */
     public abstract fun seek(pos: Long)
 
+    /**
+     * Advances [filePointer] forward by [numBytes] (`numBytes >= 0`), matching Apache Lucene's
+     * `IndexInput.skipBytes`.
+     */
+    override fun skipBytes(numBytes: Long) {
+        require(numBytes >= 0L) { "numBytes must be >= 0, got $numBytes" }
+        seek(filePointer + numBytes)
+    }
+
     /** Returns an independent cursor over the same immutable backing data at the current position. */
     public abstract fun clone(): IndexInput
 
     /** Returns an independent bounded view over `[offset, offset + length)`. */
     public abstract fun slice(sliceDescription: String, offset: Long, length: Long): IndexInput
+
+    /**
+     * Creates a new random-access view over `[offset, offset + length)` independent from this
+     * input, matching Apache Lucene's `IndexInput.randomAccessSlice`.
+     */
+    public open fun randomAccessSlice(offset: Long, length: Long): RandomAccessInput {
+        val sliceInput = slice("randomaccess", offset, length)
+        if (sliceInput is RandomAccessInput) {
+            return sliceInput
+        }
+        return object : RandomAccessInput {
+            override val length: Long
+                get() = sliceInput.length
+
+            override fun readByte(pos: Long): Byte {
+                sliceInput.seek(pos)
+                return sliceInput.readByte()
+            }
+
+            override fun readBytes(pos: Long, bytes: ByteArray, offset: Int, length: Int) {
+                sliceInput.seek(pos)
+                sliceInput.readBytes(bytes, offset, length)
+            }
+
+            override fun readShort(pos: Long): Short {
+                sliceInput.seek(pos)
+                return sliceInput.readShort()
+            }
+
+            override fun readInt(pos: Long): Int {
+                sliceInput.seek(pos)
+                return sliceInput.readInt()
+            }
+
+            override fun readLong(pos: Long): Long {
+                sliceInput.seek(pos)
+                return sliceInput.readLong()
+            }
+
+            override fun prefetch(offset: Long, length: Long) {
+                sliceInput.prefetch(offset, length)
+            }
+
+            override fun isLoaded(): Boolean? = sliceInput.isLoaded()
+
+            override fun toString(): String = "RandomAccessInput($resourceDescription)"
+        }
+    }
+
+    /**
+     * Hints that `[offset, offset + length)` may be read soon; default implementation is a no-op,
+     * matching Apache Lucene's `IndexInput.prefetch`.
+     */
+    public open fun prefetch(offset: Long, length: Long) {}
+
+    /**
+     * Updates the [IOContext] to advise future read access patterns, matching Apache Lucene's
+     * `IndexInput.updateIOContext`. Default implementation is a no-op.
+     */
+    public open fun updateIOContext(context: IOContext) {}
+
+    /**
+     * Returns whether this input remains efficient for reads under [context], matching Apache
+     * Lucene's `IndexInput.isEfficientFor`. Default implementation returns `true`.
+     */
+    public open fun isEfficientFor(context: IOContext): Boolean = true
+
+    /**
+     * Returns whether backing storage is likely resident in physical memory, or `null` if unknown,
+     * matching Apache Lucene's `IndexInput.isLoaded`.
+     */
+    public open fun isLoaded(): Boolean? = null
 }
 
 /**
@@ -65,6 +146,21 @@ public class BufferedIndexInput(
 
     override val filePointer: Long
         get() = bufferStart + bufferPos
+
+    /**
+     * Advances forward by reading [numBytes] through [readBytes] so the running [checksum] covers
+     * skipped bytes.
+     */
+    override fun skipBytes(numBytes: Long) {
+        require(numBytes >= 0L) { "numBytes must be non-negative: $numBytes" }
+        var remaining = numBytes
+        val scratch = ByteArray(minOf(4096L, numBytes).toInt())
+        while (remaining > 0L) {
+            val chunk = minOf(scratch.size.toLong(), remaining).toInt()
+            readBytes(scratch, 0, chunk)
+            remaining -= chunk
+        }
+    }
 
     override fun seek(pos: Long) {
         checkOpen()
@@ -184,6 +280,46 @@ public class BufferedIndexInput(
     public companion object {
         /** Default internal read buffer size in bytes (8 KiB). */
         public const val DEFAULT_BUFFER_SIZE: Int = 8192
+
+        /**
+         * Wraps `[offset, offset + length)` of [other] with buffering, matching Apache Lucene's
+         * `BufferedIndexInput.wrap`.
+         */
+        public fun wrap(
+            sliceDescription: String,
+            other: IndexInput,
+            offset: Long,
+            length: Long,
+        ): BufferedIndexInput {
+            val sliceOffset = offset
+            val sliceLength = length
+            require(sliceOffset >= 0L && sliceLength >= 0L && sliceOffset <= other.length && sliceLength <= other.length - sliceOffset) {
+                "slice() $sliceDescription out of bounds: offset=$sliceOffset, length=$sliceLength, parentLength=${other.length}"
+            }
+            val cloned = other.clone()
+            val wrappedSource = object : RandomAccessSource {
+                override val length: Long get() = sliceLength
+
+                override fun readFullyAt(position: Long, dest: ByteArray, offset: Int, length: Int) {
+                    if (position < 0L || length < 0 || position + length > sliceLength) {
+                        throw EndOfFileException("read past EOF: pos=$position len=$length length=$sliceLength")
+                    }
+                    if (length == 0) return
+                    cloned.seek(sliceOffset + position)
+                    cloned.readBytes(dest, offset, length)
+                }
+
+                override fun close() {
+                    cloned.close()
+                }
+            }
+            return BufferedIndexInput(
+                resourceDescription = "${other.resourceDescription} [slice=$sliceDescription]",
+                source = wrappedSource,
+                baseOffset = 0L,
+                length = sliceLength,
+            )
+        }
     }
 }
 
@@ -212,6 +348,21 @@ public open class ChecksumIndexInput(
         delegate.readBytes(dest, offset, length)
         if (length > 0) {
             crc.update(dest, offset, length)
+        }
+    }
+
+    /**
+     * Advances forward by reading [numBytes] through [readBytes] so the running [checksum] covers
+     * skipped bytes.
+     */
+    override fun skipBytes(numBytes: Long) {
+        require(numBytes >= 0L) { "numBytes must be non-negative: $numBytes" }
+        var remaining = numBytes
+        val scratch = ByteArray(minOf(4096L, numBytes).toInt())
+        while (remaining > 0L) {
+            val chunk = minOf(scratch.size.toLong(), remaining).toInt()
+            readBytes(scratch, 0, chunk)
+            remaining -= chunk
         }
     }
 

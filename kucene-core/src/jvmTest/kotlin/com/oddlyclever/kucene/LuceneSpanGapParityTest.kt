@@ -24,6 +24,7 @@ class LuceneSpanGapParityTest {
         "quick fox jumps",
         "quick big brown fox",
         "fox quick brown",
+        "quick bat fox", "quick bee fox", "quick bee bat", "quick blue brown fox", "quick bee bee bee",
     )
 
     @Test
@@ -32,7 +33,7 @@ class LuceneSpanGapParityTest {
         texts.forEachIndexed { i, t -> kucene.addDocument(Document.of(StringField("id", "d$i"), TextField("body", t))) }
         ByteBuffersDirectory().use { dir ->
             LuceneStandardAnalyzer().use { analyzer ->
-                IndexWriter(dir, IndexWriterConfig(analyzer)).use { w ->
+                IndexWriter(dir, IndexWriterConfig(analyzer).setMaxBufferedDocs(3)).use { w ->
                     texts.forEachIndexed { i, t ->
                         w.addDocument(
                             LuceneDocument().apply {
@@ -54,9 +55,23 @@ class LuceneSpanGapParityTest {
                     val lWrapper = org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper(org.apache.lucene.search.PrefixQuery(Term("body", "b")))
                     lWrapper.setRewriteMethod(org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper.TopTermsSpanBooleanQueryRewrite(size))
                     val l = LuceneSpanNearQuery(arrayOf(LuceneSpanTermQuery(Term("body", "quick")), lWrapper), 2, true)
-                    val lHits = searcher.search(l, 10).scoreDocs.map { stored.document(it.doc).get("id") to it.score }
-                    val kHits = kucene.search(k, 10).scoreDocs.map { kucene.document(it.docId).get("id") to it.score }
+                    val lHits = searcher.search(l, 20).scoreDocs.map { stored.document(it.doc).get("id") to it.score }
+                    val kHits = kucene.search(k, 20).scoreDocs.map { kucene.document(it.docId).get("id") to it.score }
                     assertEquals(lHits, kHits, "top terms $size")
+                }
+                for ((size, order) in listOf(1 to 0, 2 to 0, 2 to 1, 3 to 1, 10 to 0)) {
+                    val k = SpanNearQuery(
+                        listOf(SpanTermQuery("body", "quick"), SpanMultiTermQueryWrapper(PrefixQuery("body", "b"), SpanRewriteMethod.FrequentTerms(size, FrequentTermsOrder.entries[order]))),
+                        slop = 2,
+                    )
+                    val lWrapper = org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper(org.apache.lucene.search.PrefixQuery(Term("body", "b")))
+                    val lOrder = if (order == 0) org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper.FrequentTermsSpanBooleanQueryRewrite.DF_ORDER
+                    else org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper.FrequentTermsSpanBooleanQueryRewrite.DF_THEN_TTF_ORDER
+                    lWrapper.setRewriteMethod(org.apache.lucene.queries.spans.SpanMultiTermQueryWrapper.FrequentTermsSpanBooleanQueryRewrite(size, lOrder))
+                    val l = LuceneSpanNearQuery(arrayOf(LuceneSpanTermQuery(Term("body", "quick")), lWrapper), 2, true)
+                    val lHits = searcher.search(l, 20).scoreDocs.map { stored.document(it.doc).get("id") to it.score }
+                    val kHits = kucene.search(k, 20).scoreDocs.map { kucene.document(it.docId).get("id") to it.score }
+                    assertEquals(lHits, kHits, "frequent terms $size order $order")
                 }
                 for ((gap, slop) in listOf(1 to 0, 1 to 1, 2 to 0, 0 to 0)) {
                     val k = SpanNearQuery.newOrderedNearQuery("body")
@@ -65,8 +80,8 @@ class LuceneSpanGapParityTest {
                     val l = LuceneSpanNearQuery.newOrderedNearQuery("body")
                         .addClause(LuceneSpanTermQuery(Term("body", "quick"))).addGap(gap).addClause(LuceneSpanTermQuery(Term("body", "fox")))
                         .setSlop(slop).build()
-                    val lHits = searcher.search(l, 10).scoreDocs.map { stored.document(it.doc).get("id") to it.score }
-                    val kHits = kucene.search(k, 10).scoreDocs.map { kucene.document(it.docId).get("id") to it.score }
+                    val lHits = searcher.search(l, 20).scoreDocs.map { stored.document(it.doc).get("id") to it.score }
+                    val kHits = kucene.search(k, 20).scoreDocs.map { kucene.document(it.docId).get("id") to it.score }
                     assertEquals(lHits, kHits, "gap=$gap slop=$slop")
                 }
             }

@@ -57,7 +57,7 @@ class Float16VectorTest {
         return object : IndexReader() {
             private val leavesList = listOf(LeafReaderContext(wrapped, 0, 0))
             override fun leaves(): List<LeafReaderContext> = leavesList
-            override fun close() {}
+            override fun doClose() {}
         }
     }
 

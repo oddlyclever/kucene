@@ -50,6 +50,8 @@ kotlin {
         commonMain {
             dependencies {
                 api(projects.kuceneCompatLucene)
+                // The writer takes core documents, analyzers and column batches (ADR-0008).
+                api(projects.kuceneCore)
                 // Lucene 10.0 and 10.1 indexes use the Lucene 9 block tree (and 10.0 the 9.12 postings).
                 implementation(projects.kuceneCompatLucene9)
             }

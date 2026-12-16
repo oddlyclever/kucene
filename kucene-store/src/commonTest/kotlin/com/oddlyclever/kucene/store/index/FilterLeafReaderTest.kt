@@ -109,7 +109,7 @@ class FilterLeafReaderTest {
         val composite = object : IndexReader() {
             private val leaves = listOf(LeafReaderContext(raw, ord = 0, docBase = 0))
             override fun leaves(): List<LeafReaderContext> = leaves
-            override fun close() = raw.close()
+            override fun doClose() = raw.close()
         }
         val filteredIndex = FilterIndexReader(composite) { masked }
         assertSame(masked, filteredIndex.leaves().single().reader)

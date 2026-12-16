@@ -134,4 +134,23 @@ class LuceneStoreUtilGapParityTest {
             IOUtils.requireResourceNonNull("v", "n"),
         )
     }
+
+    @Test
+    fun fixedBitSetOrMaskMatchesLucene106() {
+        val len = 256
+        val kBits = FixedBitSet(len)
+        val lBits = LuceneFixedBitSet(len)
+        val cases = listOf(
+            Triple(0, 0b1010_1101L, 8),
+            Triple(59, 0x1FFF_0A55L, 29), // straddles 64-bit word boundary
+            Triple(128, -1L, 64),
+            Triple(248, 0xA5L, 8), // touches end of bitset
+        )
+        for ((start, mask, width) in cases) {
+            kBits.orMask(start, mask, width)
+            lBits.orMask(start, mask, width)
+            assertContentEquals(lBits.bits, kBits.getBits(), "mismatch at start=$start width=$width")
+        }
+        assertEquals(lBits.cardinality(), kBits.cardinality())
+    }
 }

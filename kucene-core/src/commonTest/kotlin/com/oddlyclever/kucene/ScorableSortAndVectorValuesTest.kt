@@ -174,7 +174,7 @@ class ScorableSortAndVectorValuesTest {
         val reader = object : IndexReader() {
             private val leavesList = listOf(LeafReaderContext(leaf, 0, 0))
             override fun leaves(): List<LeafReaderContext> = leavesList
-            override fun close() {}
+            override fun doClose() {}
         }
         val ctx = reader.leaves().single()
 

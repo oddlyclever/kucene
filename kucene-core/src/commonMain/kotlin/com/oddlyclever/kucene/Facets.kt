@@ -865,7 +865,7 @@ private fun matchingDocsIndexReader(hits: FacetsCollector): IndexReader {
     val leafContexts = hits.getMatchingDocs().map { it.context }
     return object : IndexReader() {
         override fun leaves(): List<LeafReaderContext> = leafContexts
-        override fun close() {}
+        override fun doClose() {}
     }
 }
 
@@ -912,7 +912,7 @@ public abstract class FacetCountsWithFilterQuery protected constructor(
         if (fastMatchQuery != null) {
             val leafReader = object : IndexReader() {
                 override fun leaves(): List<LeafReaderContext> = listOf(hits.context)
-                override fun close() {}
+                override fun doClose() {}
             }
             val globalMatches = IndexSearcher(leafReader).matchingScores(fastMatchQuery).keys
             val docBase = hits.context.docBase

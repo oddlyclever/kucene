@@ -129,7 +129,7 @@ internal fun Query.visitBuiltIn(visitor: QueryVisitor): Unit = when (this) {
         val sub = visitor.getSubVisitor(Occur.Should, this)
         for (c in clauses) c.visit(sub)
     }
-    is IndriAndQuery -> {
+    is IndriQuery -> {
         for (clause in clauses) clause.query.visit(visitor.getSubVisitor(clause.occur, this))
     }
     is NamedQuery -> query.visit(visitor)
@@ -272,6 +272,7 @@ internal fun Query.visitBuiltIn(visitor: QueryVisitor): Unit = when (this) {
     is SortedDocValuesSetQuery -> visitFieldLeaf(field, visitor)
     is BinaryRangeFieldRangeQuery -> visitFieldLeaf(field, visitor)
     is PointInSetQuery -> visitFieldLeaf(field, visitor)
+    is PointRangeQuery -> visitFieldLeaf(field, visitor)
     is PointPredicateQuery -> visitFieldLeaf(field, visitor)
     is RangeFieldQuery -> visitFieldLeaf(field, visitor)
     is LongMultiRangeQuery -> visitFieldLeaf(field, visitor)

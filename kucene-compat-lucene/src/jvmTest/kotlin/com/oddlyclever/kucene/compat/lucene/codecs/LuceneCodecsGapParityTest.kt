@@ -14,10 +14,13 @@ import com.oddlyclever.kucene.compat.lucene.toKucene
 import org.apache.lucene.analysis.standard.StandardAnalyzer
 import org.apache.lucene.codecs.CodecUtil as LuceneCodecUtil
 import org.apache.lucene.codecs.DocValuesConsumer as LuceneDocValuesConsumer
+import org.apache.lucene.codecs.KnnVectorsWriter as LuceneKnnVectorsWriter
 import org.apache.lucene.document.Document
 import org.apache.lucene.document.Field
 import org.apache.lucene.document.FieldType
 import org.apache.lucene.document.IntPoint
+import org.apache.lucene.document.KnnByteVectorField as LuceneKnnByteVectorField
+import org.apache.lucene.document.KnnFloatVectorField as LuceneKnnFloatVectorField
 import org.apache.lucene.document.SortedNumericDocValuesField
 import org.apache.lucene.document.StringField
 import org.apache.lucene.document.TextField
@@ -127,5 +130,86 @@ class LuceneCodecsGapParityTest {
             assertTrue(cfs is CompoundDirectory)
             cfs.checkIntegrity()
         }
+    }
+
+    @Test
+    fun perFieldGetFieldReaderAndMergedVectorValuesMatchLucene1060() {
+        val dir = ByteBuffersDirectory()
+        IndexWriter(dir, IndexWriterConfig(StandardAnalyzer()).setUseCompoundFile(false)).use { w ->
+            w.addDocument(
+                Document().apply {
+                    add(LuceneKnnFloatVectorField("fvec", floatArrayOf(1f, 2f)))
+                    add(LuceneKnnByteVectorField("bvec", byteArrayOf(3, 4)))
+                },
+            )
+            w.commit()
+        }
+        val kDir = dir.toKucene()
+        val siReader = SegmentInfoReader { d, _, name, id -> Lucene99SegmentInfoFormat.read(d, name, id) }
+        val si = SegmentInfos.readLatestCommit(kDir, siReader).segments.single().info
+        val compatInfos = Lucene94FieldInfosFormat.read(kDir, si)
+        val kFInfo = compatInfos["fvec"]!!
+        val kBInfo = compatInfos["bvec"]!!
+        val fInfo = com.oddlyclever.kucene.store.index.FieldInfo(
+            name = "fvec",
+            number = kFInfo.number,
+            vectorDimension = kFInfo.vectorDimension,
+            vectorEncoding = com.oddlyclever.kucene.store.index.VectorEncoding.FLOAT32,
+        )
+        val bInfo = com.oddlyclever.kucene.store.index.FieldInfo(
+            name = "bvec",
+            number = kBInfo.number,
+            vectorDimension = kBInfo.vectorDimension,
+            vectorEncoding = com.oddlyclever.kucene.store.index.VectorEncoding.BYTE,
+        )
+        val kFieldInfos = com.oddlyclever.kucene.store.index.FieldInfos(listOf(fInfo, bInfo))
+
+        val lFields = DirectoryReader.open(dir).use { dr -> dr.leaves().single().reader().fieldInfos }
+        val lHasF = LuceneKnnVectorsWriter.MergedVectorValues.hasVectorValues(lFields, "fvec")
+        val kHasF = KnnVectorsWriter.MergedVectorValues.hasVectorValues(kFieldInfos, "fvec")
+        assertEquals(lHasF, kHasF)
+        assertEquals(
+            LuceneKnnVectorsWriter.MergedVectorValues.hasVectorValues(lFields, "missing"),
+            KnnVectorsWriter.MergedVectorValues.hasVectorValues(kFieldInfos, "missing"),
+        )
+        val kSeg = com.oddlyclever.kucene.store.index.SegmentInfo(si.name, si.id, si.maxDoc, si.codecName)
+        val mergeState = com.oddlyclever.kucene.store.index.MergeState(
+            docMaps = arrayOf(com.oddlyclever.kucene.store.index.MergeState.DocMap { it }),
+            segmentInfo = kSeg,
+            mergeFieldInfos = kFieldInfos,
+            fieldInfos = arrayOf(kFieldInfos),
+            liveDocs = arrayOfNulls(1),
+            maxDocs = intArrayOf(si.maxDoc),
+        )
+        val stubReader = object : KnnVectorsReader() {
+            override fun checkIntegrity() {}
+            override fun getFloatVectorValues(field: String) = object : com.oddlyclever.kucene.store.index.FloatVectorValues() {
+                override fun dimension() = 2
+                override fun size() = 1
+                override fun vectorValue(ord: Int) = floatArrayOf(1f, 2f)
+                override fun ordToDoc(ord: Int) = 0
+                override fun iterator() = createSparseIterator()
+            }
+            override fun getByteVectorValues(field: String) = object : com.oddlyclever.kucene.store.index.ByteVectorValues() {
+                override fun dimension() = 2
+                override fun size() = 1
+                override fun vectorValue(ord: Int) = byteArrayOf(3, 4)
+                override fun ordToDoc(ord: Int) = 0
+                override fun iterator() = createSparseIterator()
+            }
+            override fun getFloat16VectorValues(field: String) = null
+            override fun search(field: String, target: FloatArray, acceptDocs: com.oddlyclever.kucene.store.index.Bits?, collect: (Int, Float) -> Boolean) {}
+            override fun search(field: String, target: ByteArray, acceptDocs: com.oddlyclever.kucene.store.index.Bits?, collect: (Int, Float) -> Boolean) {}
+            override fun search(field: String, target: ShortArray, acceptDocs: com.oddlyclever.kucene.store.index.Bits?, collect: (Int, Float) -> Boolean) {}
+            override fun close() {}
+        }
+        val mergedF = KnnVectorsWriter.MergedVectorValues.mergeFloatVectorValues(fInfo, mergeState, listOf(stubReader))
+        assertEquals(1, mergedF.size())
+        assertEquals(0, mergedF.iterator().nextDoc())
+        assertContentEquals(floatArrayOf(1f, 2f), mergedF.vectorValue(0))
+        val mergedB = KnnVectorsWriter.MergedVectorValues.mergeByteVectorValues(bInfo, mergeState, listOf(stubReader))
+        assertEquals(1, mergedB.size())
+        assertEquals(0, mergedB.iterator().nextDoc())
+        assertContentEquals(byteArrayOf(3, 4), mergedB.vectorValue(0))
     }
 }

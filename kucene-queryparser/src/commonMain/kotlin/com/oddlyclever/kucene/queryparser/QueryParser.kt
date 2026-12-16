@@ -73,6 +73,17 @@ public open class QueryParser internal constructor(
     public var multiTermRewriteMethod: MultiTermRewrite? = null
 
     /**
+     * The most automaton states regexp and wildcard construction may create, like Lucene's `setDeterminizeWorkLimit`
+     * (default 10,000). Kucene's regexp and wildcard queries match without determinizing, so the limit is validated
+     * and kept for API parity but never reached.
+     */
+    public var determinizeWorkLimit: Int = 10_000
+        set(value) {
+            require(value > 0) { "determinizeWorkLimit must be > 0, got $value" }
+            field = value
+        }
+
+    /**
      * The resolution range endpoints that read as dates are converted at, like Lucene's `setDateResolution`.
      * `null`, the default, leaves range endpoints as typed, as Lucene does when no resolution is set.
      */

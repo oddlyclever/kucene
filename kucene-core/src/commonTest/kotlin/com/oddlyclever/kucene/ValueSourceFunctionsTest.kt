@@ -148,7 +148,7 @@ class ValueSourceFunctionsTest {
         val reader = object : IndexReader() {
             private val ctx = LeafReaderContext(vecLeaf, 0, 0)
             override fun leaves(): List<LeafReaderContext> = listOf(ctx)
-            override fun close() {}
+            override fun doClose() {}
         }
         val leafCtx = reader.leaves().single()
         val searcher = IndexSearcher(reader, similarity = ClassicSimilarity())

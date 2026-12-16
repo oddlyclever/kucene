@@ -202,7 +202,7 @@ class Geo3DPointAndSortTest {
             }
             val maskedReader = object : IndexReader() {
                 override fun leaves(): List<LeafReaderContext> = listOf(LeafReaderContext(maskedLeaf, 0, 0))
-                override fun close() = baseReader.close()
+                override fun doClose() = baseReader.close()
             }
             val searcher = IndexSearcher(maskedReader)
             val liveHits = searcher.search(Geo3DPoint.newDistanceQuery("pt", pm, 37.7749, -122.4194, 25_000.0 * scale), 10)

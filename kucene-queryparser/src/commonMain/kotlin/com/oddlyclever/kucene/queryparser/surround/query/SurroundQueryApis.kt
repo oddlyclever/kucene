@@ -128,21 +128,9 @@ public abstract class ComposedQuery(
     /** Returns `true` if operator prints in infix form (`(a OP b)`). */
     public fun isOperatorInfix(): Boolean = operatorInfix
 
-    /** Converts each child clause into a [Query] targeting [fieldName]. */
-    public fun makeLuceneSubQueriesField(
-        fieldName: String,
-        qf: BasicQueryFactory,
-    ): List<Query> {
-        val out = ArrayList<Query>(queries.size)
-        for (q in queries) {
-            qf.checkMax()
-            out.add(q.makeQuery(fieldName))
-        }
-        return out
-    }
-
-    /** Whether this node is permitted inside a `FieldsQuery`. */
-    public open fun isFieldsSubQueryAcceptable(): Boolean = true
+    /** Each sub-query's query for [fieldName], like Lucene's `ComposedQuery.makeLuceneSubQueriesField`. */
+    public fun makeLuceneSubQueriesField(fieldName: String?, qf: BasicQueryFactory): List<Query> =
+        queries.map { it.makeLuceneQueryField(fieldName, qf) }
 
     override fun toString(): String = buildString {
         if (isOperatorInfix()) infixToString(this) else prefixToString(this)
@@ -193,6 +181,16 @@ public class SpanNearClauseFactory(
     private val fieldName: String,
     private val qf: BasicQueryFactory = BasicQueryFactory(),
 ) {
+    private var reader: com.oddlyclever.kucene.store.index.IndexReader? = null
+
+    /** A factory over [reader], like Lucene's `SpanNearClauseFactory(IndexReader, String, BasicQueryFactory)`. */
+    public constructor(reader: com.oddlyclever.kucene.store.index.IndexReader, fieldName: String, qf: BasicQueryFactory) : this(fieldName, qf) {
+        this.reader = reader
+    }
+
+    /** The reader terms are expanded against, like Lucene's `getIndexReader`; `null` when built without one. */
+    public fun getIndexReader(): com.oddlyclever.kucene.store.index.IndexReader? = reader
+
     private val weightBySpanQuery = LinkedHashMap<SpanQuery, Float>()
 
     /** Returns the target field name. */

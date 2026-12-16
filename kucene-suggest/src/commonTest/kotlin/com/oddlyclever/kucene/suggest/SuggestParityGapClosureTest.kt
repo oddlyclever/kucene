@@ -350,7 +350,7 @@ class SuggestParityGapClosureTest {
             }
             val indexReader = object : IndexReader() {
                 override fun leaves(): List<LeafReaderContext> = contexts
-                override fun close() {
+                override fun doClose() {
                     for (r in readers) r.close()
                 }
             }

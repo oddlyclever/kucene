@@ -468,7 +468,10 @@ public open class UniformSplitTerms protected constructor(
      * Enumerates the terms accepted by [compiled] after [startTerm], like Lucene's `Terms.intersect`.
      * Throws [IllegalArgumentException] for an automaton that is not of type `NORMAL`.
      */
-    public open fun intersect(compiled: CompiledAutomaton, startTerm: BytesRef? = null): TermsEnum {
+    override fun intersect(compiled: CompiledAutomaton, startTerm: String?): TermsEnum =
+        intersect(compiled, startTerm?.let { BytesRef.fromUtf8(it) })
+
+    public open fun intersect(compiled: CompiledAutomaton, startTerm: BytesRef?): TermsEnum {
         checkIntersectAutomatonType(compiled)
         return IntersectBlockReader(compiled, startTerm, dictionaryBrowserSupplier, blockInput, postingsReader, fieldMetadata, blockDecoder)
     }
@@ -480,7 +483,7 @@ public open class UniformSplitTerms protected constructor(
     }
 
     /** The largest term. */
-    public fun getMax(): BytesRef? = fieldMetadata.lastTerm
+    override fun getMax(): ByteArray? = fieldMetadata.lastTerm?.let { it.bytes.copyOfRange(it.offset, it.offset + it.length) }
 
     /** Sum of the document frequencies of all terms. */
     public fun getSumDocFreq(): Long = fieldMetadata.sumDocFreq
@@ -775,12 +778,12 @@ public open class BlockReader internal constructor(
     }
 
     /** Unsupported, as in Lucene. */
-    public open fun seekExact(ord: Long) {
+    public open override fun seekExact(ord: Long) {
         throw UnsupportedOperationException()
     }
 
     /** Unsupported, as in Lucene. */
-    public open fun ord(): Long = throw UnsupportedOperationException()
+    public open override fun ord(): Long = throw UnsupportedOperationException()
 
     override fun next(): String? = nextBytes()?.let { BytesRefString.of(it) }
 
@@ -910,7 +913,7 @@ public open class BlockReader internal constructor(
     override fun totalTermFreq(): Long = checkNotNull(readTermStateIfNotRead()).totalTermFreq
 
     /** A copy of the current term's state, for [seekExact]. */
-    public open fun termState(): TermState = checkNotNull(readTermStateIfNotRead()).clone()
+    public open override fun termState(): TermState = checkNotNull(readTermStateIfNotRead()).clone()
 
     override fun postings(flags: Int): PostingsEnum = postingsReader.postings(fieldInfo, checkNotNull(readTermStateIfNotRead()), null, flags)
 
