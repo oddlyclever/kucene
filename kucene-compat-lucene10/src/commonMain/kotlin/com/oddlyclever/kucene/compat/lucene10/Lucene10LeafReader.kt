@@ -8,6 +8,8 @@ import com.oddlyclever.kucene.compat.lucene.NumericPointUtils
 import com.oddlyclever.kucene.compat.lucene.SortMissingValue
 import com.oddlyclever.kucene.compat.lucene.SortType
 import com.oddlyclever.kucene.compat.lucene.TrieWriter
+import com.oddlyclever.kucene.store.index.ArraySortedDocValues
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.BinaryDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
@@ -432,58 +434,6 @@ private class ArraySortedNumericDocValues(private val docs: IntArray, private va
     }
 
     override fun longValues(): LongArray = values[i].sortedArray()
-
-    override fun cost(): Long = docs.size.toLong()
-}
-
-private class ArraySortedSetDocValues(private val docs: IntArray, private val values: List<List<String>>) : SortedSetDocValues() {
-    private var i = -1
-
-    override fun docID(): Int = if (i < 0) -1 else if (i >= docs.size) NO_MORE_DOCS else docs[i]
-
-    override fun nextDoc(): Int {
-        i++
-        return docID()
-    }
-
-    override fun advance(target: Int): Int {
-        while (docID() < target) nextDoc()
-        return docID()
-    }
-
-    override fun advanceExact(target: Int): Boolean {
-        val at = docs.binarySearchInts(target)
-        if (at >= 0) i = at
-        return at >= 0
-    }
-
-    override fun stringValues(): List<String> = values[i]
-
-    override fun cost(): Long = docs.size.toLong()
-}
-
-private class ArraySortedDocValues(private val docs: IntArray, private val values: List<String>) : SortedDocValues() {
-    private var i = -1
-
-    override fun docID(): Int = if (i < 0) -1 else if (i >= docs.size) NO_MORE_DOCS else docs[i]
-
-    override fun nextDoc(): Int {
-        i++
-        return docID()
-    }
-
-    override fun advance(target: Int): Int {
-        while (docID() < target) nextDoc()
-        return docID()
-    }
-
-    override fun advanceExact(target: Int): Boolean {
-        val at = docs.binarySearchInts(target)
-        if (at >= 0) i = at
-        return at >= 0
-    }
-
-    override fun stringValue(): String = values[i]
 
     override fun cost(): Long = docs.size.toLong()
 }

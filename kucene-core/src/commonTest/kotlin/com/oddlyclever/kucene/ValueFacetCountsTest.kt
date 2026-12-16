@@ -1,5 +1,6 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.DocValuesType
 import com.oddlyclever.kucene.store.index.FieldInfo
@@ -253,26 +254,7 @@ class ValueFacetCountsTest {
 
         override fun sortedSetDocValues(field: String): SortedSetDocValues? {
             if (field != "tag") return null
-            return object : SortedSetDocValues() {
-                private var doc = -1
-                override fun docID(): Int = doc
-                override fun nextDoc(): Int {
-                    doc++
-                    while (doc < docs.size && sortedPerDoc[doc].isEmpty()) doc++
-                    if (doc >= docs.size) doc = NO_MORE_DOCS
-                    return doc
-                }
-                override fun advance(target: Int): Int {
-                    doc = target - 1
-                    return nextDoc()
-                }
-                override fun advanceExact(target: Int): Boolean {
-                    doc = target
-                    return target in docs.indices && sortedPerDoc[target].isNotEmpty()
-                }
-                override fun stringValues(): List<String> = sortedPerDoc[doc]
-                override fun cost(): Long = docs.size.toLong()
-            }
+            return docs.indices.filter { sortedPerDoc[it].isNotEmpty() }.toIntArray().let { ids -> ArraySortedSetDocValues(ids, ids.map { sortedPerDoc[it] }) }
         }
     }
 }

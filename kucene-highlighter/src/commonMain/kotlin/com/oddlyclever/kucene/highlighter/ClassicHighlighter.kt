@@ -1402,6 +1402,7 @@ internal fun putWeightedSpanTerm(map: MutableMap<String, WeightedSpanTerm>, inco
 
 private fun collectFlatSpanTerms(query: SpanQuery, out: MutableSet<String>) {
     when (query) {
+        is com.oddlyclever.kucene.SpanGapQuery -> Unit
         is SpanTermQuery -> out.add(query.term)
         is SpanNearQuery -> query.clauses.forEach { collectFlatSpanTerms(it, out) }
         is SpanOrQuery -> query.clauses.forEach { collectFlatSpanTerms(it, out) }
@@ -1426,6 +1427,7 @@ private fun collectFlatSpanTerms(query: SpanQuery, out: MutableSet<String>) {
 
 private fun collectSpanMatchingTerms(query: SpanQuery, vocabulary: Set<String>, out: MutableSet<String>) {
     when (query) {
+        is com.oddlyclever.kucene.SpanGapQuery -> Unit
         is SpanTermQuery -> out.add(query.term)
         is SpanNearQuery -> query.clauses.forEach { collectSpanMatchingTerms(it, vocabulary, out) }
         is SpanOrQuery -> query.clauses.forEach { collectSpanMatchingTerms(it, vocabulary, out) }

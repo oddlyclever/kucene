@@ -1,5 +1,6 @@
 package com.oddlyclever.kucene.store
 
+import com.oddlyclever.kucene.store.index.ArraySortedDocValues
 import com.oddlyclever.kucene.store.index.BitSetIterator
 import com.oddlyclever.kucene.store.index.ConjunctionUtils
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
@@ -82,15 +83,7 @@ class DocValuesAndIteratorsTest {
         assertSame(num, DocValues.unwrapSingleton(wrappedNum))
         assertNull(DocValues.unwrapSingleton(esn))
 
-        val sorted = object : SortedDocValues() {
-            private var cur = -1
-            override fun docID() = cur
-            override fun nextDoc() = if (++cur == 0) 0 else NO_MORE_DOCS.also { cur = it }
-            override fun advance(target: Int) = if (target <= 0) 0.also { cur = 0 } else NO_MORE_DOCS.also { cur = it }
-            override fun advanceExact(target: Int) = (target == 0).also { cur = target }
-            override fun stringValue() = "abc"
-            override fun cost() = 1L
-        }
+        val sorted = ArraySortedDocValues(intArrayOf(0), listOf("abc"))
         val wrappedSorted = DocValues.singleton(sorted)
         assertSame(sorted, DocValues.unwrapSingleton(wrappedSorted))
         assertNull(DocValues.unwrapSingleton(ess))

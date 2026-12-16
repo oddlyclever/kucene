@@ -37,9 +37,66 @@ public data class SpanNearQuery(
         require(slop >= 0) { "slop must be non-negative, got $slop" }
         val firstField = clauses[0].field
         require(clauses.all { it.field == firstField }) { "All SpanNearQuery clauses must share the same field" }
+        require(clauses.none { it is SpanGapQuery } || inOrder) { "Gaps can only be added to ordered near queries" }
+        require(clauses[0] !is SpanGapQuery) { "A near query cannot start with a gap" }
     }
 
     override val field: String get() = clauses[0].field
+
+    /** Builds a [SpanNearQuery] clause by clause, like Lucene's `SpanNearQuery.Builder`. */
+    public class Builder(private val field: String, private val ordered: Boolean) {
+        private val clauses = ArrayList<SpanQuery>()
+        private var slop = 0
+
+        /** Adds [clause], which must be on this builder's field. */
+        public fun addClause(clause: SpanQuery): Builder = apply {
+            require(clause.field == field) { "Cannot add clause $clause to SpanNearQuery for field $field" }
+            clauses += clause
+        }
+
+        /** Adds a gap of [width] positions, allowed only in an ordered query, like Lucene's `addGap`. */
+        public fun addGap(width: Int): Builder = apply {
+            require(ordered) { "Gaps can only be added to ordered near queries" }
+            clauses += SpanGapQuery(field, width)
+        }
+
+        /** Sets the slop. */
+        public fun setSlop(slop: Int): Builder = apply { this.slop = slop }
+
+        /** The query built so far. */
+        public fun build(): SpanNearQuery = SpanNearQuery(clauses.toList(), slop, ordered)
+    }
+
+    public companion object {
+        /** A builder for an ordered near query on [field], like Lucene's `SpanNearQuery.newOrderedNearQuery`. */
+        public fun newOrderedNearQuery(field: String): Builder = Builder(field, true)
+
+        /** A builder for an unordered near query on [field], like Lucene's `SpanNearQuery.newUnorderedNearQuery`. */
+        public fun newUnorderedNearQuery(field: String): Builder = Builder(field, false)
+    }
+}
+
+/**
+ * A gap of [width] positions inside an ordered [SpanNearQuery], like Lucene's `SpanNearQuery.SpanGapQuery`: the
+ * next clause must start exactly [width] positions after the previous one ends. It matches nothing on its own.
+ */
+public data class SpanGapQuery(override val field: String, public val width: Int) : SpanQuery {
+    init {
+        require(width >= 0) { "width must be non-negative, got $width" }
+    }
+}
+
+/** How a [SpanMultiTermQueryWrapper] turns matching terms into span terms, like Lucene's `SpanRewriteMethod`. */
+public sealed interface SpanRewriteMethod {
+    /** Every matching term, like Lucene's `SCORING_SPAN_QUERY_REWRITE`, the default. */
+    public data object ScoringSpanQuery : SpanRewriteMethod
+
+    /** At most [size] matching terms, the first in byte order, like Lucene's `TopTermsSpanBooleanQueryRewrite`. */
+    public data class TopTerms(public val size: Int) : SpanRewriteMethod {
+        init {
+            require(size >= 1) { "size must be at least 1, got $size" }
+        }
+    }
 }
 
 /** Matches the union of all spans produced by [clauses]. */
@@ -149,7 +206,22 @@ public data class FieldMaskingSpanQuery(
  */
 public data class SpanMultiTermQueryWrapper(
     public val query: Query,
+    /** How the matching terms become span terms, like Lucene's `SpanMultiTermQueryWrapper.setRewriteMethod`. */
+    public val rewriteMethod: SpanRewriteMethod = SpanRewriteMethod.ScoringSpanQuery,
 ) : SpanQuery {
+    /** The wrapped multi-term query, like Lucene's `SpanMultiTermQueryWrapper.getWrappedQuery`. */
+    public fun getWrappedQuery(): Query = query
+
+    /** The matching terms of [terms] this wrapper expands to, after its [rewriteMethod]. */
+    internal fun expand(terms: Iterable<String>): List<String> {
+        val matching = terms.filter { matchesMultiTermQuery(query, it) }
+        return when (val m = rewriteMethod) {
+            SpanRewriteMethod.ScoringSpanQuery -> matching
+            // Lucene's TopTermsRewrite keeps, at equal boosts, the smallest terms in byte order.
+            is SpanRewriteMethod.TopTerms -> matching.sortedWith(::compareStringsUtf8).take(m.size)
+        }
+    }
+
     init {
         require(
             query is PrefixQuery ||
@@ -237,13 +309,11 @@ private fun evalSpans(
     is SpanMultiTermQueryWrapper -> {
         val out = ArrayList<SpanMatch>()
         val field = query.field
-        for (term in termsOf(field)) {
-            if (matchesMultiTermQuery(query.query, term)) {
-                val list = positions(field, term) ?: continue
-                val pl = payloads(field, term)
-                for ((i, p) in list.withIndex()) {
-                    out.add(SpanMatch(p, p + 1, width = 0).withLeaves(listOf(SpanLeaf(field, term, p, pl?.getOrNull(i)))))
-                }
+        for (term in query.expand(termsOf(field))) {
+            val list = positions(field, term) ?: continue
+            val pl = payloads(field, term)
+            for ((i, p) in list.withIndex()) {
+                out.add(SpanMatch(p, p + 1, width = 0).withLeaves(listOf(SpanLeaf(field, term, p, pl?.getOrNull(i)))))
             }
         }
         out.sort()
@@ -258,17 +328,19 @@ private fun evalSpans(
         out
     }
     is SpanNearQuery -> {
-        val subSpans = query.clauses.map { clause ->
-            evalSpans(clause, positions, termsOf, payloads).ifEmpty { return emptyList() }
+        // A gap clause has no spans of its own: the ordered evaluation places it at the previous clause's end.
+        val subSpans: List<List<SpanMatch>?> = query.clauses.map { clause ->
+            if (clause is SpanGapQuery) null else evalSpans(clause, positions, termsOf, payloads).ifEmpty { return emptyList() }
         }
         if (subSpans.size == 1) {
-            subSpans[0]
+            subSpans[0]!!
         } else if (query.inOrder) {
-            evaluateNearOrdered(subSpans, query.slop)
+            evaluateNearOrdered(subSpans, query.clauses.map { (it as? SpanGapQuery)?.width ?: 0 }, query.slop)
         } else {
-            evaluateNearUnordered(subSpans, query.slop)
+            evaluateNearUnordered(subSpans.map { it!! }, query.slop)
         }
     }
+    is SpanGapQuery -> emptyList()
     is SpanNotQuery -> {
         val includeSpans = evalSpans(query.include, positions, termsOf, payloads)
         if (includeSpans.isEmpty()) return emptyList()
@@ -356,17 +428,24 @@ private fun filterByPositionCheck(
     return out
 }
 
-private fun evaluateNearOrdered(subSpans: List<List<SpanMatch>>, allowedSlop: Int): List<SpanMatch> {
+private fun evaluateNearOrdered(subSpans: List<List<SpanMatch>?>, gapWidths: List<Int>, allowedSlop: Int): List<SpanMatch> {
     val out = ArrayList<SpanMatch>()
     val indices = IntArray(subSpans.size)
     val chosenSpans = arrayOfNulls<SpanMatch>(subSpans.size)
-    for (first in subSpans[0]) {
+    for (first in subSpans[0]!!) {
         chosenSpans[0] = first
         var prevEnd = first.end
         var matchWidth = 0
         var exhausted = false
         for (i in 1 until subSpans.size) {
             val list = subSpans[i]
+            if (list == null) {
+                // Lucene's GapSpans: a span of the gap's width starting where the previous clause ended.
+                val gap = SpanMatch(prevEnd, prevEnd + gapWidths[i], width = 0).withLeaves(emptyList())
+                chosenSpans[i] = gap
+                prevEnd = gap.end
+                continue
+            }
             var idx = indices[i]
             while (idx < list.size && list[idx].start < prevEnd) {
                 idx++
@@ -479,6 +558,7 @@ private fun collectSpanTermsRec(
     out: MutableSet<Pair<String, String>>,
 ) {
     when (query) {
+        is SpanGapQuery -> Unit
         is SpanTermQuery -> out.add(query.field to query.term)
         is SpanNearQuery -> query.clauses.forEach { collectSpanTermsRec(it, termsOf, includeExcludeTerms, out) }
         is SpanOrQuery -> query.clauses.forEach { collectSpanTermsRec(it, termsOf, includeExcludeTerms, out) }
@@ -504,9 +584,7 @@ private fun collectSpanTermsRec(
         is SpanPayloadCheckQuery -> collectSpanTermsRec(query.match, termsOf, includeExcludeTerms, out)
         is SpanMultiTermQueryWrapper -> {
             val field = query.field
-            for (term in termsOf(field)) {
-                if (matchesMultiTermQuery(query.query, term)) out.add(field to term)
-            }
+            for (term in query.expand(termsOf(field))) out.add(field to term)
         }
     }
 }
@@ -518,7 +596,7 @@ internal fun spanCrossesFields(query: SpanQuery): Boolean =
 
 private fun hasMaskedMultiTerm(query: SpanQuery, field: String): Boolean = when (query) {
     is SpanMultiTermQueryWrapper -> query.field != field
-    is SpanTermQuery -> false
+    is SpanTermQuery, is SpanGapQuery -> false
     is SpanNearQuery -> query.clauses.any { hasMaskedMultiTerm(it, field) }
     is SpanOrQuery -> query.clauses.any { hasMaskedMultiTerm(it, field) }
     is SpanPositionRangeQuery -> hasMaskedMultiTerm(query.match, field)
@@ -535,7 +613,7 @@ private fun hasMaskedMultiTerm(query: SpanQuery, field: String): Boolean = when 
 /** Whether evaluating or scoring [query] reads payloads. */
 internal fun spanNeedsPayloads(query: SpanQuery): Boolean = when (query) {
     is PayloadScoreQuery, is SpanPayloadCheckQuery -> true
-    is SpanTermQuery, is SpanMultiTermQueryWrapper -> false
+    is SpanTermQuery, is SpanMultiTermQueryWrapper, is SpanGapQuery -> false
     is SpanNearQuery -> query.clauses.any { spanNeedsPayloads(it) }
     is SpanOrQuery -> query.clauses.any { spanNeedsPayloads(it) }
     is SpanPositionRangeQuery -> spanNeedsPayloads(query.match)

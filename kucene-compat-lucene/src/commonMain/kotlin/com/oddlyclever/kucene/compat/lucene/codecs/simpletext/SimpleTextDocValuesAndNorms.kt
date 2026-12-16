@@ -710,6 +710,12 @@ internal class SimpleTextDocValuesReader(
             }
 
             override fun stringValue(): String = lookupDictString(inp, f.dataStartFilePointer, dictStride, curOrd)
+
+            override fun ordValue(): Int = curOrd
+
+            override fun lookupOrd(ord: Int): ByteArray = lookupDictBytes(inp, f.dataStartFilePointer, dictStride, ord)
+
+            override fun getValueCount(): Int = f.numValues.toInt()
         }
     }
 
@@ -767,6 +773,16 @@ internal class SimpleTextDocValuesReader(
             override fun stringValues(): List<String> =
                 curOrds.map { lookupDictString(inp, f.dataStartFilePointer, dictStride, it) }
 
+            private var nextIndex = 0
+
+            override fun docValueCount(): Int = curOrds.size
+
+            override fun nextOrd(): Long = curOrds[nextIndex++].toLong()
+
+            override fun lookupOrd(ord: Long): ByteArray = lookupDictBytes(inp, f.dataStartFilePointer, dictStride, ord.toInt())
+
+            override fun getValueCount(): Long = f.numValues.toLong()
+
             private fun readOrds(target: Int): Boolean {
                 inp.seek(ordSectionStart + ordRowStride * target.toLong())
                 val raw = SimpleTextUtil.readLine(inp).decodeToString().trim()
@@ -775,9 +791,18 @@ internal class SimpleTextDocValuesReader(
                     return false
                 }
                 curOrds = raw.split(',').map { it.toInt() }.toIntArray()
+                nextIndex = 0
                 return curOrds.isNotEmpty()
             }
         }
+    }
+
+    private fun lookupDictBytes(inp: IndexInput, basePtr: Long, dictStride: Long, ord: Int): ByteArray {
+        inp.seek(basePtr + dictStride * ord.toLong())
+        val len = SimpleTextUtil.stripPrefixString(SimpleTextUtil.readLine(inp), SimpleTextDocValuesWriter.LENGTH).toInt()
+        val bytes = ByteArray(len)
+        inp.readBytes(bytes, 0, len)
+        return bytes
     }
 
     private fun lookupDictString(inp: IndexInput, basePtr: Long, dictStride: Long, ord: Int): String {

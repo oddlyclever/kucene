@@ -450,15 +450,23 @@ public enum class SortedSetSelector {
                 override fun advance(target: Int): Int = sortedSet.advance(target)
                 override fun advanceExact(target: Int): Boolean = sortedSet.advanceExact(target)
                 override fun cost(): Long = sortedSet.cost()
-                override fun stringValue(): String {
-                    val vals = sortedSet.stringValues()
-                    return when (selector) {
-                        Min -> vals[0]
-                        Max -> vals[vals.lastIndex]
-                        MiddleMin -> vals[(vals.size - 1) ushr 1]
-                        MiddleMax -> vals[vals.size ushr 1]
+                // Lucene's SortedSetSelector picks one of the document's ascending ordinals.
+                override fun ordValue(): Int {
+                    val n = sortedSet.docValueCount()
+                    val pick = when (selector) {
+                        Min -> 0
+                        Max -> n - 1
+                        MiddleMin -> (n - 1) ushr 1
+                        MiddleMax -> n ushr 1
                     }
+                    var ord = sortedSet.nextOrd()
+                    repeat(pick) { ord = sortedSet.nextOrd() }
+                    return ord.toInt()
                 }
+
+                override fun lookupOrd(ord: Int): ByteArray = sortedSet.lookupOrd(ord.toLong())
+
+                override fun getValueCount(): Int = sortedSet.getValueCount().toInt()
             }
         }
     }

@@ -51,6 +51,8 @@ val hits = index.search(query, topN = 10)
 
 **Wildcard, prefix and range terms are not analyzed, only lowercased,** as in Lucene. `Run*` becomes `run*`, but it is not stemmed.
 
+**Date ranges need a date resolution.** Set `dateResolution` (or `setDateResolution(field, resolution)` on `QueryParser`, `dateResolutionMap` on `StandardQueryParser`) and range bounds written as US short dates (`[1/2/2002 TO 2/28/2002]`) become `DateTools` strings at that resolution, the inclusive upper bound running to the end of its day, exactly as Lucene does under `Locale.US`. Index the field with `DateTools.timeToString` at the same resolution. Without a resolution, bounds stay as typed.
+
 ## What moved, and what it used to be called
 
 This is the first release. The classic parser is `com.oddlyclever.kucene.queryparser.QueryParser`. Its constructor takes the default field, the analyzer and a `DefaultOperator` (`Or`/`And`), not Lucene's `QueryParser.Operator.AND` set through `setDefaultOperator`. Failures throw the unchecked `QueryParseException`, not Lucene's checked `ParseException`. The Lucene-shaped `ParseException` class also exists in the `classic` package for code that ports Lucene's grammar directly.

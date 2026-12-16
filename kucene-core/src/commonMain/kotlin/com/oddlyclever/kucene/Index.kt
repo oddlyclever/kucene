@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.ArraySortedDocValues
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.BinaryDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.BlockImpacts
@@ -848,34 +850,7 @@ private class InMemoryLeafReader(
     override fun sortedDocValues(field: String): SortedDocValues? {
         val values = sortedDocValuesSnapshot[field] ?: return null
         val sortedDocs = values.keys.sorted().toIntArray()
-        return object : SortedDocValues() {
-            private var idx = -1
-            private var curDoc = -1
-
-            override fun docID(): Int = curDoc
-
-            override fun nextDoc(): Int {
-                idx++
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advance(target: Int): Int {
-                if (idx >= sortedDocs.size) return NO_MORE_DOCS
-                idx = lowerBoundInt(sortedDocs, (idx + 1).coerceAtLeast(0), target)
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advanceExact(target: Int): Boolean {
-                val d = if (curDoc < target) advance(target) else curDoc
-                return d == target
-            }
-
-            override fun stringValue(): String = values.getValue(curDoc)
-
-            override fun cost(): Long = sortedDocs.size.toLong()
-        }
+        return ArraySortedDocValues(sortedDocs, sortedDocs.map { values.getValue(it) })
     }
 
     override fun binaryDocValues(field: String): BinaryDocValues? {
@@ -978,36 +953,7 @@ private class InMemoryLeafReader(
     override fun sortedSetDocValues(field: String): SortedSetDocValues? {
         val values = sortedSetSnapshot[field] ?: return null
         val sortedDocs = values.keys.sorted().toIntArray()
-        return object : SortedSetDocValues() {
-            private var idx = -1
-            private var curDoc = -1
-
-            override fun docID(): Int = curDoc
-
-            override fun nextDoc(): Int {
-                idx++
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advance(target: Int): Int {
-                if (idx >= sortedDocs.size) return NO_MORE_DOCS
-                idx = lowerBoundInt(sortedDocs, (idx + 1).coerceAtLeast(0), target)
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advanceExact(target: Int): Boolean {
-                val i = lowerBoundInt(sortedDocs, 0, target)
-                idx = i
-                curDoc = target
-                return i < sortedDocs.size && sortedDocs[i] == target
-            }
-
-            override fun stringValues(): List<String> = values.getValue(curDoc)
-
-            override fun cost(): Long = sortedDocs.size.toLong()
-        }
+        return ArraySortedSetDocValues(sortedDocs, sortedDocs.map { values.getValue(it) })
     }
 
     /**

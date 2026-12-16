@@ -119,6 +119,19 @@ public object Intervals {
      */
     public fun term(term: String, payloadFilter: (ByteArray?) -> Boolean): IntervalsSource = PayloadTermSource(term, payloadFilter)
 
+    /**
+     * Each position of a term [automaton] accepts, like Lucene's `Intervals.multiterm`; [pattern] names the source
+     * in its description.
+     */
+    public fun multiterm(
+        automaton: com.oddlyclever.kucene.store.automaton.Automaton,
+        maxExpansions: Int = DEFAULT_MAX_EXPANSIONS,
+        pattern: String,
+    ): IntervalsSource {
+        val q = AutomatonQuery("", automaton)
+        return MultiTermSource(pattern, maxExpansions) { q.matches(it) }
+    }
+
     /** Each position of a term matching Lucene regular expression [regexp]. */
     public fun regexp(regexp: String, maxExpansions: Int = DEFAULT_MAX_EXPANSIONS): IntervalsSource {
         val q = RegexpQuery("", regexp)

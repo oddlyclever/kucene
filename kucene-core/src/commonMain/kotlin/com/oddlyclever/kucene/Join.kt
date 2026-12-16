@@ -927,13 +927,18 @@ public object BlockJoinSelector {
             override fun advance(target: Int): Int = sortedSet.advance(target)
             override fun advanceExact(target: Int): Boolean = sortedSet.advanceExact(target)
             override fun cost(): Long = sortedSet.cost()
-            override fun stringValue(): String {
-                val vals = sortedSet.stringValues()
-                return when (selection) {
-                    Type.MIN -> vals[0]
-                    Type.MAX -> vals[vals.lastIndex]
-                }
+
+            // Lucene's BlockJoinSelector: the smallest or largest of the document's ordinals.
+            override fun ordValue(): Int {
+                val n = sortedSet.docValueCount()
+                var ord = sortedSet.nextOrd()
+                if (selection == Type.MAX) repeat(n - 1) { ord = sortedSet.nextOrd() }
+                return ord.toInt()
             }
+
+            override fun lookupOrd(ord: Int): ByteArray = sortedSet.lookupOrd(ord.toLong())
+
+            override fun getValueCount(): Int = sortedSet.getValueCount().toInt()
         }
         return wrap(flattened, selection, parents, children, sortMissingLast)
     }
@@ -1152,22 +1157,22 @@ internal object ToParentDocValues {
         children: DocIdSetIterator,
         sortMissingLast: Boolean,
     ): SortedDocValues = object : SortedDocValues(), Accumulator {
-        private var currentValue: String = ""
+        private var currentOrd: Int = -1
         override var childrenWithValuesCount: Int = 0
             private set
         private val driver = Driver(values, parents, children, this)
 
         override fun reset() {
-            currentValue = values.stringValue()
+            currentOrd = values.ordValue()
             childrenWithValuesCount = 1
         }
 
+        // Ordinals order as their values do, so the smallest or largest ordinal is Lucene's selection.
         override fun increment() {
-            val v = values.stringValue()
-            val cmp = compareUnsignedUtf8(v, currentValue)
+            val ord = values.ordValue()
             when (selection) {
-                BlockJoinSelector.Type.MIN -> if (cmp < 0) currentValue = v
-                BlockJoinSelector.Type.MAX -> if (cmp > 0) currentValue = v
+                BlockJoinSelector.Type.MIN -> if (ord < currentOrd) currentOrd = ord
+                BlockJoinSelector.Type.MAX -> if (ord > currentOrd) currentOrd = ord
             }
             childrenWithValuesCount++
         }
@@ -1178,11 +1183,11 @@ internal object ToParentDocValues {
         override fun advanceExact(target: Int): Boolean = driver.advanceExact(target)
         override fun cost(): Long = values.cost()
 
-        override fun stringValue(): String {
-            // Note: when sorting missing children into ordinal space, Kucene represents absent values as missing;
-            // only wrap when non-empty selection exists (matches Lucene ordinal min=-1 / max=MAX_VALUE behavior).
-            return currentValue
-        }
+        override fun ordValue(): Int = currentOrd
+
+        override fun lookupOrd(ord: Int): ByteArray = values.lookupOrd(ord)
+
+        override fun getValueCount(): Int = values.getValueCount()
     }
 }
 

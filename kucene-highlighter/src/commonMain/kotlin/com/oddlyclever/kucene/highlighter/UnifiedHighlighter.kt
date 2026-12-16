@@ -883,6 +883,7 @@ public open class UnifiedHighlighter private constructor(
         mtqPredicates: MutableList<(String) -> Boolean>,
     ) {
         when (query) {
+            is com.oddlyclever.kucene.SpanGapQuery -> Unit
             is SpanTermQuery -> exactTerms.add(query.term)
             is SpanNearQuery -> query.clauses.forEach { collectSpanCriteria(it, exactTerms, mtqPredicates) }
             is SpanOrQuery -> query.clauses.forEach { collectSpanCriteria(it, exactTerms, mtqPredicates) }

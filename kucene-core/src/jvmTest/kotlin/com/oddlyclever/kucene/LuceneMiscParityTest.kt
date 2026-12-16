@@ -1,5 +1,6 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.FieldInfo
@@ -125,27 +126,7 @@ class LuceneMiscParityTest {
                 if (field != tagField) return delegate.sortedSetDocValues(field)
                 val perDoc = docs.mapIndexed { id, d -> id to d.tags.distinct().sorted() }
                     .filter { it.second.isNotEmpty() }.toMap()
-                return object : SortedSetDocValues() {
-                    private var cur = -1
-                    override fun docID(): Int = cur
-                    override fun nextDoc(): Int {
-                        while (++cur < maxDoc) {
-                            if (cur in perDoc) return cur
-                        }
-                        cur = NO_MORE_DOCS
-                        return cur
-                    }
-                    override fun advance(target: Int): Int {
-                        cur = target - 1
-                        return nextDoc()
-                    }
-                    override fun advanceExact(target: Int): Boolean {
-                        cur = target
-                        return cur in perDoc
-                    }
-                    override fun stringValues(): List<String> = perDoc.getValue(cur)
-                    override fun cost(): Long = perDoc.size.toLong()
-                }
+                return perDoc.keys.sorted().toIntArray().let { ids -> ArraySortedSetDocValues(ids, ids.map { perDoc.getValue(it) }) }
             }
 
             override fun close() = delegate.close()

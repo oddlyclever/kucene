@@ -339,7 +339,8 @@ public abstract class NumericDocValues : DocIdSetIterator() {
 }
 
 /**
- * Per-document single string value ordered by document ID.
+ * Per-document single value ordered by document ID, like Lucene's `SortedDocValues`: each document holds an
+ * ordinal into the segment's sorted dictionary of distinct values (ADR-0005).
  */
 public abstract class SortedDocValues : DocIdSetIterator() {
     /**
@@ -347,8 +348,25 @@ public abstract class SortedDocValues : DocIdSetIterator() {
      */
     public abstract fun advanceExact(target: Int): Boolean
 
-    /** String value at the current [docID]. */
-    public abstract fun stringValue(): String
+    /** The ordinal of the current document's value, like Lucene's `SortedDocValues.ordValue`. */
+    public abstract fun ordValue(): Int
+
+    /** The UTF-8 bytes of the value with ordinal [ord], like Lucene's `SortedDocValues.lookupOrd`. */
+    public abstract fun lookupOrd(ord: Int): ByteArray
+
+    /** The number of distinct values, like Lucene's `SortedDocValues.getValueCount`. */
+    public abstract fun getValueCount(): Int
+
+    /** The current document's value as a string: [lookupOrd] of [ordValue], decoded. */
+    public open fun stringValue(): String = lookupOrd(ordValue()).decodeToString()
+
+    /**
+     * The ordinal of [key], or `-insertionPoint - 1` when it is absent, like Lucene's `SortedDocValues.lookupTerm`.
+     */
+    public open fun lookupTerm(key: ByteArray): Int = binarySearchOrds(key, getValueCount(), ::lookupOrd)
+
+    /** The dictionary as a [TermsEnum], in ordinal order, like Lucene's `SortedDocValues.termsEnum`. */
+    public open fun termsEnum(): TermsEnum = OrdinalTermsEnum(getValueCount(), ::lookupOrd)
 }
 
 /**
@@ -378,7 +396,8 @@ public abstract class SortedNumericDocValues : DocIdSetIterator() {
 }
 
 /**
- * Per-document string sets ordered by document ID, like Lucene's `SortedSetDocValues`.
+ * Per-document sets of values ordered by document ID, like Lucene's `SortedSetDocValues`: each document holds
+ * ascending ordinals into the segment's sorted dictionary of distinct values (ADR-0005).
  */
 public abstract class SortedSetDocValues : DocIdSetIterator() {
     /**
@@ -386,8 +405,37 @@ public abstract class SortedSetDocValues : DocIdSetIterator() {
      */
     public abstract fun advanceExact(target: Int): Boolean
 
-    /** The distinct values at the current [docID], in unsigned UTF-8 byte order. */
-    public abstract fun stringValues(): List<String>
+    /** The number of ordinals the current document holds, like Lucene's `SortedSetDocValues.docValueCount`. */
+    public abstract fun docValueCount(): Int
+
+    /**
+     * The current document's next ordinal, ascending, like Lucene's `SortedSetDocValues.nextOrd`; call it
+     * [docValueCount] times per document.
+     */
+    public abstract fun nextOrd(): Long
+
+    /** The UTF-8 bytes of the value with ordinal [ord], like Lucene's `SortedSetDocValues.lookupOrd`. */
+    public abstract fun lookupOrd(ord: Long): ByteArray
+
+    /** The number of distinct values, like Lucene's `SortedSetDocValues.getValueCount`. */
+    public abstract fun getValueCount(): Long
+
+    /**
+     * The current document's values, in ordinal (unsigned UTF-8 byte) order, read through [nextOrd]: call it at
+     * most once per document, instead of reading the ordinals yourself.
+     */
+    public open fun stringValues(): List<String> = List(docValueCount()) { lookupOrd(nextOrd()).decodeToString() }
+
+    /**
+     * The ordinal of [key], or `-insertionPoint - 1` when it is absent, like Lucene's `SortedSetDocValues.lookupTerm`.
+     */
+    public open fun lookupTerm(key: ByteArray): Long {
+        check(getValueCount() <= Int.MAX_VALUE) { "too many values for lookupTerm" }
+        return binarySearchOrds(key, getValueCount().toInt()) { lookupOrd(it.toLong()) }.toLong()
+    }
+
+    /** The dictionary as a [TermsEnum], in ordinal order, like Lucene's `SortedSetDocValues.termsEnum`. */
+    public open fun termsEnum(): TermsEnum = OrdinalTermsEnum(getValueCount().toInt()) { lookupOrd(it.toLong()) }
 }
 
 /**

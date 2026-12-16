@@ -1,5 +1,6 @@
 package com.oddlyclever.kucene.queryparser
 
+import com.oddlyclever.kucene.DateTools
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.BooleanClause
 import com.oddlyclever.kucene.BooleanQuery
@@ -97,6 +98,15 @@ public open class StandardQueryParser(
      * `StandardQueryParser.setMultiTermRewriteMethod`. `null`, the default, keeps Lucene's constant-score rewrite.
      */
     public var multiTermRewriteMethod: MultiTermRewrite? = null
+
+    /**
+     * The resolution term-range bounds that read as dates (US short dates, `M/d/yy`, in UTC) are converted at, like
+     * Lucene's `StandardQueryParser.setDateResolution`. `null`, the default, leaves bounds as typed.
+     */
+    public var dateResolution: DateTools.Resolution? = null
+
+    /** Per-field date resolutions, overriding [dateResolution], like Lucene's `setDateResolutionMap`. */
+    public var dateResolutionMap: Map<String, DateTools.Resolution> = emptyMap()
 
     /** [query] scored with [multiTermRewriteMethod], when one is set. */
     private fun withRewrite(query: Query): Query = multiTermRewriteMethod?.let { MultiTermScoringQuery(query, it) } ?: query
@@ -1145,9 +1155,24 @@ public open class StandardQueryParser(
         if (pts != null) {
             return buildPointRangeQuery(field, node, pts.type)
         }
-        val fold = analyzerFoldsCase(analyzer, field)
-        val lo = node.lower?.let { if (fold) lowercaseLikeLucene(it) else it }
-        val hi = node.upper?.let { if (fold) lowercaseLikeLucene(it) else it }
+        // As Lucene's TermRangeQueryNodeProcessor: both bounds convert as dates, or, from the first that is not a
+        // date (or with no resolution), both bounds as they then stand are normalized instead.
+        var lo = node.lower
+        var hi = node.upper
+        val resolution = dateResolutionMap[field] ?: dateResolution
+        val converted = run {
+            if (resolution == null) return@run false
+            lo?.takeIf { it.isNotEmpty() }?.let { lo = DateTools.timeToString(parseUsShortDate(it, 0L) ?: return@run false, resolution) }
+            hi?.takeIf { it.isNotEmpty() }?.let {
+                val d = parseUsShortDate(it, 0L) ?: return@run false
+                hi = DateTools.timeToString(if (node.includeUpper) d + 86_400_000L - 1 else d, resolution)
+            }
+            true
+        }
+        if (!converted && analyzerFoldsCase(analyzer, field)) {
+            lo = lo?.let(::lowercaseLikeLucene)
+            hi = hi?.let(::lowercaseLikeLucene)
+        }
         return withRewrite(TermRangeQuery(field, lo, hi, node.includeLower, node.includeUpper))
     }
 

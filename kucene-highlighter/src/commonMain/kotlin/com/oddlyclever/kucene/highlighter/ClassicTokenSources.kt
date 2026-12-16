@@ -410,6 +410,7 @@ public open class WeightedSpanTermExtractor(
      * must be rewritten before extracting literal span terms.
      */
     protected open fun mustRewriteQuery(spanQuery: SpanQuery): Boolean = when (spanQuery) {
+        is com.oddlyclever.kucene.SpanGapQuery -> false
         is SpanMultiTermQueryWrapper -> true
         is FieldMaskingSpanQuery -> mustRewriteQuery(spanQuery.maskedQuery)
         is SpanFirstQuery -> mustRewriteQuery(spanQuery.match)
@@ -428,6 +429,7 @@ public open class WeightedSpanTermExtractor(
     /** Collects every field referenced anywhere within [spanQuery] into [fieldNames]. */
     protected open fun collectSpanQueryFields(spanQuery: SpanQuery, fieldNames: MutableSet<String>) {
         when (spanQuery) {
+            is com.oddlyclever.kucene.SpanGapQuery -> Unit
             is SpanTermQuery -> fieldNames.add(spanQuery.field)
             is SpanMultiTermQueryWrapper -> fieldNames.add(spanQuery.field)
             is FieldMaskingSpanQuery -> collectSpanQueryFields(spanQuery.maskedQuery, fieldNames)

@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene.compat.lucene.codecs
 
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
+import com.oddlyclever.kucene.store.index.ArraySortedDocValues
 import com.oddlyclever.kucene.compat.lucene.BkdConfig
 import com.oddlyclever.kucene.compat.lucene.IndexFileNames
 import com.oddlyclever.kucene.compat.lucene.NumericPointUtils
@@ -328,15 +330,7 @@ class SimpleTextCodecTest {
                 override fun advanceExact(target: Int) = (target % 4 != 0).also { d = target }
                 override fun binaryValue(): ByteArray = "b\n$d\\x".encodeToByteArray()
             }
-            override fun getSorted(field: FieldInfo): SortedDocValues? = object : SortedDocValues() {
-                private var d = -1
-                override fun docID() = d
-                override fun cost() = maxDoc.toLong()
-                override fun nextDoc() = if (++d < maxDoc) d else NO_MORE_DOCS.also { d = it }
-                override fun advance(target: Int) = slowAdvance(target)
-                override fun advanceExact(target: Int) = true.also { d = target }
-                override fun stringValue(): String = "val_${d % 3}"
-            }
+            override fun getSorted(field: FieldInfo): SortedDocValues? = ArraySortedDocValues(IntArray(maxDoc) { it }, List(maxDoc) { "val_${it % 3}" })
             override fun getSortedNumeric(field: FieldInfo): SortedNumericDocValues? = object : SortedNumericDocValues() {
                 private var d = -1
                 override fun docID() = d
@@ -351,20 +345,7 @@ class SimpleTextCodecTest {
                 override fun advanceExact(target: Int) = (target % 3 != 0).also { d = target }
                 override fun longValues(): LongArray = longArrayOf(-10L + d, d * 2L)
             }
-            override fun getSortedSet(field: FieldInfo): SortedSetDocValues? = object : SortedSetDocValues() {
-                private var d = -1
-                override fun docID() = d
-                override fun cost() = maxDoc.toLong()
-                override fun nextDoc(): Int {
-                    while (++d < maxDoc) {
-                        if (d % 2 == 0) return d
-                    }
-                    d = NO_MORE_DOCS; return d
-                }
-                override fun advance(target: Int) = slowAdvance(target)
-                override fun advanceExact(target: Int) = (target % 2 == 0).also { d = target }
-                override fun stringValues(): List<String> = listOf("a_${d % 5}", "z_${d % 3}")
-            }
+            override fun getSortedSet(field: FieldInfo): SortedSetDocValues? = (0 until maxDoc).filter { it % 2 == 0 }.toIntArray().let { docs -> ArraySortedSetDocValues(docs, docs.map { listOf("a_${it % 5}", "z_${it % 3}") }) }
             override fun checkIntegrity() {}
             override fun close() {}
         }

@@ -177,6 +177,33 @@ public abstract class IndexReader : AutoCloseable {
     public open val numDocs: Int
         get() = leaves().sumOf { it.reader.numDocs }
 
+    /** Deleted documents across all leaves, like Lucene's `IndexReader.numDeletedDocs`. */
+    public fun numDeletedDocs(): Int = maxDoc - numDocs
+
+    /** Whether any document is deleted, like Lucene's `IndexReader.hasDeletions`. */
+    public fun hasDeletions(): Boolean = numDeletedDocs() > 0
+
+    /** Documents containing [term] in [field], deleted ones included, like Lucene's `IndexReader.docFreq`. */
+    public fun docFreq(field: String, term: String): Int = leaves().sumOf { ctx ->
+        val te = ctx.reader.terms(field)?.iterator()
+        if (te != null && te.seekExact(term)) te.docFreq() else 0
+    }
+
+    /** Occurrences of [term] in [field], like Lucene's `IndexReader.totalTermFreq`. */
+    public fun totalTermFreq(field: String, term: String): Long = leaves().sumOf { ctx ->
+        val te = ctx.reader.terms(field)?.iterator()
+        if (te != null && te.seekExact(term)) te.totalTermFreq() else 0L
+    }
+
+    /** Documents with at least one term in [field], like Lucene's `IndexReader.getDocCount`. */
+    public fun getDocCount(field: String): Int = leaves().sumOf { it.reader.terms(field)?.docCount() ?: 0 }
+
+    /** Sum of every term's document frequency in [field], like Lucene's `IndexReader.getSumDocFreq`. */
+    public fun getSumDocFreq(field: String): Long = leaves().sumOf { it.reader.terms(field)?.sumDocFreq() ?: 0L }
+
+    /** Sum of every term's total frequency in [field], like Lucene's `IndexReader.getSumTotalTermFreq`. */
+    public fun getSumTotalTermFreq(field: String): Long = leaves().sumOf { it.reader.terms(field)?.sumTotalTermFreq() ?: 0L }
+
     /** Returns a [StoredFields] reader addressing global document IDs across all leaves. */
     public open fun storedFields(): StoredFields {
         val leafList = leaves()

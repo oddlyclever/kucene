@@ -1,5 +1,6 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.DocValuesType
@@ -224,26 +225,7 @@ class FacetsTest {
 
         override fun sortedSetDocValues(field: String): SortedSetDocValues? {
             if (field != FacetsConfig.DEFAULT_INDEX_FIELD_NAME) return null
-            return object : SortedSetDocValues() {
-                private var doc = -1
-                override fun docID(): Int = doc
-                override fun nextDoc(): Int {
-                    doc++
-                    while (doc < docs.size && encodedPerDoc[doc].isEmpty()) doc++
-                    if (doc >= docs.size) doc = NO_MORE_DOCS
-                    return doc
-                }
-                override fun advance(target: Int): Int {
-                    doc = target - 1
-                    return nextDoc()
-                }
-                override fun advanceExact(target: Int): Boolean {
-                    doc = target
-                    return target in docs.indices && encodedPerDoc[target].isNotEmpty()
-                }
-                override fun stringValues(): List<String> = encodedPerDoc[doc]
-                override fun cost(): Long = docs.size.toLong()
-            }
+            return docs.indices.filter { encodedPerDoc[it].isNotEmpty() }.toIntArray().let { ids -> ArraySortedSetDocValues(ids, ids.map { encodedPerDoc[it] }) }
         }
     }
 

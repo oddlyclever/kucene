@@ -65,6 +65,14 @@ class SearchApiGapsTest {
     }
 
     @Test
+    fun intervalsMultitermMatchesLikeTheEquivalentRegexp() {
+        val automaton = com.oddlyclever.kucene.store.automaton.RegExp("f.x").toAutomaton()
+        val viaAutomaton = IntervalQuery("body", Intervals.multiterm(automaton, pattern = "f.x"))
+        val viaRegexp = IntervalQuery("body", Intervals.regexp("f.x"))
+        assertEquals(searcher.search(viaRegexp, 10).scoreDocs, searcher.search(viaAutomaton, 10).scoreDocs)
+    }
+
+    @Test
     fun booleanClausePredicates() {
         val q = TermQuery("body", "fox")
         assertTrue(BooleanClause(q, Occur.Must).let { it.isRequired() && it.isScoring() && !it.isProhibited() })

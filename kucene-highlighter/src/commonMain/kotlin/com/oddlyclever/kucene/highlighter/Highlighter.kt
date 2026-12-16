@@ -584,6 +584,7 @@ internal fun collectQueryMatchedTokens(
 
 private fun collectSpanTerms(query: SpanQuery, out: MutableSet<String>) {
     when (query) {
+        is com.oddlyclever.kucene.SpanGapQuery -> Unit
         is com.oddlyclever.kucene.SpanTermQuery -> out.add(query.term)
         is com.oddlyclever.kucene.SpanNearQuery -> query.clauses.forEach { collectSpanTerms(it, out) }
         is com.oddlyclever.kucene.SpanOrQuery -> query.clauses.forEach { collectSpanTerms(it, out) }

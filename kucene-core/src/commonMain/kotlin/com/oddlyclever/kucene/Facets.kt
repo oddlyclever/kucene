@@ -427,6 +427,34 @@ public class LongRange(
     }
 
     override fun toString(): String = "LongRange($label: $min to $max)"
+
+    public companion object {
+        /** Matches indexed `LongRange` fields intersecting `[min, max]`, matching Lucene's `LongRange.newIntersectsQuery`. */
+        public fun newIntersectsQuery(field: String, min: LongArray, max: LongArray): RangeFieldQuery =
+            RangeFieldQuery.longs(field, min, max, RangeRelation.Intersects)
+
+        /** Matches indexed `LongRange` fields completely containing `[min, max]`, matching Lucene's `LongRange.newContainsQuery`. */
+        public fun newContainsQuery(field: String, min: LongArray, max: LongArray): RangeFieldQuery =
+            RangeFieldQuery.longs(field, min, max, RangeRelation.Contains)
+
+        /** Matches indexed `LongRange` fields completely within `[min, max]`, matching Lucene's `LongRange.newWithinQuery`. */
+        public fun newWithinQuery(field: String, min: LongArray, max: LongArray): RangeFieldQuery =
+            RangeFieldQuery.longs(field, min, max, RangeRelation.Within)
+
+        /** Matches indexed `LongRange` fields crossing `[min, max]`, matching Lucene's `LongRange.newCrossesQuery`. */
+        public fun newCrossesQuery(field: String, min: LongArray, max: LongArray): RangeFieldQuery =
+            RangeFieldQuery.longs(field, min, max, RangeRelation.Crosses)
+
+        /** Validates and encodes `[min, max]` bounds, matching Lucene's `LongRange.verifyAndEncode`. */
+        public fun verifyAndEncode(min: LongArray, max: LongArray): ByteArray = RangeEncoding.longs(min, max)
+
+        /** Validates and writes encoded `[min, max]` bounds into [bytes], matching Lucene's `LongRange.verifyAndEncode`. */
+        public fun verifyAndEncode(min: LongArray, max: LongArray, bytes: ByteArray) {
+            val encoded = RangeEncoding.longs(min, max)
+            require(bytes.size == encoded.size) { "bytes length must be ${encoded.size}, got ${bytes.size}" }
+            encoded.copyInto(bytes)
+        }
+    }
 }
 
 /**
@@ -527,6 +555,34 @@ public class DoubleRange(
     }
 
     override fun toString(): String = "DoubleRange($label: $min to $max)"
+
+    public companion object {
+        /** Matches indexed `DoubleRange` fields intersecting `[min, max]`, matching Lucene's `DoubleRange.newIntersectsQuery`. */
+        public fun newIntersectsQuery(field: String, min: DoubleArray, max: DoubleArray): RangeFieldQuery =
+            RangeFieldQuery.doubles(field, min, max, RangeRelation.Intersects)
+
+        /** Matches indexed `DoubleRange` fields completely containing `[min, max]`, matching Lucene's `DoubleRange.newContainsQuery`. */
+        public fun newContainsQuery(field: String, min: DoubleArray, max: DoubleArray): RangeFieldQuery =
+            RangeFieldQuery.doubles(field, min, max, RangeRelation.Contains)
+
+        /** Matches indexed `DoubleRange` fields completely within `[min, max]`, matching Lucene's `DoubleRange.newWithinQuery`. */
+        public fun newWithinQuery(field: String, min: DoubleArray, max: DoubleArray): RangeFieldQuery =
+            RangeFieldQuery.doubles(field, min, max, RangeRelation.Within)
+
+        /** Matches indexed `DoubleRange` fields crossing `[min, max]`, matching Lucene's `DoubleRange.newCrossesQuery`. */
+        public fun newCrossesQuery(field: String, min: DoubleArray, max: DoubleArray): RangeFieldQuery =
+            RangeFieldQuery.doubles(field, min, max, RangeRelation.Crosses)
+
+        /** Validates and encodes `[min, max]` bounds, matching Lucene's `DoubleRange.verifyAndEncode`. */
+        public fun verifyAndEncode(min: DoubleArray, max: DoubleArray): ByteArray = RangeEncoding.doubles(min, max)
+
+        /** Validates and writes encoded `[min, max]` bounds into [bytes], matching Lucene's `DoubleRange.verifyAndEncode`. */
+        public fun verifyAndEncode(min: DoubleArray, max: DoubleArray, bytes: ByteArray) {
+            val encoded = RangeEncoding.doubles(min, max)
+            require(bytes.size == encoded.size) { "bytes length must be ${encoded.size}, got ${bytes.size}" }
+            encoded.copyInto(bytes)
+        }
+    }
 }
 
 internal fun doubleToSortableLong(value: Double): Long {
@@ -1780,6 +1836,25 @@ public class DefaultSortedSetDocValuesReaderState(
             override fun cost(): Long = leaves.sumOf { it.reader.maxDoc.toLong() }
 
             override fun stringValues(): List<String> = currentValues
+
+            // Global ordinals are positions in this state's sorted dictionary of every segment's values.
+            private val termIndex: Map<String, Long> by lazy { terms.withIndex().associate { (i, t) -> t to i.toLong() } }
+            private var nextIndex = 0
+            private var ordsDoc = -1
+
+            override fun docValueCount(): Int = currentValues.size
+
+            override fun nextOrd(): Long {
+                if (ordsDoc != currentGlobalDoc) {
+                    ordsDoc = currentGlobalDoc
+                    nextIndex = 0
+                }
+                return termIndex.getValue(currentValues[nextIndex++])
+            }
+
+            override fun lookupOrd(ord: Long): ByteArray = terms[ord.toInt()].encodeToByteArray()
+
+            override fun getValueCount(): Long = terms.size.toLong()
         }
     }
 

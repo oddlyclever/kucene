@@ -224,6 +224,7 @@ public object MultiTermHighlighting {
         out: MutableList<LabelledCharArrayMatcher>,
     ) {
         when (query) {
+            is com.oddlyclever.kucene.SpanGapQuery -> Unit
             is SpanMultiTermQueryWrapper -> if (fieldMatcher(query.field)) matcherForQuery(query.query)?.let(out::add)
             is SpanNearQuery -> for (c in query.clauses) walkSpan(c, fieldMatcher, out)
             is SpanOrQuery -> for (c in query.clauses) walkSpan(c, fieldMatcher, out)
@@ -392,6 +393,7 @@ public open class PhraseHelper(
     }
 
     private fun hasMultiTermSpan(sq: SpanQuery): Boolean = when (sq) {
+        is com.oddlyclever.kucene.SpanGapQuery -> false
         is SpanMultiTermQueryWrapper -> true
         is FieldMaskingSpanQuery -> hasMultiTermSpan(sq.maskedQuery)
         is SpanFirstQuery -> hasMultiTermSpan(sq.match)
@@ -593,6 +595,7 @@ public open class MemoryIndexOffsetStrategy(
     private companion object {
         private fun collectSpanTerms(sq: SpanQuery, out: MutableList<String>) {
             when (sq) {
+                is com.oddlyclever.kucene.SpanGapQuery -> Unit
                 is SpanTermQuery -> out.add(sq.term)
                 is SpanNearQuery -> sq.clauses.forEach { collectSpanTerms(it, out) }
                 is SpanOrQuery -> sq.clauses.forEach { collectSpanTerms(it, out) }

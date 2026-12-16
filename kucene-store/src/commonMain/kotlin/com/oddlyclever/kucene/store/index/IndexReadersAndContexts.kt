@@ -205,14 +205,6 @@ public abstract class BaseCompositeReader<R : IndexReader>(
     /** Returns the starting global docBase for child reader [readerIndex]. */
     protected fun readerBase(readerIndex: Int): Int = starts[readerIndex]
 
-    /** Returns total document frequency across all leaf readers for `(field, term)`. */
-    public open fun docFreq(field: String, term: String): Int =
-        leaves().sumOf { it.reader.terms(field)?.iterator()?.let { te -> if (te.seekExact(term)) te.docFreq() else 0 } ?: 0 }
-
-    /** Returns total term frequency across all leaf readers for `(field, term)`. */
-    public open fun totalTermFreq(field: String, term: String): Long =
-        leaves().sumOf { it.reader.terms(field)?.iterator()?.let { te -> if (te.seekExact(term)) te.totalTermFreq() else 0L } ?: 0L }
-
     override fun close() {
         var firstError: Throwable? = null
         for (sub in subReaders) {

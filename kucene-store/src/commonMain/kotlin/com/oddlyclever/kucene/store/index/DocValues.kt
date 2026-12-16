@@ -53,7 +53,9 @@ public object DocValues {
             return false
         }
         override fun cost(): Long = 0L
-        override fun stringValue(): String = throw NoSuchElementException("emptySorted has no values")
+        override fun ordValue(): Int = throw NoSuchElementException("emptySorted has no values")
+        override fun lookupOrd(ord: Int): ByteArray = throw IndexOutOfBoundsException("emptySorted has no values")
+        override fun getValueCount(): Int = 0
     }
 
     /** Returns an empty [SortedNumericDocValues] yielding no documents. */
@@ -87,7 +89,10 @@ public object DocValues {
             return false
         }
         override fun cost(): Long = 0L
-        override fun stringValues(): List<String> = emptyList()
+        override fun docValueCount(): Int = 0
+        override fun nextOrd(): Long = throw NoSuchElementException("emptySortedSet has no values")
+        override fun lookupOrd(ord: Long): ByteArray = throw IndexOutOfBoundsException("emptySortedSet has no values")
+        override fun getValueCount(): Long = 0
     }
 
     private class SingletonSortedSetDocValues(
@@ -98,7 +103,10 @@ public object DocValues {
         override fun advance(target: Int): Int = delegate.advance(target)
         override fun advanceExact(target: Int): Boolean = delegate.advanceExact(target)
         override fun cost(): Long = delegate.cost()
-        override fun stringValues(): List<String> = listOf(delegate.stringValue())
+        override fun docValueCount(): Int = 1
+        override fun nextOrd(): Long = delegate.ordValue().toLong()
+        override fun lookupOrd(ord: Long): ByteArray = delegate.lookupOrd(ord.toInt())
+        override fun getValueCount(): Long = delegate.getValueCount().toLong()
     }
 
     private class SingletonSortedNumericDocValues(
