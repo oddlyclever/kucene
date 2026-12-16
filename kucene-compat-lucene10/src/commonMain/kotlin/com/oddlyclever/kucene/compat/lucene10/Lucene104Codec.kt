@@ -175,13 +175,25 @@ public object Lucene104Codec {
      */
     public val OLDER_READABLE: Set<String> = setOf("Lucene100", "Lucene101", "Lucene912", "Lucene99")
 
-    /** Segment info reader for codecs this module reads. */
+    /** Segment info reader for codecs this module reads, including the Lucene 8.x codecs in [LUCENE8_READABLE]. */
     public val segmentInfoReader: SegmentInfoReader = SegmentInfoReader { dir, codecName, name, id ->
-        if (codecName !in READABLE && codecName !in OLDER_READABLE) {
-            throw CorruptIndexException("Codec $codecName is not supported by the Lucene 10 module")
+        when (codecName) {
+            "Lucene80", "Lucene84" -> com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene70SegmentInfoFormat.read(dir, name, id)
+            "Lucene86", "Lucene87" -> com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene86SegmentInfoFormat.read(dir, name, id)
+            else -> {
+                if (codecName !in READABLE && codecName !in OLDER_READABLE) {
+                    throw CorruptIndexException("Codec $codecName is not supported by the Lucene 10 module")
+                }
+                Lucene99SegmentInfoFormat.read(dir, name, id)
+            }
         }
-        Lucene99SegmentInfoFormat.read(dir, name, id)
     }
+
+    /**
+     * Lucene 8.x codecs this module reads, read-only, when an index is opened with a minimum supported major
+     * version of 8 (`Lucene10IndexReader.open(dir, 8)`), as Lucene 10.6's `lucene-backward-codecs` does.
+     */
+    public val LUCENE8_READABLE: Set<String> = setOf("Lucene80", "Lucene84", "Lucene86", "Lucene87")
 
     /**
      * Writes [data] as segment [name] (with a fresh random id) and returns its commit entry, to add to a

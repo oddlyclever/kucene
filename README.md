@@ -45,6 +45,7 @@ All modules share the group `com.oddlyclever`. [docs/modules.md](docs/modules.md
 | `kucene-vectors` | Vector similarity, quantization and HNSW nearest-neighbour search. |
 | `kucene-spatial3d` | 3D ellipsoidal geo shapes and queries. |
 | `kucene-spatial-extras` | 2D and temporal spatial strategies, prefix trees, bounding-box and point-vector indexing, heatmaps and Geo3D shape adapters. |
+| `kucene-replicator` | Near-real-time replication of a Lucene-format index from a primary writer to replicas. |
 | `kucene-compat-lucene` | The Lucene file formats shared by Lucene 9 and 10, read and written byte-compatibly, plus alternate codecs. |
 | `kucene-compat-lucene10` | Reading and writing Apache Lucene 10 indexes. |
 | `kucene-compat-lucene9` | Reading and writing Apache Lucene 9.12 indexes. |

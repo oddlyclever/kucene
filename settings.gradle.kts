@@ -37,3 +37,4 @@ include(":kucene-suggest")     // prefix, fuzzy, and infix autocomplete suggeste
 include(":kucene-spatial3d")   // 3D ellipsoidal Geo3D geometry and point search
 include(":kucene-spatial-extras") // Spatial4j shape model, prefix trees, bbox, and composite strategies
 include(":kucene-analysis-opennlp") // OpenNLP sentence detection, tokenization, POS tagging, chunking, lemmatization, and NER
+include(":kucene-replicator") // near-real-time segment replication from a primary to replicas

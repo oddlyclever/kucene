@@ -56,6 +56,9 @@ import com.oddlyclever.kucene.store.index.VectorSimilarityKind as StoreSimilarit
  * Point ranges answer for one-dimensional `IntPoint`, `LongPoint`, and `DoublePoint` fields.
  */
 public class Lucene10LeafReader internal constructor(private val segment: Lucene10SegmentReader) : LeafReader() {
+    /** The segment this reader reads, like Lucene's `SegmentReader.getSegmentInfo`. */
+    public fun getSegmentInfo(): com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo = segment.commit
+
     private val termsCache = HashMap<String, Terms?>()
     private val vectorsCache = HashMap<String, FloatVectorValues?>()
     private val byteVectorsCache = HashMap<String, ByteVectorValues?>()
@@ -310,19 +313,30 @@ public class Lucene10LeafReader internal constructor(private val segment: Lucene
 }
 
 /** Opens [Lucene10IndexReader]'s segments as a kucene-store [IndexReader]; closing it closes the segments. */
-public fun Lucene10IndexReader.asStoreReader(): IndexReader {
-    val leaves = ArrayList<LeafReaderContext>()
-    var base = 0
-    for ((ord, seg) in segments.withIndex()) {
-        leaves += LeafReaderContext(Lucene10LeafReader(seg), ord, base)
-        base += seg.maxDoc
-    }
-    val owner = this
-    return object : IndexReader() {
-        override fun leaves(): List<LeafReaderContext> = leaves
+public fun Lucene10IndexReader.asStoreReader(): Lucene10StoreReader = Lucene10StoreReader(this)
 
-        override fun doClose() = owner.close()
+/**
+ * A [Lucene10IndexReader] as a store [IndexReader], for searching with core's `IndexSearcher`. Like Lucene's
+ * `StandardDirectoryReader`, it exposes the commit point it reads ([getSegmentInfos], [getVersion]).
+ */
+public class Lucene10StoreReader internal constructor(public val lucene10Reader: Lucene10IndexReader) : IndexReader() {
+    private val leafContexts: List<LeafReaderContext> = buildList {
+        var base = 0
+        for ((ord, seg) in lucene10Reader.segments.withIndex()) {
+            add(LeafReaderContext(Lucene10LeafReader(seg), ord, base))
+            base += seg.maxDoc
+        }
     }
+
+    override fun leaves(): List<LeafReaderContext> = leafContexts
+
+    /** The segment infos this reader reads, like Lucene's `StandardDirectoryReader.getSegmentInfos`. */
+    public fun getSegmentInfos(): com.oddlyclever.kucene.compat.lucene.SegmentInfos = lucene10Reader.commit
+
+    /** The version of the index this reader reads, like Lucene's `DirectoryReader.getVersion`. */
+    public fun getVersion(): Long = lucene10Reader.commit.version
+
+    override fun doClose(): Unit = lucene10Reader.close()
 }
 
 /** A Lucene 10.3+ field's terms decoded into memory, in unsigned byte order. */

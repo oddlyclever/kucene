@@ -276,6 +276,14 @@ public class SegmentInfos(
         return finishCommit(dir)
     }
 
+    /**
+     * Writes these infos, as a `segments_N` file of the current [generation] would hold them, to [out], like Lucene's
+     * `SegmentInfos.write(IndexOutput)`.
+     */
+    public fun write(out: com.oddlyclever.kucene.store.IndexOutput) {
+        write(out, VERSION_10_6, LuceneVersion.LUCENE_10_6_0, generation)
+    }
+
     private fun write(out: com.oddlyclever.kucene.store.IndexOutput, format: Int, writerVersion: LuceneVersion, gen: Long) {
         CodecUtil.writeIndexHeader(out, CODEC_NAME, format, IndexFileNames.randomId(), gen.toString(36))
         out.writeVInt(writerVersion.major)
@@ -346,6 +354,9 @@ public class SegmentInfos(
         /** Commit format written by Lucene 10.6, adding per-field doc-values overlays. */
         public const val VERSION_10_6: Int = 11
 
+        /** Lucene's `IndexWriter.MAX_DOCS`: the most documents an index may hold. */
+        public const val MAX_DOCS: Int = Int.MAX_VALUE - 128
+
         private var diagnosticStream: InfoStream = InfoStream.getDefault()
 
         /** Returns the diagnostic [InfoStream] used when reading commits. */
@@ -384,19 +395,28 @@ public class SegmentInfos(
          *
          * @throws FileNotFoundStoreException if the directory holds no commit.
          */
-        public fun readLatestCommit(dir: Directory, segmentInfoReader: SegmentInfoReader, maxFormat: Int = VERSION_10_6): SegmentInfos {
+        public fun readLatestCommit(
+            dir: Directory,
+            segmentInfoReader: SegmentInfoReader,
+            maxFormat: Int = VERSION_10_6,
+            minSupportedMajorVersion: Int? = null,
+        ): SegmentInfos {
             val generation = lastCommitGeneration(dir.listAll())
             if (generation == -1L) throw FileNotFoundStoreException("no segments_N file found in $dir")
             val fileName = IndexFileNames.fileNameFromGeneration(IndexFileNames.SEGMENTS, "", generation)!!
-            return readCommit(dir, fileName, segmentInfoReader, maxFormat)
+            return readCommit(dir, fileName, segmentInfoReader, maxFormat, minSupportedMajorVersion)
         }
 
         /**
          * Reads the commit in [fileName], resolving each segment's `.si` through [segmentInfoReader].
-         * Formats above [maxFormat] are rejected, so a Lucene 9 reader can refuse a 10.6 commit.
+         * Formats above [maxFormat] are rejected, so a Lucene 9 reader can refuse a 10.6 commit. With a
+         * [minSupportedMajorVersion], a segment whose oldest contributing Lucene major version is below it is
+         * refused, as Lucene's `SegmentInfos.readCommit(Directory, String, int)` does; `null` skips that check.
          *
-         * @throws CorruptIndexException if the file or a segment info is damaged or inconsistent.
-         * @throws IndexFormatTooOldException if the commit predates Lucene 8.0.
+         * @throws CorruptIndexException if the file or a segment info is damaged or inconsistent, or the
+         *   segments hold more documents than an index may.
+         * @throws IndexFormatTooOldException if the commit predates Lucene 7.4, or a segment derives from a
+         *   major version below [minSupportedMajorVersion].
          * @throws IndexFormatTooNewException if the commit format is above [maxFormat].
          */
         public fun readCommit(
@@ -404,12 +424,29 @@ public class SegmentInfos(
             fileName: String,
             segmentInfoReader: SegmentInfoReader,
             maxFormat: Int = VERSION_10_6,
+            minSupportedMajorVersion: Int? = null,
         ): SegmentInfos {
             val generation = generationFromSegmentsFileName(fileName)
-            dir.openChecksumInput(fileName).use { input ->
+            return dir.openChecksumInput(fileName).use { input -> readCommit(dir, input, generation, segmentInfoReader, maxFormat, minSupportedMajorVersion) }
+        }
+
+        /**
+         * Reads a commit of [generation] from [input], whose segments live in [dir], like Lucene's
+         * `SegmentInfos.readCommit(Directory, ChecksumIndexInput, long)`; near-real-time replication reads infos
+         * sent over the wire this way. [minSupportedMajorVersion] is checked as in the file-name overload.
+         */
+        public fun readCommit(
+            dir: Directory,
+            input: ChecksumIndexInput,
+            generation: Long,
+            segmentInfoReader: SegmentInfoReader,
+            maxFormat: Int = VERSION_10_6,
+            minSupportedMajorVersion: Int? = null,
+        ): SegmentInfos {
+            run {
                 val magic = input.readBEInt()
                 if (magic != CodecUtil.CODEC_MAGIC) {
-                    throw IndexFormatTooOldException("$fileName has no codec header: magic=$magic; the index predates Lucene 4")
+                    throw IndexFormatTooOldException("segments_${generation.toString(36)} has no codec header: magic=$magic; the index predates Lucene 4")
                 }
                 val format = CodecUtil.checkHeaderNoMagic(input, CODEC_NAME, VERSION_74, maxFormat)
                 val id = ByteArray(CodecUtil.ID_LENGTH)
@@ -425,13 +462,14 @@ public class SegmentInfos(
                 infos.generation = generation
                 infos.lastGenerationValue = generation
                 infos.luceneVersion = luceneVersion
-                parse(dir, input, infos, format, segmentInfoReader)
+                parse(dir, input, infos, format, segmentInfoReader, minSupportedMajorVersion)
                 CodecUtil.checkFooter(input)
                 return infos
             }
         }
 
-        private fun parse(dir: Directory, input: ChecksumIndexInput, infos: SegmentInfos, format: Int, reader: SegmentInfoReader) {
+        private fun parse(dir: Directory, input: ChecksumIndexInput, infos: SegmentInfos, format: Int, reader: SegmentInfoReader, minSupportedMajorVersion: Int?) {
+            var totalDocs = 0L
             infos.version = input.readBELong()
             infos.counter = input.readVLong()
             val numSegments = input.readBEInt()
@@ -444,13 +482,17 @@ public class SegmentInfos(
                 input.readBytes(segmentId, 0, segmentId.size)
                 val codecName = input.readString()
                 val info = reader.read(dir, codecName, segName, segmentId).copy(codecName = codecName)
+                totalDocs += info.maxDoc
                 val delGen = input.readBELong()
                 val delCount = input.readBEInt()
                 if (delCount < 0 || delCount > info.maxDoc) throw CorruptIndexException("invalid deletion count: $delCount vs maxDoc=${info.maxDoc}")
                 val fieldInfosGen = input.readBELong()
                 val dvGen = input.readBELong()
                 val softDelCount = input.readBEInt()
-                if (softDelCount < 0 || softDelCount + delCount > info.maxDoc) {
+                if (softDelCount < 0 || softDelCount > info.maxDoc) {
+                    throw CorruptIndexException("invalid deletion count: $softDelCount vs maxDoc=${info.maxDoc}")
+                }
+                if (softDelCount + delCount > info.maxDoc) {
                     throw CorruptIndexException("invalid deletion count: ${softDelCount + delCount} vs maxDoc=${info.maxDoc}")
                 }
                 val sciId = if (format > VERSION_74) {
@@ -487,11 +529,26 @@ public class SegmentInfos(
                 if (infos.indexCreatedVersionMajor >= 7 && info.minVersion == null) {
                     throw CorruptIndexException("segments infos must record minVersion with indexCreatedVersionMajor=${infos.indexCreatedVersionMajor}")
                 }
+                if (minSupportedMajorVersion != null) {
+                    val minVersion = info.minVersion
+                    if (minVersion == null || minVersion.major < minSupportedMajorVersion) {
+                        val found = minVersion?.major ?: infos.indexCreatedVersionMajor
+                        throw IndexFormatTooOldException(
+                            "Index has segments derived from Lucene version $found.x and is not supported by Lucene " +
+                                "${LuceneVersion.LUCENE_10_6_0}. This Lucene version only supports indexes with major version " +
+                                "$minSupportedMajorVersion or later (found: $found, minimum supported: $minSupportedMajorVersion). " +
+                                "To resolve this issue re-index your data using Lucene $minSupportedMajorVersion.x or later.",
+                        )
+                    }
+                }
                 infos.segments.add(
                     SegmentCommitInfo(info, delCount, softDelCount, delGen, fieldInfosGen, dvGen, sciId, fieldInfosFiles, dvUpdateFiles, overlays),
                 )
             }
             infos.userData = input.readMapOfStrings()
+            if (totalDocs > MAX_DOCS) {
+                throw CorruptIndexException("Too many documents: an index cannot exceed $MAX_DOCS but readers have total maxDoc=$totalDocs")
+            }
         }
     }
 }

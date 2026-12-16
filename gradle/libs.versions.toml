@@ -45,6 +45,7 @@ lucene-join = { module = "org.apache.lucene:lucene-join", version.ref = "lucene"
 lucene-expressions = { module = "org.apache.lucene:lucene-expressions", version.ref = "lucene" }
 lucene-sandbox = { module = "org.apache.lucene:lucene-sandbox", version.ref = "lucene" }
 lucene-suggest = { module = "org.apache.lucene:lucene-suggest", version.ref = "lucene" }
+lucene-replicator = { module = "org.apache.lucene:lucene-replicator", version.ref = "lucene" }
 lucene-classification = { module = "org.apache.lucene:lucene-classification", version.ref = "lucene" }
 lucene-monitor = { module = "org.apache.lucene:lucene-monitor", version.ref = "lucene" }
 lucene-misc = { module = "org.apache.lucene:lucene-misc", version.ref = "lucene" }

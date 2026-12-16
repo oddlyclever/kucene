@@ -1,5 +1,15 @@
 package com.oddlyclever.kucene.compat.lucene10
 
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene50TermVectorsFormat
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene60FieldInfosFormat
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene60PointsFormat
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene80DocValuesFormat
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene80NormsFormat
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene86PointsFormat
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene8xStoredFieldsFormat
+import com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene8xTerms
+import com.oddlyclever.kucene.compat.lucene.IndexFormatTooOldException
+
 import com.oddlyclever.kucene.compat.lucene.FieldInfos
 import com.oddlyclever.kucene.compat.lucene.FieldNorms
 import com.oddlyclever.kucene.compat.lucene.IndexOptions
@@ -12,7 +22,7 @@ import com.oddlyclever.kucene.compat.lucene.DocValuesType
 import com.oddlyclever.kucene.compat.lucene.Lucene90DocValuesFormat
 import com.oddlyclever.kucene.compat.lucene.FieldTermVector
 import com.oddlyclever.kucene.compat.lucene.Lucene90PointsFormat
-import com.oddlyclever.kucene.compat.lucene.Lucene90PointsReader
+import com.oddlyclever.kucene.compat.lucene.PointsSource
 import com.oddlyclever.kucene.compat.lucene.Lucene90StoredFieldsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene90TermVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.TermVectorsReader
@@ -21,7 +31,7 @@ import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
 import com.oddlyclever.kucene.compat.lucene.SegmentInfo
 import com.oddlyclever.kucene.compat.lucene.SegmentInfos
 import com.oddlyclever.kucene.compat.lucene.StoredFieldValue
-import com.oddlyclever.kucene.compat.lucene.StoredFieldsReader
+import com.oddlyclever.kucene.compat.lucene.StoredDocumentSource
 import com.oddlyclever.kucene.store.Directory
 import kotlin.math.ln
 
@@ -37,9 +47,9 @@ public class Lucene10SegmentReader internal constructor(
     internal val terms: TermLookup?,
     public val norms: Map<Int, FieldNorms>,
     public val liveDocs: LiveDocs?,
-    private val storedFields: StoredFieldsReader,
+    private val storedFields: StoredDocumentSource,
     private val compound: Directory?,
-    public val points: Lucene90PointsReader? = null,
+    public val points: PointsSource? = null,
     public val docValues: Map<Int, DocValuesField> = emptyMap(),
     public val termVectors: TermVectorsReader? = null,
     internal val directory: Directory? = null,
@@ -189,17 +199,52 @@ public class Lucene10IndexReader private constructor(
          */
         public fun listCommits(dir: Directory): List<com.oddlyclever.kucene.store.index.IndexCommit> {
             val names = dir.listAll().filter { it.startsWith("segments_") }
-            val commits = names.map { ReaderCommit(SegmentInfos.readCommit(dir, it, Lucene104Codec.segmentInfoReader), dir) }
+            val commits = names.map { ReaderCommit(SegmentInfos.readCommit(dir, it, Lucene104Codec.segmentInfoReader, minSupportedMajorVersion = MIN_SUPPORTED_MAJOR), dir) }
                 .sortedBy { it.getGeneration() }
             if (commits.isEmpty()) throw com.oddlyclever.kucene.store.index.IndexNotFoundException("no segments* file found in $dir: files: ${dir.listAll().toList()}")
             return commits
         }
 
-        /** Opens the latest commit in [dir]. */
-        public fun open(dir: Directory): Lucene10IndexReader {
-            val infos = SegmentInfos.readLatestCommit(dir, Lucene104Codec.segmentInfoReader)
+        /** Lucene's `Version.MIN_SUPPORTED_MAJOR`: the oldest major version an index opened by default may derive from. */
+        public const val MIN_SUPPORTED_MAJOR: Int = 9
+
+        /**
+         * Opens the latest commit in [dir], refusing segments derived from a Lucene major version before
+         * [MIN_SUPPORTED_MAJOR], like Lucene's `DirectoryReader.open(Directory)`.
+         *
+         * @throws IndexFormatTooOldException if a segment derives from Lucene 8 or earlier.
+         */
+        public fun open(dir: Directory): Lucene10IndexReader = open(dir, MIN_SUPPORTED_MAJOR)
+
+        /**
+         * Opens the latest commit in [dir], read-only, accepting segments derived from Lucene
+         * [minSupportedMajorVersion] or later, like Lucene's `DirectoryReader.open(Directory, int, Comparator)`.
+         * Passing 8 opens indexes written by Lucene 8.x.
+         *
+         * @throws IndexFormatTooOldException if a segment derives from a major version below [minSupportedMajorVersion].
+         */
+        public fun open(dir: Directory, minSupportedMajorVersion: Int): Lucene10IndexReader {
+            val infos = SegmentInfos.readLatestCommit(dir, Lucene104Codec.segmentInfoReader, minSupportedMajorVersion = minSupportedMajorVersion)
             return Lucene10IndexReader(infos, infos.segments.map { openSegment(dir, it) })
         }
+
+        /**
+         * Opens [commit] read-only, accepting segments derived from Lucene [minSupportedMajorVersion] or later,
+         * like Lucene's `DirectoryReader.open(IndexCommit, int, Comparator)`.
+         *
+         * @throws IndexFormatTooOldException if a segment derives from a major version below [minSupportedMajorVersion].
+         */
+        public fun open(commit: com.oddlyclever.kucene.store.index.IndexCommit, minSupportedMajorVersion: Int): Lucene10IndexReader {
+            val dir = commit.getDirectory()
+            val infos = SegmentInfos.readCommit(dir, commit.getSegmentsFileName(), Lucene104Codec.segmentInfoReader, minSupportedMajorVersion = minSupportedMajorVersion)
+            return Lucene10IndexReader(infos, infos.segments.map { openSegment(dir, it) })
+        }
+
+        /**
+         * Opens the segments [infos] lists in [dir], with their committed deletes, like Lucene's
+         * `StandardDirectoryReader.open(Directory, SegmentInfos, ...)`; replicas open infos received from a primary.
+         */
+        public fun open(dir: Directory, infos: SegmentInfos): Lucene10IndexReader = of(dir, infos, emptyMap())
 
         /** Opens [segments] of [dir] as one reader, without reading `segments_N`; used for near-real-time readers. */
         internal fun of(dir: Directory, infos: SegmentInfos, liveDocs: Map<String, LiveDocs>): Lucene10IndexReader =
@@ -211,6 +256,7 @@ public class Lucene10IndexReader private constructor(
          */
         internal fun openSegment(dir: Directory, sci: SegmentCommitInfo, liveOverride: LiveDocs? = null): Lucene10SegmentReader {
             val si = sci.info
+            if (si.codecName in Lucene104Codec.LUCENE8_READABLE) return openLucene8Segment(dir, sci, liveOverride)
             val compound = if (si.isCompoundFile) Lucene90CompoundFormat.open(dir, si) else null
             val source = compound ?: dir
             // Doc-values updates leave a newer generation of field infos beside the segment, outside any compound file.
@@ -248,6 +294,63 @@ public class Lucene10IndexReader private constructor(
                 null
             }
             return Lucene10SegmentReader(sci, fieldInfos, terms, norms, liveDocs, Lucene90StoredFieldsFormat.open(source, si), compound, points, docValues, termVectors, dir)
+        }
+
+        /**
+         * Opens one segment written by a Lucene 8.x codec (`Lucene80` to `Lucene87`) with the read-only formats of
+         * Lucene 10.6's `lucene-backward-codecs`.
+         */
+        private fun openLucene8Segment(dir: Directory, sci: SegmentCommitInfo, liveOverride: LiveDocs?): Lucene10SegmentReader {
+            val si = sci.info
+            val compound = if (si.isCompoundFile) com.oddlyclever.kucene.compat.lucene.Lucene50CompoundFormat.open(dir, si) else null
+            val source = compound ?: dir
+            try {
+                val fieldInfos = if (sci.fieldInfosGen != -1L) {
+                    Lucene60FieldInfosFormat.read(dir, si, sci.fieldInfosGen.toString(36))
+                } else {
+                    Lucene60FieldInfosFormat.read(source, si)
+                }
+                val norms = if (fieldInfos.any { it.hasNorms }) Lucene80NormsFormat.read(source, si, fieldInfos) else emptyMap()
+                val terms: TermLookup? = if (fieldInfos.any { it.indexOptions != IndexOptions.None }) Lucene8xTerms.open(source, si, fieldInfos) else null
+                val liveDocs = liveOverride ?: if (sci.delGen != -1L) com.oddlyclever.kucene.compat.lucene.Lucene50LiveDocsFormat.read(dir, sci) else null
+                val points: PointsSource? = if (fieldInfos.any { it.pointDimensionCount > 0 }) {
+                    if (si.codecName == "Lucene80" || si.codecName == "Lucene84") {
+                        Lucene60PointsFormat.open(source, si, fieldInfos)
+                    } else {
+                        Lucene86PointsFormat.open(source, si, fieldInfos)
+                    }
+                } else {
+                    null
+                }
+                val docValues = readLucene8DocValues(dir, source, si, fieldInfos)
+                val termVectors = if (fieldInfos.any { it.storeTermVectors }) Lucene50TermVectorsFormat.open(source, si, fieldInfos) else null
+                val storedFields = Lucene8xStoredFieldsFormat.open(source, si, si.codecName)
+                return Lucene10SegmentReader(sci, fieldInfos, terms, norms, liveDocs, storedFields, compound, points, docValues, termVectors, dir)
+            } catch (e: Throwable) {
+                compound?.close()
+                throw e
+            }
+        }
+
+        /** As [readDocValues], for the `Lucene80` doc-values format of Lucene 8.x segments. */
+        private fun readLucene8DocValues(dir: Directory, source: Directory, si: SegmentInfo, fieldInfos: FieldInfos): Map<Int, DocValuesField> {
+            val groups = fieldInfos.filter { it.docValuesType != DocValuesType.None }.groupBy { f ->
+                val format = f.attributes["PerFieldDocValuesFormat.format"] ?: "Lucene80"
+                val suffix = f.attributes["PerFieldDocValuesFormat.suffix"] ?: "0"
+                Triple(f.docValuesGen, format, suffix)
+            }
+            val out = LinkedHashMap<Int, DocValuesField>()
+            for ((key, fields) in groups) {
+                val (gen, format, suffix) = key
+                if (format != "Lucene80") throw IllegalArgumentException("Could not load codec '$format'. Did you forget to add lucene-backward-codecs.jar?")
+                val values = if (gen == -1L) {
+                    Lucene80DocValuesFormat.read(source, si, fieldInfos, "${format}_$suffix")
+                } else {
+                    Lucene80DocValuesFormat.read(dir, si, fieldInfos, "${gen.toString(36)}_${format}_$suffix")
+                }
+                for (f in fields) values[f.number]?.let { out[f.number] = it }
+            }
+            return out
         }
 
         /**

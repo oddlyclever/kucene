@@ -8,7 +8,8 @@ description: >-
   sorting, facets and taxonomy, and vectors. Use instead of running a JVM
   Lucene just to read or produce index files, for example to ship a prebuilt
   search index inside a mobile or web app. Reads segments from every Lucene
-  10.x release and appends to indexes written by Lucene 9.9 or later.
+  10.x release, appends to indexes written by Lucene 9.9 or later, and reads
+  Lucene 8.x indexes read-only, as Lucene 10.6's backward codecs do.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"
@@ -74,6 +75,8 @@ For taxonomy faceting, `DirectoryTaxonomyWriter` (with `DiskOrdinalMap`, `Writer
 **One writer at a time.** The writer holds `write.lock` in the directory until it is closed, and a second writer fails to obtain it.
 
 **A reader is a snapshot.** Open a new reader after a commit to see new documents.
+
+**Lucene 8.x indexes open only on request, and only for reading.** `Lucene10IndexReader.open(dir)` refuses an index with segments written by Lucene 8 with `IndexFormatTooOldException`, as Lucene's `DirectoryReader.open` does. Pass the minimum major version to accept, `Lucene10IndexReader.open(dir, 8)` or `open(commit, 8)`, to read it as Lucene's `DirectoryReader.open(commit, 8, null)` does. Segments written by Lucene 7 or earlier cannot be read at all. A writer cannot append to such an index; reindex it to write.
 
 ## What moved, and what it used to be called
 

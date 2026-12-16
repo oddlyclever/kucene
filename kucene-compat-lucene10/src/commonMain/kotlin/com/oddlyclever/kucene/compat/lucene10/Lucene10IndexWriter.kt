@@ -242,6 +242,18 @@ public class Lucene10IndexWriter(
     /** Doc-values updates not yet written, by segment name, then field name, then segment doc. */
     private val pendingUpdates = LinkedHashMap<String, LinkedHashMap<String, HashMap<Int, IndexableField.DocValue>>>()
     private val newFiles = LinkedHashSet<String>()
+
+    /** Files held by [incRefDeleter], by name, with how many holders each has. */
+    private val heldFiles = HashMap<String, Int>()
+
+    /** [changeVersion] when the last near-real-time reader was opened. */
+    private var readerChangeVersion = -1L
+
+    /**
+     * Called with a reader over each newly merged segment before it replaces its sources, as Lucene's merged-segment
+     * warmer is; `null` for none.
+     */
+    public var mergedSegmentWarmer: ((Lucene10LeafReader) -> Unit)? = null
     private var closed = false
     private val indexSort: List<IndexSortField>?
     private val graphBuilder = HnswGraphBuilder(config.hnswMaxConn, config.hnswBeamWidth)
@@ -314,6 +326,40 @@ public class Lucene10IndexWriter(
     /** Increments the [SegmentInfos.version] stamp. */
     public fun advanceSegmentInfosVersion() {
         infos.changed()
+    }
+
+    /** Raises the [SegmentInfos.version] to at least [newVersion], then marks a change, as Lucene's `advanceSegmentInfosVersion(long)`. */
+    public fun advanceSegmentInfosVersion(newVersion: Long) {
+        if (infos.version < newVersion) infos.version = newVersion
+        infos.changed()
+    }
+
+    /**
+     * Keeps every file of [segmentInfos] from deletion until a matching [decRefDeleter], as Lucene's
+     * `IndexWriter.incRefDeleter` does for near-real-time replication.
+     */
+    public fun incRefDeleter(segmentInfos: SegmentInfos) {
+        checkOpen()
+        for (f in segmentInfos.files(false)) heldFiles[f] = (heldFiles[f] ?: 0) + 1
+    }
+
+    /** Releases files held by [incRefDeleter], deleting those no commit or holder still needs, as Lucene's `decRefDeleter`. */
+    public fun decRefDeleter(segmentInfos: SegmentInfos) {
+        checkOpen()
+        val released = ArrayList<String>()
+        for (f in segmentInfos.files(false)) {
+            val n = heldFiles[f] ?: throw IllegalStateException("file $f was not held")
+            if (n == 1) {
+                heldFiles.remove(f)
+                released += f
+            } else {
+                heldFiles[f] = n - 1
+            }
+        }
+        if (released.isNotEmpty()) {
+            val live = liveFileNames() + newFiles
+            for (f in released) if (f !in live && f in dir.listAll()) dir.deleteFile(f)
+        }
     }
 
     /** Adds [document], flushing a segment when [Lucene10IndexWriterConfig.maxBufferedDocs] are buffered. */
@@ -733,19 +779,7 @@ public class Lucene10IndexWriter(
                 }
             }
         }
-        for (name in dirtyLiveDocs.toList()) {
-            val index = infos.segments.indexOfFirst { it.info.name == name }
-            if (index < 0) continue
-            val sci = infos.segments[index]
-            val live = liveDocs.getValue(name)
-            val gen = if (sci.delGen < 0) 1 else sci.delGen + 1
-            newFiles += Lucene90LiveDocsFormat.write(dir, sci.info, live, gen)
-            infos.segments[index] = SegmentCommitInfo(
-                sci.info, live.deletedCount, sci.softDelCount, gen, sci.fieldInfosGen, sci.docValuesGen, IndexFileNames.randomId(),
-                sci.fieldInfosFiles, sci.docValuesUpdatesFiles, sci.docValuesOverlays,
-            )
-        }
-        dirtyLiveDocs.clear()
+        writeDirtyLiveDocs()
         if (config.softDeletesField != null) {
             for ((i, sci) in infos.segments.withIndex()) {
                 val soft = softDeletedCount(sci, liveDocs[sci.info.name] ?: withSegment(sci) { it.liveDocs })
@@ -773,10 +807,29 @@ public class Lucene10IndexWriter(
      * Merges or commits made while the reader is open may delete files it reads; on file systems that
      * forbid deleting open files, close the reader before the next commit.
      */
-    public fun openReader(): Lucene10IndexReader {
+    public fun openReader(): Lucene10IndexReader = openReader(writeAllDeletes = false)
+
+    /**
+     * As [openReader]; with [writeAllDeletes], deletes are also written to the segments' files, so the reader's
+     * infos describe them, as Lucene's `DirectoryReader.open(writer, applyAllDeletes, writeAllDeletes)` does for
+     * near-real-time replication.
+     */
+    public fun openReader(writeAllDeletes: Boolean): Lucene10IndexReader {
         flush()
         writePendingUpdates()
-        val snapshot = SegmentInfos(infos.indexCreatedVersionMajor).also { it.segments += infos.segments }
+        if (writeAllDeletes) writeDirtyLiveDocs()
+        // As Lucene's NRT readers: the infos version moves on whenever the index changed since the last reader.
+        if (changeVersion != readerChangeVersion) {
+            if (readerChangeVersion >= 0) infos.changed()
+            readerChangeVersion = changeVersion
+        }
+        val snapshot = SegmentInfos(infos.indexCreatedVersionMajor).also {
+            it.segments += infos.segments
+            it.version = infos.version
+            it.counter = infos.counter
+            it.userData = infos.userData
+            it.updateGeneration(infos)
+        }
         val live = liveDocs.mapValues { (_, l) -> LiveDocs(l.maxDoc).also { copy -> for (d in 0 until l.maxDoc) if (!l.isLive(d)) copy.delete(d) } }
         return Lucene10IndexReader.of(dir, snapshot, live)
     }
@@ -973,6 +1026,7 @@ public class Lucene10IndexWriter(
             extraDiagnostics = extraDiagnostics,
         )
         newFiles += dir.listAll().toSet() - before
+        if (replacing.isNotEmpty()) mergedSegmentWarmer?.let { warm -> warm(Lucene10LeafReader(Lucene10IndexReader.openSegment(dir, sci))) }
         if (replacing.isEmpty()) {
             infos.segments += sci
         } else {
@@ -1369,6 +1423,8 @@ public class Lucene10IndexWriter(
 
     private fun merge(segments: List<SegmentCommitInfo>, oneMerge: MergePolicy.OneMerge? = null) {
         if (segments.isEmpty()) return
+        // A merge changes the segment list, so the next near-real-time reader is a new version, as in Lucene.
+        changeVersion++
         val merged = mergeParts(segments)
         if (merged.maxDoc == 0) {
             infos.segments.removeAll(segments.toSet())
@@ -1765,7 +1821,25 @@ public class Lucene10IndexWriter(
     private fun <T> withSegment(sci: SegmentCommitInfo, block: (Lucene10SegmentReader) -> T): T =
         Lucene10IndexReader.openSegment(dir, sci).use(block)
 
-    private fun deleteUnreferenced() {
+    /** Writes each segment's changed live docs as a new deletes generation, as Lucene's writer does on commit. */
+    private fun writeDirtyLiveDocs() {
+        for (name in dirtyLiveDocs.toList()) {
+            val index = infos.segments.indexOfFirst { it.info.name == name }
+            if (index < 0) continue
+            val sci = infos.segments[index]
+            val live = liveDocs.getValue(name)
+            val gen = if (sci.delGen < 0) 1 else sci.delGen + 1
+            newFiles += Lucene90LiveDocsFormat.write(dir, sci.info, live, gen)
+            infos.segments[index] = SegmentCommitInfo(
+                sci.info, live.deletedCount, sci.softDelCount, gen, sci.fieldInfosGen, sci.docValuesGen, IndexFileNames.randomId(),
+                sci.fieldInfosFiles, sci.docValuesUpdatesFiles, sci.docValuesOverlays,
+            )
+        }
+        dirtyLiveDocs.clear()
+    }
+
+    /** Every file the writer's current segments and commit use. */
+    private fun liveFileNames(): Set<String> {
         val keep = HashSet<String>()
         keep += "write.lock"
         infos.segmentsFileName?.let { keep += it }
@@ -1776,6 +1850,13 @@ public class Lucene10IndexWriter(
             keep += sci.fieldInfosFiles
             sci.docValuesUpdatesFiles.values.forEach { keep += it }
         }
+        return keep
+    }
+
+    private fun deleteUnreferenced() {
+        val keep = HashSet(liveFileNames())
+        // Files held for replication stay until released (incRefDeleter / decRefDeleter).
+        keep += heldFiles.keys
         for (file in dir.listAll()) {
             if (file in keep) continue
             val isIndexFile = file.startsWith("_") || file.startsWith(SegmentInfos_SEGMENTS) || file.startsWith("pending_segments")

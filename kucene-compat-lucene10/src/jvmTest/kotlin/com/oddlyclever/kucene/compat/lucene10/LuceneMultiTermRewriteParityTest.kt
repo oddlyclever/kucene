@@ -51,6 +51,8 @@ class LuceneMultiTermRewriteParityTest {
             MultiTermRewrite.TopTermsScoringBoolean(2) to MultiTermQuery.TopTermsScoringBooleanQueryRewrite(2),
             MultiTermRewrite.TopTermsBlendedFreqScoring(3) to MultiTermQuery.TopTermsBlendedFreqScoringRewrite(3),
             MultiTermRewrite.TopTermsBlendedFreqScoring(50) to MultiTermQuery.TopTermsBlendedFreqScoringRewrite(50),
+            MultiTermRewrite.TopTermsBoostOnlyBoolean(2) to MultiTermQuery.TopTermsBoostOnlyBooleanQueryRewrite(2),
+            MultiTermRewrite.TopTermsBoostOnlyBoolean(50) to MultiTermQuery.TopTermsBoostOnlyBooleanQueryRewrite(50),
         )
         DirectoryReader.open(lucene).use { lr ->
             val ls = LuceneSearcher(lr)

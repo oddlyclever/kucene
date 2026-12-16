@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- **Breaking:** `LiveIndexWriterConfig.getMergedSegmentWarmer` / `setMergedSegmentWarmer` take Lucene's `IndexWriter.IndexReaderWarmer` (a `SimpleMergedSegmentWarmer` still converts), and the writer now calls it on every merged segment before swapping it in.
+- A merge moves the writer's near-real-time version on, so `openReader` returns a new version after one.
 - **Breaking:** `IndexReader.close()` is final and releases the opener's reference, as in Lucene; readers override `doClose()` instead. `MultiReader` and `ParallelCompositeReader` hold a reference to sub-readers they don't own.
 - **Breaking:** `MemoryAccountingBitsetCollectorManager.reduce` returns Lucene 10.6's `Result(bitSet, totalBytesUsed)`.
 - **Breaking:** `PointValues`, `PointTree`, `PointIntersectVisitor`, `PointRelation` and `BkdConfig` moved from `kucene-compat-lucene` to `kucene-store` (`com.oddlyclever.kucene.store.index`); type aliases keep the old names compiling.
@@ -21,6 +23,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Term vectors of a document with more than one vector field read the second and later fields' term prefixes from the first field's, corrupting their terms and offsets.
+- `Lucene10IndexReader.open` and `listCommits` refuse segments derived from Lucene 8 or earlier with `IndexFormatTooOldException`, and reading a commit rejects one holding more than `IndexWriter.MAX_DOCS` documents, as Lucene does.
 - Doc-values updates write one generation per updated field, as Lucene's writer does; updating two fields of one segment in one commit used to write an index Lucene could not open.
 - `SpanMultiTermQueryWrapper` resolves its terms across the whole index when rewritten, so `SpanRewriteMethod.TopTerms` keeps the index's terms rather than each document's.
 - `StandardQueryParser` reads a quoted `"*"` range bound as open.
@@ -39,6 +43,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- `kucene-compat-lucene10` reads Lucene 8.x indexes read-only, as Lucene 10.6's `lucene-backward-codecs` does (RAD-0004, ADR-0012): `Lucene10IndexReader.open(dir, minSupportedMajorVersion)` and `open(commit, minSupportedMajorVersion)`, with the `Lucene80`, `Lucene84`, `Lucene86` and `Lucene87` codecs and their segment info, field infos, compound, live docs, stored fields, term vectors, block-tree terms, postings, doc values, norms and points formats, checked against Lucene on its own 8.0 to 8.11 backward-compatibility indexes.
+- `MultiTermRewrite.TopTermsBoostOnlyBoolean` (Lucene's `TopTermsBoostOnlyBooleanQueryRewrite`), and `Adaptive` / `Explicit` factories on `FloatVectorSimilarityQuery`, `ByteVectorSimilarityQuery` and `Float16VectorSimilarityQuery` matching Lucene 10.6's nested classes.
+- `kucene-replicator`: near-real-time replication of a Lucene-format index from a primary to replicas, a port of Lucene 10.6's `replicator.nrt` (ADR-0011). The writer gains `incRefDeleter`/`decRefDeleter`, a merged-segment warmer hook, `openReader(writeAllDeletes)`, `advanceSegmentInfosVersion(long)` and `setLiveCommitData(data, doIncrementVersion)`; `SegmentInfos` reads and writes any stream; `asStoreReader()` returns a `Lucene10StoreReader` exposing `getSegmentInfos` and `getVersion`.
 - New KMP module `:kucene-analysis-opennlp` porting Lucene `10.6.0` `lucene-analysis-opennlp` (GitHub #26, ADR-0010): pure-Kotlin OpenNLP `.bin` ZIP (`STORED` + RFC 1951 `DEFLATE`) reader, `GIS`/`Perceptron` inference, `BeamSearch`, standard XML feature generators, `OpenNLPOpsFactory` + all six `tools/NLP*` wrappers, `OpenNLPSentenceBreakIterator` (`SentenceBreaker`), `SentenceAttributeExtractor`, `OpenNLPTokenizer`, `OpenNLPPOSFilter`, `OpenNLPChunkerFilter`, `OpenNLPLemmatizerFilter`, all four `ResourceLoaderAware` SPI factories, and `OpenNLPAnalyzer`.
 - New KMP module `:kucene-spatial-extras` porting Lucene `10.6.0` `lucene-spatial-extras` (GitHub #27, ADR-0009): pure-Kotlin Spatial4j core subset (`Point`, `Rectangle`, `Circle`, `ShapeCollection`, `SpatialContext`, Haversine/Vincenty/Cartesian distance calculators, `GeohashUtils`, `BinaryCodec`), `SpatialArgs`/`SpatialArgsParser`/`SpatialOperation`, `PointVectorStrategy`, `BBoxStrategy` (+ `BBoxOverlapRatioValueSource`), `GeohashPrefixTree`/`QuadPrefixTree`/`PackedQuadPrefixTree`/`NumberRangePrefixTree`/`DateRangePrefixTree` (`UtcDateTime`), `RecursivePrefixTreeStrategy`/`TermQueryPrefixTreeStrategy`, `SerializedDVStrategy`/`CompositeSpatialStrategy`, `PrefixTreeFacetCounter`/`HeatmapFacetCounter`, spatial value sources, and `Geo3dShapeFactory`/`Geo3dSpatialContextFactory` adapters over `:kucene-spatial3d`.
 - The Lucene-format `IndexWriter` takes core `Document`s (`addDocument`, `addDocuments`, `updateDocument`) and column batches (`addBatch`, `updateDocuments(term, ColumnBatch)`), analyzing text with `IndexWriterConfig.setAnalyzer`, and writes the segments Lucene 10.6 writes for the same documents (ADR-0008). `kucene-compat-lucene10` now depends on `kucene-core`.

@@ -1593,6 +1593,23 @@ public class BkdWriter(
 }
 
 /**
+ * Segment-level reader contract for BKD point fields across Lucene point format generations.
+ */
+public interface PointsSource : AutoCloseable {
+    /** Returns [PointValues] for the field named [fieldName], or `null` if none were written. */
+    public operator fun get(fieldName: String): PointValues?
+
+    /** Returns [PointValues] for the field named [field], matching Lucene's `PointsReader.getValues`. */
+    public fun getValues(field: String): PointValues?
+
+    /** Returns [PointValues] for the field numbered [fieldNumber], or `null` if none were written. */
+    public fun byNumber(fieldNumber: Int): PointValues?
+
+    /** Verifies checksum integrity of the underlying point files. */
+    public fun checkIntegrity()
+}
+
+/**
  * Open BKD point readers for one segment opened by [Lucene90PointsFormat.open].
  */
 public class Lucene90PointsReader internal constructor(
@@ -1600,21 +1617,18 @@ public class Lucene90PointsReader internal constructor(
     private val readersByNumber: Map<Int, PointValues>,
     private val indexIn: IndexInput,
     private val dataIn: IndexInput,
-) : AutoCloseable {
-    /** Returns [PointValues] for the field named [fieldName], or `null` if none were written. */
-    public operator fun get(fieldName: String): PointValues? = readersByName[fieldName]
+) : PointsSource {
+    override operator fun get(fieldName: String): PointValues? = readersByName[fieldName]
 
-    /** Returns [PointValues] for the field named [field], matching Lucene's `PointsReader.getValues`. */
-    public fun getValues(field: String): PointValues? = readersByName[field]
+    override fun getValues(field: String): PointValues? = readersByName[field]
 
     /** Verifies CRC-32 checksum integrity of the underlying `.kdi` and `.kdd` point files. */
-    public fun checkIntegrity() {
+    override fun checkIntegrity() {
         CodecUtil.checksumEntireFile(indexIn)
         CodecUtil.checksumEntireFile(dataIn)
     }
 
-    /** Returns [PointValues] for the field numbered [fieldNumber], or `null` if none were written. */
-    public fun byNumber(fieldNumber: Int): PointValues? = readersByNumber[fieldNumber]
+    override fun byNumber(fieldNumber: Int): PointValues? = readersByNumber[fieldNumber]
 
     override fun close() {
         var firstError: Throwable? = null

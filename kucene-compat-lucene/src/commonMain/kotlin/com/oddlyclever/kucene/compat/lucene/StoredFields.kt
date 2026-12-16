@@ -244,7 +244,13 @@ public object Lucene90StoredFieldsFormat {
         }
     }
 
-    internal fun readField(input: DataInput, type: Int): StoredValue = when (type) {
+    /**
+     * Reads one stored value of [type] (the low bits of a field's `infoAndBits`). Fixed-width numbers are read
+     * through [input]'s own byte order, so Lucene 8.x readers pass a big-endian input.
+     *
+     * @throws CorruptIndexException if [type] is not a stored-field type.
+     */
+    public fun readField(input: DataInput, type: Int): StoredValue = when (type) {
         STRING -> StoredValue.Text(input.readString())
         BYTE_ARR -> StoredValue.Bytes(ByteArray(input.readVInt()).also { input.readBytes(it, 0, it.size) })
         NUMERIC_INT -> StoredValue.IntValue(input.readZInt())
@@ -254,9 +260,11 @@ public object Lucene90StoredFieldsFormat {
         else -> throw CorruptIndexException("Unknown type flag: ${type.toString(16)}")
     }
 
-    internal fun typeOf(infoAndBits: Long): Int = (infoAndBits and TYPE_MASK.toLong()).toInt()
+    /** The value type packed into a stored field's `infoAndBits`. */
+    public fun typeOf(infoAndBits: Long): Int = (infoAndBits and TYPE_MASK.toLong()).toInt()
 
-    internal fun fieldNumberOf(infoAndBits: Long): Int = (infoAndBits ushr TYPE_BITS).toInt()
+    /** The field number packed into a stored field's `infoAndBits`. */
+    public fun fieldNumberOf(infoAndBits: Long): Int = (infoAndBits ushr TYPE_BITS).toInt()
 
     // ---- LZ4 with preset dictionary, as LZ4WithPresetDictCompressionMode frames it ----
 
@@ -267,7 +275,11 @@ public object Lucene90StoredFieldsFormat {
         if (m.deflate) compressDeflateWithPresetDict(bytes, out) else compressWithPresetDict(bytes, out, table)
     }
 
-    internal fun decompressChunk(deflate: Boolean, input: DataInput, originalLength: Int): ByteArray =
+    /**
+     * Decompresses one chunk of [originalLength] bytes framed as Lucene's `LZ4WithPresetDictCompressionMode`, or
+     * `DeflateWithPresetDictCompressionMode` when [deflate]; Lucene 8.7's stored fields use the same framing.
+     */
+    public fun decompressChunk(deflate: Boolean, input: DataInput, originalLength: Int): ByteArray =
         if (deflate) decompressDeflateWithPresetDict(input, originalLength) else decompressWithPresetDict(input, originalLength)
 
     private const val DEFLATE_DICT_SIZE_FACTOR = 6
@@ -555,6 +567,21 @@ public object Lucene90StoredFieldsFormat {
 }
 
 /**
+ * A segment's stored documents, whatever format wrote them: [StoredFieldsReader] for Lucene 9 and 10, and the
+ * Lucene 8.x readers of `kucene-compat-lucene10`.
+ */
+public interface StoredDocumentSource : AutoCloseable {
+    /** Number of documents, deleted or not. */
+    public val maxDoc: Int
+
+    /** The stored values of [doc], in the order they were written. */
+    public fun document(doc: Int): List<StoredFieldValue>
+
+    /** Verifies the checksums of the stored-fields files. */
+    public fun checkIntegrity()
+}
+
+/**
  * Reads documents from a segment's stored fields. Not thread-safe; [close] releases the data file.
  */
 public class StoredFieldsReader internal constructor(
@@ -562,15 +589,15 @@ public class StoredFieldsReader internal constructor(
     private val chunkSize: Int,
     private val chunkFirstDocs: LongArray,
     private val chunkPointers: LongArray,
-    public val maxDoc: Int,
+    override val maxDoc: Int,
     private val deflate: Boolean = false,
-) : AutoCloseable {
+) : StoredDocumentSource {
     /**
      * Returns the stored values of [doc], in the order they were written.
      *
      * @throws CorruptIndexException if the chunk holding the document is damaged.
      */
-    public fun document(doc: Int): List<StoredFieldValue> {
+    override fun document(doc: Int): List<StoredFieldValue> {
         require(doc in 0 until maxDoc) { "doc $doc out of range 0..<$maxDoc" }
         var lo = 0
         var hi = chunkFirstDocs.size - 2
@@ -620,7 +647,7 @@ public class StoredFieldsReader internal constructor(
     }
 
     /** Verifies CRC-32 checksum integrity of the `.fdt` stored-fields data stream. */
-    public fun checkIntegrity() {
+    override fun checkIntegrity() {
         CodecUtil.checksumEntireFile(fields)
     }
 

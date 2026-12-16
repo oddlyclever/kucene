@@ -166,6 +166,20 @@ public class FloatVectorSimilarityQuery(
         "FloatVectorSimilarityQuery(field=$field, dim=${target.size}, resultSimilarity=$resultSimilarity, decay=$decay)"
 
     public companion object {
+        /**
+         * The adaptive query, which widens its graph traversal by [decay] as it finds matches, like Lucene 10.6's
+         * `FloatVectorSimilarityQuery.Adaptive`.
+         */
+        public fun Adaptive(field: String, target: FloatArray, resultSimilarity: Float, decay: Float = DEFAULT_DECAY, filter: Query? = null): FloatVectorSimilarityQuery =
+            FloatVectorSimilarityQuery(field, target, resultSimilarity, decay, filter)
+
+        /**
+         * The explicit query, which traverses every vector at least [traversalSimilarity] similar, like Lucene 10.6's
+         * deprecated `FloatVectorSimilarityQuery.Explicit`.
+         */
+        public fun Explicit(field: String, target: FloatArray, traversalSimilarity: Float, resultSimilarity: Float, filter: Query? = null): FloatVectorSimilarityQuery =
+            FloatVectorSimilarityQuery(field, target, resultSimilarity, 0f, filter, traversalSimilarity)
+
         /** Default adaptive graph-traversal decay factor (`0.5f`). */
         public const val DEFAULT_DECAY: Float = 0.5f
 
@@ -242,6 +256,20 @@ public class ByteVectorSimilarityQuery(
         "ByteVectorSimilarityQuery(field=$field, dim=${target.size}, resultSimilarity=$resultSimilarity, decay=$decay)"
 
     public companion object {
+        /**
+         * The adaptive query, which widens its graph traversal by [decay] as it finds matches, like Lucene 10.6's
+         * `ByteVectorSimilarityQuery.Adaptive`.
+         */
+        public fun Adaptive(field: String, target: ByteArray, resultSimilarity: Float, decay: Float = DEFAULT_DECAY, filter: Query? = null): ByteVectorSimilarityQuery =
+            ByteVectorSimilarityQuery(field, target, resultSimilarity, decay, filter)
+
+        /**
+         * The explicit query, which traverses every vector at least [traversalSimilarity] similar, like Lucene 10.6's
+         * deprecated `ByteVectorSimilarityQuery.Explicit`.
+         */
+        public fun Explicit(field: String, target: ByteArray, traversalSimilarity: Float, resultSimilarity: Float, filter: Query? = null): ByteVectorSimilarityQuery =
+            ByteVectorSimilarityQuery(field, target, resultSimilarity, 0f, filter, traversalSimilarity)
+
         /** Default adaptive graph-traversal decay factor (`0.5f`). */
         public const val DEFAULT_DECAY: Float = 0.5f
 
@@ -322,6 +350,20 @@ public class Float16VectorSimilarityQuery(
         "Float16VectorSimilarityQuery(field=$field, dim=${target.size}, resultSimilarity=$resultSimilarity, decay=$decay)"
 
     public companion object {
+        /**
+         * The adaptive query, which widens its graph traversal by [decay] as it finds matches, like Lucene 10.6's
+         * `Float16VectorSimilarityQuery.Adaptive`.
+         */
+        public fun Adaptive(field: String, target: ShortArray, resultSimilarity: Float, decay: Float = DEFAULT_DECAY, filter: Query? = null): Float16VectorSimilarityQuery =
+            Float16VectorSimilarityQuery(field, target, resultSimilarity, decay, filter)
+
+        /**
+         * The explicit query, which traverses every vector at least [traversalSimilarity] similar, like Lucene 10.6's
+         * deprecated `Float16VectorSimilarityQuery.Explicit`.
+         */
+        public fun Explicit(field: String, target: ShortArray, traversalSimilarity: Float, resultSimilarity: Float, filter: Query? = null): Float16VectorSimilarityQuery =
+            Float16VectorSimilarityQuery(field, target, resultSimilarity, 0f, filter, traversalSimilarity)
+
         /** Default adaptive graph-traversal decay factor (`0.5f`). */
         public const val DEFAULT_DECAY: Float = 0.5f
 

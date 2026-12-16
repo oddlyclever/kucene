@@ -84,3 +84,32 @@ public object Lucene90LiveDocsFormat {
         return name
     }
 }
+
+/**
+ * Lucene's `Lucene50LiveDocsFormat` (read-only), the `.liv` format of every Lucene 8.x codec: the same bit set
+ * as [Lucene90LiveDocsFormat] under another codec name, with big-endian words.
+ */
+public object Lucene50LiveDocsFormat {
+    internal const val CODEC_NAME = "Lucene50LiveDocs"
+
+    /**
+     * Reads [commit]'s deletions of its current generation.
+     *
+     * @throws CorruptIndexException if the file is damaged or its deleted count differs from the commit's.
+     */
+    public fun read(dir: Directory, commit: SegmentCommitInfo): LiveDocs {
+        require(commit.delGen != -1L) { "Segment ${commit.info.name} has no deletions" }
+        val name = IndexFileNames.fileNameFromGeneration(commit.info.name, "liv", commit.delGen)!!
+        val maxDoc = commit.info.maxDoc
+        dir.openChecksumInput(name).use { input ->
+            CodecUtil.checkIndexHeader(input, CODEC_NAME, 0, 0, commit.info.id, commit.delGen.toString(36))
+            val words = LongArray(LiveDocs.wordCount(maxDoc)) { input.readBELong() }
+            val liveDocs = LiveDocs(maxDoc, words)
+            if (liveDocs.deletedCount != commit.delCount) {
+                throw CorruptIndexException("bits.deleted=${liveDocs.deletedCount} info.delcount=${commit.delCount}")
+            }
+            CodecUtil.checkFooter(input)
+            return liveDocs
+        }
+    }
+}

@@ -958,6 +958,7 @@ public class IndexSearcher(
         return when (val r = query.rewrite) {
             MultiTermRewrite.ScoringBoolean -> BooleanQuery(terms.map { BooleanClause(TermQuery(field, it), Occur.Should) })
             is MultiTermRewrite.TopTermsScoringBoolean -> BooleanQuery(terms.take(r.size).map { BooleanClause(TermQuery(field, it), Occur.Should) })
+            is MultiTermRewrite.TopTermsBoostOnlyBoolean -> BooleanQuery(terms.take(r.size).map { BooleanClause(BoostQuery(ConstantScoreQuery(TermQuery(field, it)), 1f), Occur.Should) })
             is MultiTermRewrite.TopTermsBlendedFreqScoring -> if (terms.isEmpty()) MatchNoDocsQuery else BlendedTermQuery(terms.take(r.size).map { TermQuery(field, it) to 1f }, BlendedRewrite.Boolean)
         }
     }

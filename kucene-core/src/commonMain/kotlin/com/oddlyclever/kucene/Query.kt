@@ -1042,6 +1042,16 @@ public sealed interface MultiTermRewrite {
     }
 
     /**
+     * Lucene's `TopTermsBoostOnlyBooleanQueryRewrite`: at most [size] terms, the first in term order, each a constant
+     * score carrying only its term boost (1 for every term of a non-fuzzy query), summed.
+     */
+    public data class TopTermsBoostOnlyBoolean(public val size: Int) : MultiTermRewrite {
+        init {
+            require(size >= 1) { "size must be at least 1, got $size" }
+        }
+    }
+
+    /**
      * Lucene's `TopTermsBlendedFreqScoringRewrite`: at most [size] terms, the first in term order, scored as a
      * [BlendedTermQuery] with the boolean rewrite (shared document frequency and total term frequency).
      */

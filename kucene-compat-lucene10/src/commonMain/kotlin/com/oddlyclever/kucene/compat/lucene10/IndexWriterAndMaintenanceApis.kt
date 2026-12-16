@@ -46,7 +46,7 @@ public open class LiveIndexWriterConfig {
     private var softDeletesFieldValue: String? = null
     private var indexSortValue: List<IndexSortField>? = null
     private var eventListenerValue: IndexWriterEventListener = IndexWriterEventListener.NO_OP_LISTENER
-    private var mergedSegmentWarmerValue: SimpleMergedSegmentWarmer? = null
+    private var mergedSegmentWarmerValue: IndexWriter.IndexReaderWarmer? = null
     private var indexCommitValue: IndexCommit? = null
     private var codecValue: Codec? = null
     private var indexCreatedVersionMajorValue: Int = 10
@@ -235,12 +235,16 @@ public open class LiveIndexWriterConfig {
     }
 
     /** Returns the optional [SimpleMergedSegmentWarmer]. */
-    public fun getMergedSegmentWarmer(): SimpleMergedSegmentWarmer? = mergedSegmentWarmerValue
+    public fun getMergedSegmentWarmer(): IndexWriter.IndexReaderWarmer? = mergedSegmentWarmerValue
 
     /** Sets optional [SimpleMergedSegmentWarmer] invoked after merges. */
-    public open fun setMergedSegmentWarmer(warmer: SimpleMergedSegmentWarmer?): LiveIndexWriterConfig = apply {
+    public open fun setMergedSegmentWarmer(warmer: IndexWriter.IndexReaderWarmer?): LiveIndexWriterConfig = apply {
         mergedSegmentWarmerValue = warmer
     }
+
+    /** Sets a [SimpleMergedSegmentWarmer] as the merged-segment warmer, as Lucene's `SimpleMergedSegmentWarmer` is one. */
+    public fun setMergedSegmentWarmer(warmer: SimpleMergedSegmentWarmer): LiveIndexWriterConfig =
+        setMergedSegmentWarmer(IndexWriter.IndexReaderWarmer { warmer.warm(it) })
 
     /** Returns optional initial [IndexCommit] point to open at, or `null`. */
     public fun getIndexCommit(): IndexCommit? = indexCommitValue
@@ -407,7 +411,7 @@ public open class IndexWriterConfig : LiveIndexWriterConfig() {
         assignEventListener(listener)
     }
 
-    override fun setMergedSegmentWarmer(warmer: SimpleMergedSegmentWarmer?): IndexWriterConfig = apply {
+    override fun setMergedSegmentWarmer(warmer: IndexWriter.IndexReaderWarmer?): IndexWriterConfig = apply {
         super.setMergedSegmentWarmer(warmer)
     }
 
@@ -470,6 +474,8 @@ public open class IndexWriter(
             IndexWriterConfig.OpenMode.CREATE_OR_APPEND -> Unit
         }
         delegate = Lucene10IndexWriter(dir, cfg.toLucene10Config())
+        // The warmer is read at each merge, so one set on the live config later (as Lucene's PrimaryNode does) applies.
+        delegate.mergedSegmentWarmer = { reader -> cfg.getMergedSegmentWarmer()?.warm(reader) }
     }
 
     /** Returns the [Directory] written by this [IndexWriter]. */
@@ -628,6 +634,15 @@ public open class IndexWriter(
         uncommitted = true
     }
 
+    /**
+     * Sets the commit user metadata, marking a change of the index version when [doIncrementVersion], as Lucene's
+     * `setLiveCommitData(Iterable, boolean)`.
+     */
+    public fun setLiveCommitData(data: Iterable<Map.Entry<String, String>>, doIncrementVersion: Boolean) {
+        setLiveCommitData(data)
+        if (doIncrementVersion) delegate.advanceSegmentInfosVersion()
+    }
+
     /** Returns the commit user metadata set on this writer. */
     public fun getLiveCommitData(): Iterable<Map.Entry<String, String>> = commitUserData.entries
 
@@ -674,6 +689,21 @@ public open class IndexWriter(
         delegate.advanceSegmentInfosVersion()
     }
 
+    /** Raises the index version to at least [newVersion], as Lucene's `advanceSegmentInfosVersion(long)`. */
+    public fun advanceSegmentInfosVersion(newVersion: Long) {
+        delegate.advanceSegmentInfosVersion(newVersion)
+    }
+
+    /** Keeps the files of [segmentInfos] from deletion until [decRefDeleter], as Lucene's `incRefDeleter`. */
+    public fun incRefDeleter(segmentInfos: SegmentInfos) {
+        delegate.incRefDeleter(segmentInfos)
+    }
+
+    /** Releases files held by [incRefDeleter], as Lucene's `decRefDeleter`. */
+    public fun decRefDeleter(segmentInfos: SegmentInfos) {
+        delegate.decRefDeleter(segmentInfos)
+    }
+
     /** Returns current deleted document count for [info]. */
     public fun numDeletedDocs(info: SegmentCommitInfo): Int = delegate.numDeletedDocs(info)
 
@@ -715,6 +745,9 @@ public open class IndexWriter(
 
     /** Opens a near-real-time [Lucene10IndexReader] reflecting uncommitted and committed writes. */
     public fun openReader(): Lucene10IndexReader = delegate.openReader()
+
+    /** As [openReader], writing deletes to the segments' files first when [writeAllDeletes], as Lucene's NRT open does. */
+    public fun openReader(writeAllDeletes: Boolean): Lucene10IndexReader = delegate.openReader(writeAllDeletes)
 
     override fun close() {
         if (closed) return

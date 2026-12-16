@@ -134,6 +134,53 @@ public object Lucene90CompoundFormat {
 }
 
 /**
+ * Lucene's `Lucene50CompoundFormat` (read-only), the `.cfs`/`.cfe` compound format of every Lucene 8.x
+ * codec. It differs from [Lucene90CompoundFormat] in its codec names, its big-endian entries file and its
+ * unaligned data file, whose length must equal the header, every entry and the footer exactly.
+ */
+public object Lucene50CompoundFormat {
+    internal const val DATA_CODEC = "Lucene50CompoundData"
+    internal const val ENTRY_CODEC = "Lucene50CompoundEntries"
+    internal const val VERSION_CURRENT = 0
+
+    /**
+     * Opens [segment]'s compound files as a read-only directory of its inner files. Each inner file keeps
+     * the byte order it was written in; readers of Lucene 8.x formats reverse it themselves.
+     *
+     * @throws CorruptIndexException if the entries file is damaged, an entry repeats, or the data file's
+     * length does not match its entries.
+     */
+    public fun open(dir: Directory, segment: SegmentInfo): CompoundDirectory {
+        val entries = LinkedHashMap<String, Pair<Long, Long>>()
+        val entriesName = IndexFileNames.segmentFileName(segment.name, "", Lucene90CompoundFormat.ENTRIES_EXTENSION)
+        val version = dir.openChecksumInput(entriesName).use { input ->
+            val version = CodecUtil.checkIndexHeader(input, ENTRY_CODEC, VERSION_CURRENT, VERSION_CURRENT, segment.id, "")
+            repeat(input.readVInt()) {
+                val name = input.readString()
+                val offset = input.readBELong()
+                val length = input.readBELong()
+                if (entries.put(name, offset to length) != null) throw CorruptIndexException("Duplicate cfs entry id=$name in CFS ")
+            }
+            CodecUtil.checkFooter(input)
+            version
+        }
+        val expectedLength = CodecUtil.indexHeaderLength(DATA_CODEC, "").toLong() + entries.values.sumOf { it.second } + CodecUtil.FOOTER_LENGTH
+        val handle = dir.openInput(IndexFileNames.segmentFileName(segment.name, "", Lucene90CompoundFormat.DATA_EXTENSION))
+        try {
+            CodecUtil.checkIndexHeader(handle, DATA_CODEC, version, version, segment.id, "")
+            CodecUtil.retrieveChecksum(handle)
+            if (handle.length != expectedLength) {
+                throw CorruptIndexException("length should be $expectedLength bytes, but is ${handle.length} instead")
+            }
+        } catch (e: Throwable) {
+            handle.close()
+            throw e
+        }
+        return CompoundDirectory(segment.name, handle, entries)
+    }
+}
+
+/**
  * A read-only view of the files inside a segment's compound file. Writing, renaming and deleting are
  * not supported; [close] closes the underlying data file.
  */

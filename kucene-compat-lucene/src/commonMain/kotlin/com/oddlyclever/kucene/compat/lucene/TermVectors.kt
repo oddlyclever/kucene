@@ -140,6 +140,7 @@ public class TermVectorsReader internal constructor(
     private val chunkPointers: LongArray,
     private val maxDoc: Int,
     private val deflate: Boolean,
+    private val lucene8: Boolean = false,
 ) : AutoCloseable {
     private val chunkDocsCount = chunkFirstDocs.size - 1
 
@@ -162,7 +163,8 @@ public class TermVectorsReader internal constructor(
         vectorsStream.seek(chunkPointers[chunkIdx])
 
         val docBase = vectorsStream.readVInt()
-        val chunkDocs = vectorsStream.readVInt() ushr 1
+        // Lucene 9 added a dirty-chunk bit below the document count; Lucene 8 writes the count alone.
+        val chunkDocs = if (lucene8) vectorsStream.readVInt() else vectorsStream.readVInt() ushr 1
         if (doc < docBase || doc >= docBase + chunkDocs || docBase + chunkDocs > maxDoc) {
             throw CorruptIndexException("Invalid term vector chunk header: docBase=$docBase, chunkDocs=$chunkDocs, doc=$doc")
         }
@@ -198,23 +200,23 @@ public class TermVectorsReader internal constructor(
         val fieldNums = readPackedMsb(vectorsStream, totalDistinctFields, bitsPerFieldNum)
 
         // Field number offsets and per-field flags
-        val bitsPerOff = DirectPacked.unsignedBitsRequired((fieldNums.size - 1).toLong())
-        val allFieldNumOffs = readDirectPackedSlice(vectorsStream, totalFields, bitsPerOff)
+        val bitsPerOff = if (lucene8) packedBitsRequired((fieldNums.size - 1).toLong()) else DirectPacked.unsignedBitsRequired((fieldNums.size - 1).toLong())
+        val allFieldNumOffs = readPackedInts(vectorsStream, totalFields, bitsPerOff)
         val fieldNumOffs = IntArray(numFields) { allFieldNumOffs[skip + it] }
 
         val flagsFormat = vectorsStream.readVInt()
         val allFlags: IntArray = when (flagsFormat) {
             0 -> {
-                val distinctFlags = readDirectPackedSlice(vectorsStream, fieldNums.size, FLAGS_BITS)
+                val distinctFlags = readPackedInts(vectorsStream, fieldNums.size, if (lucene8) LUCENE8_FLAGS_BITS else FLAGS_BITS)
                 IntArray(totalFields) { i -> distinctFlags[allFieldNumOffs[i]] }
             }
-            1 -> readDirectPackedSlice(vectorsStream, totalFields, FLAGS_BITS)
+            1 -> readPackedInts(vectorsStream, totalFields, if (lucene8) LUCENE8_FLAGS_BITS else FLAGS_BITS)
             else -> throw CorruptIndexException("Unknown term vector flags format: $flagsFormat")
         }
 
         // Number of terms per field occurrence
         val bitsPerNumTerms = vectorsStream.readVInt()
-        val numTermsAll = readDirectPackedSlice(vectorsStream, totalFields, bitsPerNumTerms)
+        val numTermsAll = readPackedInts(vectorsStream, totalFields, bitsPerNumTerms)
         var totalTerms = 0
         for (i in 0 until totalFields) totalTerms += numTermsAll[i]
 
@@ -230,9 +232,13 @@ public class TermVectorsReader internal constructor(
             termCursor += count
         }
 
-        val docPrefixLengths = Array(numFields) { i ->
-            val count = numTermsAll[skip + i]
-            IntArray(count) { j -> allPrefixLengths[termCursor + j].toInt() }
+        // Each field's prefix lengths start where the previous field's ended, as its suffix lengths do below.
+        val docPrefixLengths = run {
+            var prefixCursor = termCursor
+            Array(numFields) { i ->
+                val count = numTermsAll[skip + i]
+                IntArray(count) { j -> allPrefixLengths[prefixCursor + j].toInt() }.also { prefixCursor += count }
+            }
         }
         val docSuffixLengths = Array(numFields) { i ->
             val count = numTermsAll[skip + i]
@@ -540,8 +546,32 @@ public class TermVectorsReader internal constructor(
         }
     }
 
-    private companion object {
-        const val FLAGS_BITS = 4
+    /** Lucene 9's length-prefixed `DirectWriter` slices, or Lucene 8's headerless `PackedInts` (most significant bit first). */
+    private fun readPackedInts(input: DataInput, count: Int, bitsPerValue: Int): IntArray =
+        if (lucene8) readPackedMsb(input, count, bitsPerValue) else readDirectPackedSlice(input, count, bitsPerValue)
+
+    public companion object {
+        private const val FLAGS_BITS = 4
+
+        /**
+         * A reader over Lucene 8.x term vectors (`Lucene50TermVectorsFormat`): [vectorsStream] is the `.tvd` file past
+         * its header, read big-endian, and [chunkFirstDocs] / [chunkPointers] list every chunk's first document and
+         * start pointer, ending with the document count and the end of the chunks.
+         */
+        public fun lucene8(
+            vectorsStream: IndexInput,
+            fieldInfos: FieldInfos,
+            chunkFirstDocs: LongArray,
+            chunkPointers: LongArray,
+            maxDoc: Int,
+            deflate: Boolean,
+        ): TermVectorsReader = TermVectorsReader(vectorsStream, fieldInfos, chunkFirstDocs, chunkPointers, maxDoc, deflate, lucene8 = true)
+
+        /** `PackedInts.bitsRequired(POSITIONS | OFFSETS | PAYLOADS)`. */
+        private const val LUCENE8_FLAGS_BITS = 3
+
+        /** Lucene's `PackedInts.bitsRequired`: at least one bit. */
+        private fun packedBitsRequired(maxValue: Long): Int = maxOf(1, 64 - maxValue.countLeadingZeroBits())
     }
 }
 
