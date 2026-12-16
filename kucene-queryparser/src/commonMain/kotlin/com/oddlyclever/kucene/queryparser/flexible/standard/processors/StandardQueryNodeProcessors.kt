@@ -2,7 +2,10 @@ package com.oddlyclever.kucene.queryparser.flexible.standard.processors
 
 import com.oddlyclever.kucene.DateTools
 import com.oddlyclever.kucene.lowercaseLikeLucene
-import com.oddlyclever.kucene.queryparser.parseUsShortDate
+import com.oddlyclever.kucene.queryparser.endOfDay
+import com.oddlyclever.kucene.queryparser.parseShortDate
+import io.github.aughtone.types.locale.Locale
+import kotlinx.datetime.TimeZone
 import com.oddlyclever.kucene.queryparser.PointsType
 import com.oddlyclever.kucene.queryparser.analyzerFoldsCase
 import com.oddlyclever.kucene.queryparser.flexible.core.QueryNodeException
@@ -348,8 +351,8 @@ internal fun parseConfiguredNumber(text: String, type: PointsType): Number = whe
 /**
  * Processes string bounds of [TermRangeQueryNode]s using [ConfigurationKeys.DATE_RESOLUTION] and
  * [ConfigurationKeys.ANALYZER] normalization, matching Apache Lucene's
- * `org.apache.lucene.queryparser.flexible.standard.processors.TermRangeQueryNodeProcessor`. Dates are read as US
- * short dates (`M/d/yy`) in UTC, as Lucene reads them under `Locale.US` in the UTC zone.
+ * `org.apache.lucene.queryparser.flexible.standard.processors.TermRangeQueryNodeProcessor`. Dates are read in
+ * the `LOCALE` key's short date format, as Lucene reads them.
  */
 public open class TermRangeQueryNodeProcessor : QueryNodeProcessorImpl() {
     override fun preProcessNode(node: QueryNode): QueryNode = node
@@ -360,6 +363,8 @@ public open class TermRangeQueryNodeProcessor : QueryNodeProcessorImpl() {
             val fieldStr = node.getField()?.toString()
             val fieldConfig = fieldStr?.let { config?.getFieldConfig(it) }
             val dateRes = fieldConfig?.get(ConfigurationKeys.DATE_RESOLUTION)
+            val locale = config?.get(ConfigurationKeys.LOCALE) ?: Locale.current
+            val timeZone = config?.get(ConfigurationKeys.TIMEZONE) ?: TimeZone.currentSystemDefault()
             val lower = node.getLowerBound() ?: return node
             val upper = node.getUpperBound() ?: return node
             var part1 = lower.getTextAsString()
@@ -369,13 +374,13 @@ public open class TermRangeQueryNodeProcessor : QueryNodeProcessorImpl() {
             val converted = run {
                 if (dateRes == null) return@run false
                 if (part1.isNotEmpty()) {
-                    val d1 = parseUsShortDate(part1, 0L) ?: return@run false
-                    part1 = DateTools.timeToString(d1, dateRes)
+                    val d1 = parseShortDate(part1, locale) ?: return@run false
+                    part1 = DateTools.timeToString(d1.toEpochMilliseconds(), dateRes)
                     lower.setText(part1)
                 }
                 if (part2.isNotEmpty()) {
-                    val d2 = parseUsShortDate(part2, 0L) ?: return@run false
-                    part2 = DateTools.timeToString(if (node.isUpperInclusive()) d2 + 86_400_000L - 1 else d2, dateRes)
+                    val d2 = parseShortDate(part2, locale) ?: return@run false
+                    part2 = DateTools.timeToString((if (node.isUpperInclusive()) endOfDay(d2, timeZone) else d2).toEpochMilliseconds(), dateRes)
                     upper.setText(part2)
                 }
                 true

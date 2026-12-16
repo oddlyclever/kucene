@@ -9,3 +9,4 @@ One hard-to-reverse choice per record, with the forces behind it and the alterna
 | [ADR-0003](ADR-0003-browser-opfs-commit-durability.md) | Browser OPFS commit durability via dual-superblock container | accepted |
 | [ADR-0004](ADR-0004-one-query-execution-model.md) | One query execution model for built-in and custom queries | accepted, implemented |
 | [ADR-0005](ADR-0005-ordinal-sorted-doc-values.md) | Ordinal-based sorted doc values | accepted |
+| [ADR-0006](ADR-0006-locale-dates-in-query-parsers.md) | Locale-aware date ranges in the query parsers | accepted |

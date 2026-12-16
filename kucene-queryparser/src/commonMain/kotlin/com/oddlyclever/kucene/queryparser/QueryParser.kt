@@ -11,6 +11,8 @@ import com.oddlyclever.kucene.Occur
 import com.oddlyclever.kucene.PhraseQuery
 import com.oddlyclever.kucene.PrefixQuery
 import com.oddlyclever.kucene.DateTools
+import io.github.aughtone.types.locale.Locale
+import kotlinx.datetime.TimeZone
 import com.oddlyclever.kucene.MultiTermRewrite
 import com.oddlyclever.kucene.MultiTermScoringQuery
 import com.oddlyclever.kucene.Query
@@ -87,17 +89,17 @@ public open class QueryParser internal constructor(
     public fun getDateResolution(field: String): DateTools.Resolution? = fieldDateResolutions[field] ?: dateResolution
 
     /**
-     * Offset of the local time zone from UTC, in milliseconds, used to place parsed dates, like Lucene's
-     * `setTimeZone`. UTC by default; Lucene defaults to the JVM's zone, which common code cannot see.
+     * The locale whose short date format range bounds are read in, like Lucene's `setLocale`; the current locale by
+     * default, as in Lucene.
      */
-    public var timeZoneOffsetMillis: Long = 0L
+    public var locale: Locale = Locale.current
 
     /**
-     * Parses a range endpoint as a date, returning epoch milliseconds of its local midnight, or `null` when it is
-     * not a date, like the `DateFormat` Lucene's parser takes from `setLocale`. The default reads US short dates
-     * (`M/d/yy`, leniently), which is Lucene's behaviour for `Locale.US`.
+     * The time zone an inclusive upper date bound runs to the end of its day in, like Lucene's `setTimeZone`; the
+     * system zone by default, as in Lucene. Dates themselves are read in the system zone, as Lucene's `DateFormat`
+     * reads them.
      */
-    public var dateParser: (String) -> Long? = { parseUsShortDate(it, timeZoneOffsetMillis) }
+    public var timeZone: TimeZone = TimeZone.currentSystemDefault()
 
     /** [query] scored with [multiTermRewriteMethod], when one is set. */
     private fun withRewrite(query: Query): Query = multiTermRewriteMethod?.let { MultiTermScoringQuery(query, it) } ?: query
@@ -790,8 +792,9 @@ public open class QueryParser internal constructor(
         var p1 = part1
         var p2 = part2
         if (resolution != null) {
-            p1 = part1?.let { dateParser(it) }?.let { DateTools.timeToString(it, resolution) } ?: part1
-            p2 = part2?.let { dateParser(it) }?.let { DateTools.timeToString(if (endInclusive) it + MILLIS_PER_DAY - 1 else it, resolution) } ?: part2
+            p1 = part1?.let { parseShortDate(it, locale) }?.let { DateTools.timeToString(it.toEpochMilliseconds(), resolution) } ?: part1
+            p2 = part2?.let { parseShortDate(it, locale) }
+                ?.let { DateTools.timeToString((if (endInclusive) endOfDay(it, timeZone) else it).toEpochMilliseconds(), resolution) } ?: part2
         }
         val fold = foldsCase(target)
         val lower = p1?.let { if (fold) lowercaseLikeLucene(it) else it }
@@ -912,48 +915,3 @@ internal fun synonymQuery(field: String, terms: List<String>): Query = SynonymQu
 private fun isQueryWhitespace(ch: Char): Boolean =
     ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\u3000'
 
-/**
- * A US short date (`M/d/yy`) as epoch milliseconds of its local midnight, with [offsetMillis] the zone's offset
- * from UTC, read leniently as `java.text.SimpleDateFormat` reads it: surrounding spaces and trailing text are
- * ignored, out-of-range months and days roll over, and a year of exactly two digits falls within 80 years before
- * and 20 after the current year (decided by year, where Java decides by the exact instant).
- */
-@OptIn(kotlin.time.ExperimentalTime::class)
-internal fun parseUsShortDate(text: String, offsetMillis: Long): Long? {
-    val m = Regex("""^[ \t]*(\d{1,9})/[ \t]*(\d{1,9})/[ \t]*(\d{1,9})""").find(text) ?: return null
-    val month = m.groupValues[1].toLong()
-    val day = m.groupValues[2].toLong()
-    val yearText = m.groupValues[3]
-    var year = yearText.toLong()
-    if (yearText.length == 2) {
-        val currentYear = civilYear(kotlin.time.Clock.System.now().toEpochMilliseconds().floorDiv(MILLIS_PER_DAY))
-        val start = currentYear - 80
-        year += start / 100 * 100
-        if (year < start) year += 100
-    }
-    val monthIndex = month - 1
-    val epochDay = daysFromCivil(year + monthIndex.floorDiv(12L), monthIndex.mod(12L) + 1, 1) + (day - 1)
-    return epochDay * MILLIS_PER_DAY - offsetMillis
-}
-
-private const val MILLIS_PER_DAY = 86_400_000L
-
-/** Days since 1970-01-01 of a proleptic Gregorian date. */
-private fun daysFromCivil(year: Long, month: Long, day: Long): Long {
-    val y = if (month <= 2) year - 1 else year
-    val era = y.floorDiv(400L)
-    val yoe = y - era * 400
-    val doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
-    return era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
-}
-
-/** The proleptic Gregorian year of [epochDay]. */
-private fun civilYear(epochDay: Long): Long {
-    val z = epochDay + 719_468
-    val era = z.floorDiv(146_097L)
-    val doe = z - era * 146_097
-    val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
-    val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    val mp = (5 * doy + 2) / 153
-    return yoe + era * 400 + if (mp >= 10) 1 else 0
-}

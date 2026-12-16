@@ -50,6 +50,9 @@ kotlin {
         commonMain {
             dependencies {
                 api(projects.kuceneCore)
+                api(libs.aughtone.types)
+                api(libs.kotlinx.datetime)
+                implementation(libs.aughtone.format.datetime)
             }
         }
         commonTest {

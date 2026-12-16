@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene.queryparser.flexible.standard.config
 
+import io.github.aughtone.types.locale.Locale
+import kotlinx.datetime.TimeZone
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.DateTools
 import com.oddlyclever.kucene.MultiTermRewrite
@@ -167,6 +169,12 @@ public open class StandardQueryConfigHandler : QueryConfigHandler() {
 
         /** Fuzzy query settings ([FuzzyConfig]). */
         public val FUZZY_CONFIG: ConfigurationKey<FuzzyConfig> = ConfigurationKey.newInstance()
+
+        /** Locale whose short date format range bounds are read in ([Locale]); the current locale when unset. */
+        public val LOCALE: ConfigurationKey<Locale> = ConfigurationKey.newInstance()
+
+        /** Time zone inclusive upper date bounds end their day in ([TimeZone]); the system zone when unset. */
+        public val TIMEZONE: ConfigurationKey<TimeZone> = ConfigurationKey.newInstance()
 
         /** Default [DateTools.Resolution]. */
         public val DATE_RESOLUTION: ConfigurationKey<DateTools.Resolution> = ConfigurationKey.newInstance()

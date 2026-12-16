@@ -1,6 +1,8 @@
 package com.oddlyclever.kucene.queryparser
 
 import com.oddlyclever.kucene.DateTools
+import io.github.aughtone.types.locale.Locale
+import kotlinx.datetime.TimeZone
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.BooleanClause
 import com.oddlyclever.kucene.BooleanQuery
@@ -100,13 +102,22 @@ public open class StandardQueryParser(
     public var multiTermRewriteMethod: MultiTermRewrite? = null
 
     /**
-     * The resolution term-range bounds that read as dates (US short dates, `M/d/yy`, in UTC) are converted at, like
+     * The resolution term-range bounds that read as dates in [locale]'s short format are converted at, like
      * Lucene's `StandardQueryParser.setDateResolution`. `null`, the default, leaves bounds as typed.
      */
     public var dateResolution: DateTools.Resolution? = null
 
     /** Per-field date resolutions, overriding [dateResolution], like Lucene's `setDateResolutionMap`. */
     public var dateResolutionMap: Map<String, DateTools.Resolution> = emptyMap()
+
+    /** The locale whose short date format range bounds are read in, like Lucene's `setLocale`; the current locale by default. */
+    public var locale: Locale = Locale.current
+
+    /**
+     * The time zone an inclusive upper date bound runs to the end of its day in, like Lucene's `setTimeZone`; the
+     * system zone by default. Dates are read in the system zone, as Lucene's `DateFormat` reads them.
+     */
+    public var timeZone: TimeZone = TimeZone.currentSystemDefault()
 
     /** [query] scored with [multiTermRewriteMethod], when one is set. */
     private fun withRewrite(query: Query): Query = multiTermRewriteMethod?.let { MultiTermScoringQuery(query, it) } ?: query
@@ -441,10 +452,13 @@ public open class StandardQueryParser(
             skipWs()
             if (i >= n) throw QueryParseException("Unterminated range query")
             if (input[i] == '"') {
+                val start = i
                 val (txt, next) = readQuoted(input, i)
                 i = next
-                return txt to true
+                // An unescaped `*`, quoted or not, is an open bound, as Lucene's OpenRangeQueryNodeProcessor reads it.
+                return txt to (input.substring(start, next) == "\"*\"")
             }
+            val start = i
             val sb = StringBuilder()
             while (i < n && !isQueryWs(input[i]) && input[i] != ']' && input[i] != '}') {
                 val c = input[i]
@@ -458,10 +472,10 @@ public open class StandardQueryParser(
                 }
             }
             if (sb.isEmpty()) throw QueryParseException("Missing bound in range query")
-            return sb.toString() to false
+            return sb.toString() to (input.substring(start, i) == "*")
         }
 
-        val (loRaw, loQuoted) = readBound()
+        val (loRaw, loOpen) = readBound()
         skipWs()
         if (i + 2 > n || input.substring(i, i + 2) != "TO") {
             throw QueryParseException("Expected 'TO' in range query")
@@ -470,15 +484,15 @@ public open class StandardQueryParser(
         if (i >= n || !isQueryWs(input[i])) {
             throw QueryParseException("Expected whitespace after 'TO' in range query")
         }
-        val (hiRaw, hiQuoted) = readBound()
+        val (hiRaw, hiOpen) = readBound()
         skipWs()
         if (i >= n || (input[i] != ']' && input[i] != '}')) {
             throw QueryParseException("Unterminated range query")
         }
         val includeUpper = input[i] == ']'
         i++
-        val lower = if (!loQuoted && loRaw == "*") null else loRaw
-        val upper = if (!hiQuoted && hiRaw == "*") null else hiRaw
+        val lower = if (loOpen) null else loRaw
+        val upper = if (hiOpen) null else hiRaw
         return Tok.Range(lower, upper, includeLower, includeUpper) to i
     }
 
@@ -1162,10 +1176,12 @@ public open class StandardQueryParser(
         val resolution = dateResolutionMap[field] ?: dateResolution
         val converted = run {
             if (resolution == null) return@run false
-            lo?.takeIf { it.isNotEmpty() }?.let { lo = DateTools.timeToString(parseUsShortDate(it, 0L) ?: return@run false, resolution) }
+            lo?.takeIf { it.isNotEmpty() }?.let {
+                lo = DateTools.timeToString((parseShortDate(it, locale) ?: return@run false).toEpochMilliseconds(), resolution)
+            }
             hi?.takeIf { it.isNotEmpty() }?.let {
-                val d = parseUsShortDate(it, 0L) ?: return@run false
-                hi = DateTools.timeToString(if (node.includeUpper) d + 86_400_000L - 1 else d, resolution)
+                val d = parseShortDate(it, locale) ?: return@run false
+                hi = DateTools.timeToString((if (node.includeUpper) endOfDay(d, timeZone) else d).toEpochMilliseconds(), resolution)
             }
             true
         }
