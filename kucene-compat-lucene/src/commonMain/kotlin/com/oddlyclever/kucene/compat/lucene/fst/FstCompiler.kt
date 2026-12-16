@@ -68,12 +68,29 @@ public class FstCompiler<T>(
     /** Total bytes written to the FST stream so far. */
     public val fstSizeInBytes: Long get() = numBytesWritten
 
+    /** Returns [fstSizeInBytes], matching Lucene's `FSTCompiler.fstSizeInBytes`. */
+    public fun fstSizeInBytes(): Long = fstSizeInBytes
+
+    /** Returns estimated FST RAM bytes used ([fstSizeInBytes] in Kucene), matching `FSTCompiler.fstRamBytesUsed`. */
+    public fun fstRamBytesUsed(): Long = fstSizeInBytes
+
     /** Returns the [FstReader] over the compiled bytes when the compiler owns the output buffer. */
     public fun getFstReader(): FstReader {
         check(dataOutput is FstReader) {
             "Configured DataOutput does not implement FstReader: $dataOutput"
         }
         return dataOutput
+    }
+
+    /** Alias for [getFstReader], matching Lucene's `FSTCompiler.getFSTReader`. */
+    public fun getFSTReader(): FstReader = getFstReader()
+
+    /** Alias for [getFstReader], matching Lucene's `FSTCompiler.getOnHeapReaderWriter`. */
+    public fun getOnHeapReaderWriter(): FstReader = getFstReader()
+
+    /** Adds sorted [IntsRef] [input] mapped to [output]. */
+    public fun add(input: IntsRef, output: T) {
+        add(input.ints, output, input.offset, input.length)
     }
 
     /** Adds sorted integer sequence [input] (`offset until offset + length`) mapped to [output]. */
@@ -912,6 +929,56 @@ public class FstCompiler<T>(
                 reader = ReverseBytesReader(copiedNodes)
             }
         }
+    }
+
+    /**
+     * Fluent builder configuring an [FstCompiler], matching Apache Lucene's `FSTCompiler.Builder`.
+     */
+    public class Builder<T>(
+        private val inputType: InputType,
+        private val outputs: Outputs<T>,
+    ) {
+        private var allowFixedLengthArcs: Boolean = true
+        private var directAddressingMaxOversizingFactor: Float = DEFAULT_DIRECT_ADDRESSING_MAX_OVERSIZING_FACTOR
+        private var suffixRamLimitMB: Double = 32.0
+        private var version: Int = Fst.VERSION_CURRENT
+        private var dataOutput: DataOutput? = null
+
+        /** Sets whether arcs within a node may use fixed-width direct/binary-search tables. */
+        public fun allowFixedLengthArcs(allowFixedLengthArcs: Boolean): Builder<T> = apply {
+            this.allowFixedLengthArcs = allowFixedLengthArcs
+        }
+
+        /** Sets the direct-addressing table oversizing threshold factor. */
+        public fun directAddressingMaxOversizingFactor(factor: Float): Builder<T> = apply {
+            this.directAddressingMaxOversizingFactor = factor
+        }
+
+        /** Sets the suffix deduplication hash RAM budget in megabytes (`0.0` disables deduplication). */
+        public fun suffixRAMLimitMB(suffixRamLimitMB: Double): Builder<T> = apply {
+            this.suffixRamLimitMB = suffixRamLimitMB
+        }
+
+        /** Sets the serialized FST format version (e.g. [Fst.VERSION_CURRENT]). */
+        public fun setVersion(version: Int): Builder<T> = apply {
+            this.version = version
+        }
+
+        /** Directs compiled node bytes to [dataOutput] instead of the default in-memory buffer. */
+        public fun dataOutput(dataOutput: DataOutput): Builder<T> = apply {
+            this.dataOutput = dataOutput
+        }
+
+        /** Builds a configured [FstCompiler]. */
+        public fun build(): FstCompiler<T> = FstCompiler(
+            inputType = inputType,
+            outputs = outputs,
+            allowFixedLengthArcs = allowFixedLengthArcs,
+            directAddressingMaxOversizingFactor = directAddressingMaxOversizingFactor,
+            suffixRamLimitMB = suffixRamLimitMB,
+            version = version,
+            dataOutput = dataOutput,
+        )
     }
 
     public companion object {

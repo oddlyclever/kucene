@@ -217,6 +217,9 @@ public class Lucene104PostingsWriter(
         }
     }
 
+    /** Returns a fresh [IntBlockTermState] for encoding term dictionary entries. */
+    public fun newTermState(): IntBlockTermState = IntBlockTermState()
+
     /** Writes the postings header the terms dictionary carries in its `.tim` file. */
     public fun init(termsOut: IndexOutput) {
         CodecUtil.writeIndexHeader(termsOut, Lucene104PostingsFormat.TERMS_CODEC, Lucene104PostingsFormat.VERSION_CURRENT, segmentId, segmentSuffix)

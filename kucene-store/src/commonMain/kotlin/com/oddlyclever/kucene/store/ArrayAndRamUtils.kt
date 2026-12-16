@@ -24,6 +24,10 @@ public interface Accountable {
 /**
  * Multiplatform object-size constants, alignment helpers, and human-readable byte formatting
  * matching Apache Lucene 10.6's `org.apache.lucene.util.RamUsageEstimator`.
+ *
+ * Lucene's JVM reflection-based object-graph sizing helpers (`shallowSizeOf(Object)` /
+ * `sizeOfObject`) are intentionally omitted in pure-Kotlin `commonMain`; use [Accountable] and the
+ * `shallowSizeOf*` array/constant helpers instead.
  */
 public object RamUsageEstimator {
     /** Bytes in one kibibyte (`1024`). */

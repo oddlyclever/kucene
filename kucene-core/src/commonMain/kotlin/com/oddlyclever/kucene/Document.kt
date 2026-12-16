@@ -3,11 +3,29 @@ package com.oddlyclever.kucene
 /**
  * A single field attached to a [Document].
  *
+ * Kucene models fields as an immutable sealed hierarchy rather than Lucene Java's mutable
+ * `Field` + `IndexableField` class, so setter/stream plumbing (`set*Value`, `readerValue`,
+ * `tokenStream`, `tokenStreamValue`, `fieldType`, `invertableType`, `storedValue`) is
+ * intentionally omitted.
+ *
  * - [TextField]: tokenised by an [Analyzer], indexed with positions for BM25 and phrase search, and optionally stored.
  * - [StringField]: indexed as a single un-tokenised exact term (for IDs, levels, or tags), and optionally stored.
  * - [StoredField]: stored for retrieval on search hits without being indexed.
  */
 public sealed interface Field {
+    /** Whether a field's raw value is stored in the index, matching `org.apache.lucene.document.Field.Store`. */
+    public enum class Store {
+        /** Store the field value in the index for retrieval. */
+        YES,
+
+        /** Do not store the field value in the index. */
+        NO,
+        ;
+
+        /** Converts this enum constant to the boolean [stored] flag used by Kucene field constructors. */
+        public fun toBoolean(): Boolean = this == YES
+    }
+
     /** The field name. */
     public val name: String
 
@@ -123,6 +141,28 @@ public data class SortedNumericDocValuesField(
 ) : Field {
     override val value: String get() = numericValue.toString()
     override val stored: Boolean = false
+
+    public companion object {
+        /** Creates an indexed [SortedNumericDocValuesField] matching Lucene's `indexedField`. */
+        public fun indexedField(name: String, value: Long): SortedNumericDocValuesField =
+            SortedNumericDocValuesField(name, value)
+
+        /** Creates a slow doc-values exact-value query, matching Lucene's `newSlowExactQuery`. */
+        public fun newSlowExactQuery(field: String, value: Long): Query =
+            newSlowRangeQuery(field, value, value)
+
+        /** Creates a slow doc-values inclusive range query `[lowerValue, upperValue]`, matching Lucene's `newSlowRangeQuery`. */
+        public fun newSlowRangeQuery(field: String, lowerValue: Long, upperValue: Long): Query =
+            DocValuesRangeQuery(field, lowerValue, upperValue)
+
+        /** Creates a slow doc-values set query matching any of [numbers], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, vararg numbers: Long): Query =
+            SortedNumericDocValuesSetQuery(field, *numbers)
+
+        /** Creates a slow doc-values set query matching any of [numbers], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, numbers: Collection<Long>): Query =
+            SortedNumericDocValuesSetQuery(field, numbers)
+    }
 }
 
 public data class NumericDocValuesField(
@@ -131,6 +171,28 @@ public data class NumericDocValuesField(
 ) : Field {
     override val value: String get() = numericValue.toString()
     override val stored: Boolean = false
+
+    public companion object {
+        /** Creates an indexed [NumericDocValuesField] matching Lucene's `indexedField`. */
+        public fun indexedField(name: String, value: Long): NumericDocValuesField =
+            NumericDocValuesField(name, value)
+
+        /** Creates a slow doc-values exact-value query, matching Lucene's `newSlowExactQuery`. */
+        public fun newSlowExactQuery(field: String, value: Long): Query =
+            newSlowRangeQuery(field, value, value)
+
+        /** Creates a slow doc-values inclusive range query `[lowerValue, upperValue]`, matching Lucene's `newSlowRangeQuery`. */
+        public fun newSlowRangeQuery(field: String, lowerValue: Long, upperValue: Long): Query =
+            DocValuesRangeQuery(field, lowerValue, upperValue)
+
+        /** Creates a slow doc-values set query matching any of [numbers], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, vararg numbers: Long): Query =
+            SortedNumericDocValuesSetQuery(field, *numbers)
+
+        /** Creates a slow doc-values set query matching any of [numbers], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, numbers: Collection<Long>): Query =
+            SortedNumericDocValuesSetQuery(field, numbers)
+    }
 }
 
 /**
@@ -165,6 +227,33 @@ public data class SortedDocValuesField(
 ) : Field {
     override val value: String get() = stringValue
     override val stored: Boolean = false
+
+    public companion object {
+        /** Creates an indexed [SortedDocValuesField] matching Lucene's `indexedField`. */
+        public fun indexedField(name: String, value: String): SortedDocValuesField =
+            SortedDocValuesField(name, value)
+
+        /** Creates a slow doc-values exact-term query, matching Lucene's `newSlowExactQuery`. */
+        public fun newSlowExactQuery(field: String, value: String): Query =
+            newSlowRangeQuery(field, value, value, lowerInclusive = true, upperInclusive = true)
+
+        /** Creates a slow doc-values term range query, matching Lucene's `newSlowRangeQuery`. */
+        public fun newSlowRangeQuery(
+            field: String,
+            lowerValue: String?,
+            upperValue: String?,
+            lowerInclusive: Boolean = true,
+            upperInclusive: Boolean = true,
+        ): Query = SortedDocValuesRangeQuery(field, lowerValue, upperValue, lowerInclusive, upperInclusive)
+
+        /** Creates a slow doc-values term-set query matching any of [values], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, vararg values: String): Query =
+            SortedDocValuesSetQuery(field, *values)
+
+        /** Creates a slow doc-values term-set query matching any of [values], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, values: Collection<String>): Query =
+            SortedDocValuesSetQuery(field, values)
+    }
 }
 
 /**
@@ -177,6 +266,33 @@ public data class SortedSetDocValuesField(
 ) : Field {
     override val value: String get() = stringValue
     override val stored: Boolean = false
+
+    public companion object {
+        /** Creates an indexed [SortedSetDocValuesField] matching Lucene's `indexedField`. */
+        public fun indexedField(name: String, value: String): SortedSetDocValuesField =
+            SortedSetDocValuesField(name, value)
+
+        /** Creates a slow doc-values exact-term query, matching Lucene's `newSlowExactQuery`. */
+        public fun newSlowExactQuery(field: String, value: String): Query =
+            newSlowRangeQuery(field, value, value, lowerInclusive = true, upperInclusive = true)
+
+        /** Creates a slow doc-values term range query, matching Lucene's `newSlowRangeQuery`. */
+        public fun newSlowRangeQuery(
+            field: String,
+            lowerValue: String?,
+            upperValue: String?,
+            lowerInclusive: Boolean = true,
+            upperInclusive: Boolean = true,
+        ): Query = SortedDocValuesRangeQuery(field, lowerValue, upperValue, lowerInclusive, upperInclusive)
+
+        /** Creates a slow doc-values term-set query matching any of [values], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, vararg values: String): Query =
+            SortedDocValuesSetQuery(field, *values)
+
+        /** Creates a slow doc-values term-set query matching any of [values], matching Lucene's `newSlowSetQuery`. */
+        public fun newSlowSetQuery(field: String, values: Collection<String>): Query =
+            SortedDocValuesSetQuery(field, values)
+    }
 }
 
 /**
@@ -187,31 +303,72 @@ public open class BinaryDocValuesField(
     override val name: String,
     binaryValue: ByteArray,
 ) : Field {
+    /** Mutable backing byte array; subclasses may update in place via [updateBinaryValue]. */
+    protected var rawBinaryValue: ByteArray = binaryValue.copyOf()
+
     /** A copy of the stored byte array value. */
-    public val binaryValue: ByteArray = binaryValue.copyOf()
+    public val binaryValue: ByteArray
+        get() = rawBinaryValue.copyOf()
+
+    /** Replaces the stored byte array with a copy of [bytes]. */
+    protected fun updateBinaryValue(bytes: ByteArray) {
+        rawBinaryValue = bytes.copyOf()
+    }
 
     override val value: String
-        get() = binaryValue.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+        get() = rawBinaryValue.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
 
     override val stored: Boolean = false
 
     override fun equals(other: Any?): Boolean =
-        other is BinaryDocValuesField && name == other.name && binaryValue.contentEquals(other.binaryValue)
+        other is BinaryDocValuesField && name == other.name && rawBinaryValue.contentEquals(other.rawBinaryValue)
 
-    override fun hashCode(): Int = name.hashCode() * 31 + binaryValue.contentHashCode()
+    override fun hashCode(): Int = name.hashCode() * 31 + rawBinaryValue.contentHashCode()
 }
 
 /**
- * A unit of indexing and search: an ordered collection of named [fields].
+ * A unit of indexing and search: an immutable ordered collection of named [fields], matching the
+ * read/iteration surface of Apache Lucene's `org.apache.lucene.document.Document`.
+ *
+ * Because [Document] is an immutable Kotlin data class, Lucene's in-place mutators (`add`,
+ * `clear`, `removeField`, `removeFields`) are intentionally omitted; construct updated documents
+ * with `copy(fields = ...)` instead.
  */
 public data class Document(
     public val fields: List<Field> = emptyList(),
-) {
+) : Iterable<Field> {
+    override fun iterator(): Iterator<Field> = fields.iterator()
+
+    /** Returns the first [Field] matching [name], or `null` if absent, matching Lucene's `getField`. */
+    public fun getField(name: String): Field? = fields.firstOrNull { it.name == name }
+
+    /** Returns all [Field]s matching [name] in order, matching Lucene's `getFields`. */
+    public fun getFields(name: String): List<Field> = fields.filter { it.name == name }
+
     /** Returns the first stored or raw value for [name], or null if absent. */
     public fun get(name: String): String? = fields.firstOrNull { it.name == name }?.value
 
     /** Returns all values for [name] in order, or an empty list if absent. */
     public fun getValues(name: String): List<String> = fields.filter { it.name == name }.map { it.value }
+
+    /** Returns the first binary payload for [name], or `null` if absent, matching Lucene's `getBinaryValue`. */
+    public fun getBinaryValue(name: String): ByteArray? =
+        fields.firstNotNullOfOrNull { extractBinaryValue(it, name) }
+
+    /** Returns all binary payloads for [name] in order, matching Lucene's `getBinaryValues`. */
+    public fun getBinaryValues(name: String): List<ByteArray> =
+        fields.mapNotNull { extractBinaryValue(it, name) }
+
+    private fun extractBinaryValue(field: Field, name: String): ByteArray? =
+        if (field.name != name) {
+            null
+        } else {
+            when (field) {
+                is BinaryDocValuesField -> field.binaryValue
+                is PackedPointField -> field.packedValue
+                else -> null
+            }
+        }
 
     public companion object {
         /** Builds a [Document] from the given [fields]. */

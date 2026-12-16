@@ -6,9 +6,11 @@ import com.oddlyclever.kucene.store.DataOutput
 import com.oddlyclever.kucene.store.IndexInput
 import com.oddlyclever.kucene.store.IndexOutput
 import com.oddlyclever.kucene.store.MathUtil
+import com.oddlyclever.kucene.compat.lucene.PointValues
 import com.oddlyclever.kucene.store.NamedSPILoader
 import com.oddlyclever.kucene.store.index.BinaryDocValues
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.DocValuesSkipper
 import com.oddlyclever.kucene.store.index.FieldInfo
 import com.oddlyclever.kucene.store.index.Fields
 import com.oddlyclever.kucene.store.index.FixedBitSet
@@ -564,6 +566,53 @@ public abstract class DocValuesConsumer protected constructor() : AutoCloseable 
 
     /** Writes a sorted-set doc-values column for [field] supplied by [valuesProducer]. */
     public abstract fun addSortedSetField(field: FieldInfo, valuesProducer: DocValuesProducer)
+
+    /** Merges a single numeric [fieldInfo] using [mergeState]. */
+    public open fun mergeNumericField(fieldInfo: FieldInfo, mergeState: MergeState) {}
+
+    /** Merges a single binary [fieldInfo] using [mergeState]. */
+    public open fun mergeBinaryField(fieldInfo: FieldInfo, mergeState: MergeState) {}
+
+    /** Merges a single sorted [fieldInfo] using [mergeState]. */
+    public open fun mergeSortedField(fieldInfo: FieldInfo, mergeState: MergeState) {}
+
+    /** Merges a single sorted-numeric [fieldInfo] using [mergeState]. */
+    public open fun mergeSortedNumericField(fieldInfo: FieldInfo, mergeState: MergeState) {}
+
+    /** Merges a single sorted-set [fieldInfo] using [mergeState]. */
+    public open fun mergeSortedSetField(fieldInfo: FieldInfo, mergeState: MergeState) {}
+
+    public companion object {
+        /**
+         * Returns `true` if every multi-valued document in [values] has at most one value,
+         * matching Lucene's `DocValuesConsumer.isSingleValued`.
+         */
+        public fun isSingleValued(values: SortedNumericDocValues): Boolean {
+            val single = com.oddlyclever.kucene.store.index.DocValues.unwrapSingleton(values)
+            if (single != null) return true
+            while (true) {
+                val d = values.nextDoc()
+                if (d == DocIdSetIterator.NO_MORE_DOCS) break
+                if (values.longValues().size > 1) return false
+            }
+            return true
+        }
+
+        /**
+         * Adapts a single-valued [SortedNumericDocValues] as a single-value iterable view, matching
+         * Lucene's `DocValuesConsumer.singletonView` helper.
+         */
+        public fun singletonView(values: SortedNumericDocValues): NumericDocValues =
+            com.oddlyclever.kucene.store.index.DocValues.unwrapSingleton(values)
+                ?: object : NumericDocValues() {
+                    override fun docID(): Int = values.docID()
+                    override fun nextDoc(): Int = values.nextDoc()
+                    override fun advance(target: Int): Int = values.advance(target)
+                    override fun advanceExact(target: Int): Boolean = values.advanceExact(target)
+                    override fun cost(): Long = values.cost()
+                    override fun longValue(): Long = values.longValues()[0]
+                }
+    }
 }
 
 /**
@@ -589,6 +638,9 @@ public abstract class DocValuesProducer protected constructor() : AutoCloseable 
     /** Verifies integrity across doc-values files. */
     public abstract fun checkIntegrity()
 
+    /** Returns the [DocValuesSkipper] index for [field], or `null` if unavailable. */
+    public open fun getSkipper(field: FieldInfo): DocValuesSkipper? = null
+
     /** Returns an instance optimized for sequential merge reads. */
     public open fun getMergeInstance(): DocValuesProducer = this
 }
@@ -612,6 +664,9 @@ public abstract class NormsFormat protected constructor() {
 public abstract class NormsConsumer protected constructor() : AutoCloseable {
     /** Persists norms for [field] supplied by [normsProducer]. */
     public abstract fun addNormsField(field: FieldInfo, normsProducer: NormsProducer)
+
+    /** Merges length norms for [fieldInfo] described by [mergeState]. */
+    public open fun mergeNormsField(fieldInfo: FieldInfo, mergeState: MergeState) {}
 }
 
 /**
@@ -671,6 +726,9 @@ public abstract class PointsWriter protected constructor() : AutoCloseable {
  * `org.apache.lucene.codecs.PointsReader`.
  */
 public abstract class PointsReader protected constructor() : AutoCloseable {
+    /** Returns [PointValues] for [fieldName], or `null` if none were written, matching `PointsReader.getValues`. */
+    public open fun getValues(fieldName: String): PointValues? = null
+
     /** Verifies checksum integrity across point index and data files. */
     public abstract fun checkIntegrity()
 

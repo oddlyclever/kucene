@@ -18,6 +18,7 @@ import com.oddlyclever.kucene.compat.lucene.codecs.hnsw.ScalarQuantizedVectorSco
 import com.oddlyclever.kucene.compat.lucene.codecs.toApacheSegmentInfo
 import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.RamUsageEstimator
+import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
 import com.oddlyclever.kucene.store.index.DocsWithFieldSet
 import com.oddlyclever.kucene.store.index.FieldInfo
@@ -37,6 +38,12 @@ import com.oddlyclever.kucene.compat.lucene.VectorSimilarityFunction as ApacheVe
 public open class Lucene99ScalarQuantizedVectorScorer(
     flatVectorsScorer: FlatVectorsScorer,
 ) : ScalarQuantizedVectorScorer(flatVectorsScorer) {
+    /** Returns a pairwise ordinal [FlatVectorsScorer.ScorerSupplier] over [vectors], matching Lucene's `getRandomVectorScorerSupplier`. */
+    override fun getRandomVectorScorerSupplier(
+        similarityFunction: VectorSimilarityKind,
+        vectors: com.oddlyclever.kucene.store.index.KnnVectorValues,
+    ): FlatVectorsScorer.ScorerSupplier = super.getRandomVectorScorerSupplier(similarityFunction, vectors)
+
     override fun toString(): String = "Lucene99ScalarQuantizedVectorScorer(flat=$flatVectorsScorer)"
 }
 
@@ -103,7 +110,16 @@ public class Lucene99FlatVectorsReader(
     }
 
     /** Returns the number of vectors recorded for [fieldInfo]. */
-    public fun getVectorCount(fieldInfo: FieldInfo): Int = fieldsByNumber[fieldInfo.number]?.docs?.size ?: 0
+    public override fun getVectorCount(fieldInfo: FieldInfo): Int = fieldsByNumber[fieldInfo.number]?.docs?.size ?: 0
+
+    /** Returns estimated off-heap byte size breakdown per vector file for [fieldInfo]. */
+    public override fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long> {
+        val fv = fieldsByNumber[fieldInfo.number] ?: return emptyMap()
+        val dim = fv.dimension.toLong()
+        val count = fv.docs.size.toLong()
+        val elemBytes = if (fv.byteVectors != null) 1L else 4L
+        return mapOf("vec" to count * dim * elemBytes)
+    }
 
     override fun ramBytesUsed(): Long = RamUsageEstimator.NUM_BYTES_OBJECT_HEADER + fieldsByNumber.size * 64L
 
@@ -212,7 +228,7 @@ public class Lucene99HnswVectorsReader(
     public fun getFlatVectorsReader(): FlatVectorsReader = flatVectorsReader
 
     /** Completes merge cleanup once sequential merge reads end. */
-    public fun finishMerge() {}
+    public override fun finishMerge() {}
 
     override fun checkIntegrity() {
         flatVectorsReader.checkIntegrity()
@@ -230,8 +246,43 @@ public class Lucene99HnswVectorsReader(
     }
 
     /** Returns total stored vector count for [fieldInfo]. */
-    public fun getVectorCount(fieldInfo: FieldInfo): Int =
+    public override fun getVectorCount(fieldInfo: FieldInfo): Int =
         (flatVectorsReader as? Lucene99FlatVectorsReader)?.getVectorCount(fieldInfo) ?: 0
+
+    /** Returns off-heap byte size breakdown for [fieldInfo], matching `Lucene99HnswVectorsReader.getOffHeapByteSize`. */
+    public override fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long> =
+        flatVectorsReader.getOffHeapByteSize(fieldInfo) ?: emptyMap()
+
+    /** Returns quantization state metadata for [field], or `null` when unquantized. */
+    public fun getQuantizationState(field: String): Any? = null
+
+    /** Returns quantized byte vector values for [field], or `null` when unquantized. */
+    public fun getQuantizedVectorValues(field: String): ByteVectorValues? = null
+
+    /** Returns a merge-time scorer supplier over [field] when supported by the flat reader. */
+    public fun getRandomVectorScorerSupplierForMerge(field: String): FlatVectorsScorer.ScorerSupplier? {
+        val fi = readState.fieldInfos.fieldInfo(field) ?: return null
+        val vectors = getFloatVectorValues(field) ?: getByteVectorValues(field) ?: return null
+        return flatVectorsReader.getFlatVectorScorer(field).getRandomVectorScorerSupplier(fi.vectorSimilarity, vectors)
+    }
+
+    override fun search(
+        field: String,
+        target: FloatArray,
+        acceptDocs: Bits?,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        flatVectorsReader.search(field, target, acceptDocs, collect)
+    }
+
+    override fun search(
+        field: String,
+        target: ByteArray,
+        acceptDocs: Bits?,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        flatVectorsReader.search(field, target, acceptDocs, collect)
+    }
 
     override fun getMergeInstance(): KnnVectorsReader = this
 
@@ -280,6 +331,10 @@ public class Lucene99HnswVectorsWriter(
 
     override fun addField(fieldInfo: FieldInfo): KnnFieldVectorsWriter<*> =
         flatVectorsWriter.addField(fieldInfo)
+
+    override fun mergeOneField(fieldInfo: FieldInfo, mergeState: MergeState) {
+        flatVectorsWriter.mergeOneFlatVectorField(fieldInfo, mergeState)
+    }
 
     override fun flush(maxDoc: Int, sortMap: MergeState.DocMap?) {
         flatVectorsWriter.flush(maxDoc, sortMap)

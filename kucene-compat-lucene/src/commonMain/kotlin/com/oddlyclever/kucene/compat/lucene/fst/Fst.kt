@@ -7,7 +7,8 @@ import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.DataOutput
 
 /**
- * Specifies the allowed label width for transitions in an [Fst].
+ * Specifies the allowed label width for transitions in an [Fst] (Lucene's `FST.INPUT_TYPE`; also
+ * exposed via top-level [INPUT_TYPE]).
  */
 public enum class InputType(internal val code: Byte) {
     /** Unsigned 8-bit byte labels (`0..255`). */
@@ -21,7 +22,8 @@ public enum class InputType(internal val code: Byte) {
 }
 
 /**
- * Serialized header metadata describing an [Fst].
+ * Serialized header metadata describing an [Fst] (Lucene's `FST.FSTMetadata`; also exposed via
+ * top-level [FSTMetadata]).
  */
 public class FstMetadata<T>(
     public val inputType: InputType,
@@ -84,6 +86,9 @@ public class Fst<T>(
 
     /** Total serialized FST node byte length. */
     public val numBytes: Long get() = metadata.numBytes
+
+    /** Returns [numBytes], matching Lucene's `FST.numBytes`. */
+    public fun numBytes(): Long = metadata.numBytes
 
     /** Output for the empty input sequence, or `null` if not accepted. */
     public val emptyOutput: T? get() = metadata.emptyOutput
@@ -755,6 +760,10 @@ public class Fst<T>(
         /** Constructs an [Fst] from [metadata] and [reader], returning `null` if [metadata] is `null`. */
         public fun <T> fromFstReader(metadata: FstMetadata<T>?, reader: FstReader): Fst<T>? =
             if (metadata == null) null else Fst(metadata, reader)
+
+        /** Alias for [fromFstReader] matching Lucene's `FST.fromFSTReader`. */
+        public fun <T> fromFSTReader(metadata: FstMetadata<T>?, reader: FstReader): Fst<T>? =
+            fromFstReader(metadata, reader)
 
         /** Reads [FstMetadata] serialized by Apache Lucene `FST.FSTMetadata.save`. */
         public fun <T> readMetadata(metaIn: DataInput, outputs: Outputs<T>): FstMetadata<T> {

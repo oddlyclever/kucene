@@ -2,6 +2,9 @@ package com.oddlyclever.kucene.compat.lucene
 
 import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.DataOutput
+import com.oddlyclever.kucene.store.EndOfFileException
+import com.oddlyclever.kucene.store.LongsRef
+import kotlin.math.ceil
 
 /**
  * Random-access sequence of 64-bit integers indexed by a 64-bit ordinal (`0 <= index < size`).
@@ -26,8 +29,17 @@ public abstract class LongValues {
  * Ports Apache Lucene's `org.apache.lucene.util.packed.PackedInts`.
  */
 public object PackedInts {
+    /** Binary format version for monotonic arrays without zigzag encoding (`2`). */
+    public const val VERSION_MONOTONIC_WITHOUT_ZIGZAG: Int = 2
+
+    /** Earliest supported PackedInts binary format version (`2`). */
+    public const val VERSION_START: Int = VERSION_MONOTONIC_WITHOUT_ZIGZAG
+
     /** Binary format version compatible with Apache Lucene 10.6 `PackedInts`. */
-    public const val VERSION_CURRENT: Int = 2
+    public const val VERSION_CURRENT: Int = VERSION_MONOTONIC_WITHOUT_ZIGZAG
+
+    /** Codec identifier string written by Lucene `PackedInts` streams. */
+    public const val CODEC_NAME: String = "PackedInts"
 
     /** Acceptable overhead ratio optimizing solely for minimal memory footprint (`0f`). */
     public const val COMPACT: Float = 0f
@@ -43,6 +55,232 @@ public object PackedInts {
 
     /** Default temporary buffer size for bulk packed copies. */
     public const val DEFAULT_BUFFER_SIZE: Int = 1024
+
+    /** Validates that [version] lies in `[VERSION_START, VERSION_CURRENT]`. */
+    public fun checkVersion(version: Int) {
+        if (version < VERSION_START) {
+            throw IllegalArgumentException(
+                "Version is too old, should be at least $VERSION_START (got $version)",
+            )
+        } else if (version > VERSION_CURRENT) {
+            throw IllegalArgumentException(
+                "Version is too new, should be at most $VERSION_CURRENT (got $version)",
+            )
+        }
+    }
+
+    /**
+     * Wire format used to serialize packed integer sequences, matching Apache Lucene's
+     * `PackedInts.Format`.
+     */
+    public enum class Format(
+        /** Numeric wire ID for this format (`0` or `1`). */
+        public val id: Int,
+    ) {
+        /** Compact bit-packed format storing values contiguously without intra-block padding. */
+        PACKED(0) {
+            override fun byteCount(packedIntsVersion: Int, valueCount: Int, bitsPerValue: Int): Long =
+                ceil((valueCount.toDouble() * bitsPerValue) / 8.0).toLong()
+        },
+
+        /**
+         * Word-aligned format padding unused high bits inside each 64-bit word.
+         */
+        PACKED_SINGLE_BLOCK(1) {
+            override fun longCount(packedIntsVersion: Int, valueCount: Int, bitsPerValue: Int): Int {
+                val valuesPerBlock = 64 / bitsPerValue
+                return ceil(valueCount.toDouble() / valuesPerBlock).toInt()
+            }
+
+            override fun isSupported(bitsPerValue: Int): Boolean =
+                bitsPerValue in SINGLE_BLOCK_SUPPORTED
+
+            override fun overheadPerValue(bitsPerValue: Int): Float {
+                require(isSupported(bitsPerValue)) { "Unsupported bitsPerValue for PACKED_SINGLE_BLOCK: $bitsPerValue" }
+                val valuesPerBlock = 64 / bitsPerValue
+                val overhead = 64 % bitsPerValue
+                return overhead.toFloat() / valuesPerBlock
+            }
+        };
+
+        /**
+         * Returns the encoded byte length for [valueCount] integers of width [bitsPerValue].
+         */
+        public open fun byteCount(packedIntsVersion: Int, valueCount: Int, bitsPerValue: Int): Long =
+            8L * longCount(packedIntsVersion, valueCount, bitsPerValue)
+
+        /**
+         * Returns the number of 64-bit words required to store [valueCount] integers of width
+         * [bitsPerValue].
+         */
+        public open fun longCount(packedIntsVersion: Int, valueCount: Int, bitsPerValue: Int): Int =
+            ((byteCount(packedIntsVersion, valueCount, bitsPerValue) + 7L) ushr 3).toInt()
+
+        /** Returns `true` if [bitsPerValue] is valid for this format. */
+        public open fun isSupported(bitsPerValue: Int): Boolean = bitsPerValue in 1..64
+
+        /** Returns the average padding bits wasted per value for [bitsPerValue]. */
+        public open fun overheadPerValue(bitsPerValue: Int): Float {
+            require(isSupported(bitsPerValue)) { "Unsupported bitsPerValue: $bitsPerValue" }
+            return 0f
+        }
+
+        /** Returns [overheadPerValue]`(bitsPerValue) / bitsPerValue`. */
+        public fun overheadRatio(bitsPerValue: Int): Float {
+            require(isSupported(bitsPerValue)) { "Unsupported bitsPerValue: $bitsPerValue" }
+            return overheadPerValue(bitsPerValue) / bitsPerValue
+        }
+
+        public companion object {
+            internal val SINGLE_BLOCK_SUPPORTED: Set<Int> =
+                setOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 21, 32)
+
+            /** Looks up a [Format] by numeric [id], throwing [IllegalArgumentException] if unknown. */
+            public fun byId(id: Int): Format =
+                entries.firstOrNull { it.id == id }
+                    ?: throw IllegalArgumentException("Unknown format id: $id")
+        }
+    }
+
+    /**
+     * Pairs a [Format] with the selected bit width per value, matching `PackedInts.FormatAndBits`.
+     */
+    public data class FormatAndBits(
+        public val format: Format,
+        public val bitsPerValue: Int,
+    )
+
+    /**
+     * Selects the fastest [FormatAndBits] whose per-value overhead stays within
+     * [acceptableOverheadRatio], matching `PackedInts.fastestFormatAndBits`.
+     */
+    public fun fastestFormatAndBits(
+        valueCount: Int,
+        bitsPerValue: Int,
+        acceptableOverheadRatio: Float,
+    ): FormatAndBits {
+        var clamped = maxOf(COMPACT, acceptableOverheadRatio)
+        clamped = minOf(FASTEST, clamped)
+        val acceptableOverheadPerValue = clamped * bitsPerValue
+        val maxBitsPerValue = bitsPerValue + acceptableOverheadPerValue.toInt()
+        val actualBitsPerValue = when {
+            bitsPerValue <= 8 && maxBitsPerValue >= 8 -> 8
+            bitsPerValue <= 16 && maxBitsPerValue >= 16 -> 16
+            bitsPerValue <= 32 && maxBitsPerValue >= 32 -> 32
+            bitsPerValue <= 64 && maxBitsPerValue >= 64 -> 64
+            else -> bitsPerValue
+        }
+        return FormatAndBits(Format.PACKED, actualBitsPerValue)
+    }
+
+    /**
+     * Bulk decoder unpacking fixed-width integers from `LongArray` or `ByteArray` blocks,
+     * matching Apache Lucene's `PackedInts.Decoder`.
+     */
+    public interface Decoder {
+        /** Minimum number of 64-bit word blocks decoded per iteration. */
+        public fun longBlockCount(): Int
+
+        /** Number of values stored in [longBlockCount] 64-bit word blocks. */
+        public fun longValueCount(): Int
+
+        /** Minimum number of byte blocks decoded per iteration. */
+        public fun byteBlockCount(): Int
+
+        /** Number of values stored in [byteBlockCount] byte blocks. */
+        public fun byteValueCount(): Int
+
+        /** Decodes `iterations * longValueCount()` values from [blocks] into [values]. */
+        public fun decode(blocks: LongArray, blocksOffset: Int, values: LongArray, valuesOffset: Int, iterations: Int)
+
+        /** Decodes `iterations * byteValueCount()` values from byte [blocks] into [values]. */
+        public fun decode(blocks: ByteArray, blocksOffset: Int, values: LongArray, valuesOffset: Int, iterations: Int)
+
+        /** Decodes `iterations * longValueCount()` values from [blocks] into `IntArray` [values]. */
+        public fun decode(blocks: LongArray, blocksOffset: Int, values: IntArray, valuesOffset: Int, iterations: Int)
+
+        /** Decodes `iterations * byteValueCount()` values from byte [blocks] into `IntArray` [values]. */
+        public fun decode(blocks: ByteArray, blocksOffset: Int, values: IntArray, valuesOffset: Int, iterations: Int)
+    }
+
+    /**
+     * Bulk encoder packing fixed-width integers into `LongArray` or `ByteArray` blocks,
+     * matching Apache Lucene's `PackedInts.Encoder`.
+     */
+    public interface Encoder {
+        /** Minimum number of 64-bit word blocks encoded per iteration. */
+        public fun longBlockCount(): Int
+
+        /** Number of values stored in [longBlockCount] 64-bit word blocks. */
+        public fun longValueCount(): Int
+
+        /** Minimum number of byte blocks encoded per iteration. */
+        public fun byteBlockCount(): Int
+
+        /** Number of values stored in [byteBlockCount] byte blocks. */
+        public fun byteValueCount(): Int
+
+        /** Encodes `iterations * longValueCount()` values from [values] into word [blocks]. */
+        public fun encode(values: LongArray, valuesOffset: Int, blocks: LongArray, blocksOffset: Int, iterations: Int)
+
+        /** Encodes `iterations * byteValueCount()` values from [values] into byte [blocks]. */
+        public fun encode(values: LongArray, valuesOffset: Int, blocks: ByteArray, blocksOffset: Int, iterations: Int)
+
+        /** Encodes `iterations * longValueCount()` ints from [values] into word [blocks]. */
+        public fun encode(values: IntArray, valuesOffset: Int, blocks: LongArray, blocksOffset: Int, iterations: Int)
+
+        /** Encodes `iterations * byteValueCount()` ints from [values] into byte [blocks]. */
+        public fun encode(values: IntArray, valuesOffset: Int, blocks: ByteArray, blocksOffset: Int, iterations: Int)
+    }
+
+    /**
+     * Sequential pull iterator decoding packed integer streams, matching `PackedInts.ReaderIterator`.
+     */
+    public interface ReaderIterator {
+        /** Reads and returns the next decoded value. */
+        public fun next(): Long
+
+        /** Reads at least 1 and up to [count] next values into a reusable [LongsRef]. */
+        public fun next(count: Int): LongsRef
+
+        /** Returns bits allocated per stored value. */
+        public fun getBitsPerValue(): Int
+
+        /** Returns total value count in the stream. */
+        public fun size(): Int
+
+        /** Returns the 0-based ordinal of the most recently returned element (`-1` initially). */
+        public fun ord(): Int
+    }
+
+    /**
+     * Sequential streaming writer for packed integers, matching Apache Lucene's `PackedInts.Writer`.
+     */
+    public abstract class Writer protected constructor(
+        protected val out: DataOutput,
+        protected val valueCount: Int,
+        protected val bitsPerValue: Int,
+    ) {
+        init {
+            require(bitsPerValue in 1..64) { "bitsPerValue must be in 1..64, got $bitsPerValue" }
+            require(valueCount >= 0 || valueCount == -1) { "valueCount must be >= 0 or -1, got $valueCount" }
+        }
+
+        /** Format used by this writer. */
+        protected abstract fun getFormat(): Format
+
+        /** Appends [v] to the packed stream. */
+        public abstract fun add(v: Long)
+
+        /** Returns configured bits per value. */
+        public fun bitsPerValue(): Int = bitsPerValue
+
+        /** Flushes buffered values and pads remaining declared values (when `valueCount >= 0`). */
+        public abstract fun finish()
+
+        /** Returns the 0-based ordinal of the last value written (`-1` before first [add]). */
+        public abstract fun ord(): Int
+    }
 
     /**
      * Read-only fixed-size sequence of packed integers supporting single and bulk reads.
@@ -84,6 +322,14 @@ public object PackedInts {
         }
 
         override fun size(): Int = valueCount
+
+        public companion object {
+            private val DEFAULT_ZEROES: NullReader = NullReader(PackedLongValues.DEFAULT_PAGE_SIZE)
+
+            /** Returns a [NullReader] of [valueCount] zeroes (reusing the default page-sized instance). */
+            public fun forCount(valueCount: Int): NullReader =
+                if (valueCount == PackedLongValues.DEFAULT_PAGE_SIZE) DEFAULT_ZEROES else NullReader(valueCount)
+        }
     }
 
     /**
@@ -241,8 +487,576 @@ public object PackedInts {
     public fun getMutable(
         valueCount: Int,
         bitsPerValue: Int,
-        @Suppress("UNUSED_PARAMETER") acceptableOverheadRatio: Float = DEFAULT,
-    ): Mutable = Packed64(valueCount, bitsPerValue)
+        acceptableOverheadRatio: Float = DEFAULT,
+    ): Mutable {
+        val fb = fastestFormatAndBits(valueCount, bitsPerValue, acceptableOverheadRatio)
+        return getMutable(valueCount, fb.bitsPerValue, fb.format)
+    }
+
+    /** Creates a [Mutable] holding [valueCount] elements using explicit [bitsPerValue] and [format]. */
+    public fun getMutable(
+        valueCount: Int,
+        bitsPerValue: Int,
+        format: Format,
+    ): Mutable = when (format) {
+        Format.PACKED -> Packed64(valueCount, bitsPerValue)
+        Format.PACKED_SINGLE_BLOCK -> Packed64SingleBlock(valueCount, bitsPerValue)
+    }
+
+    /** Returns a [Decoder] for [format], [version], and [bitsPerValue]. */
+    public fun getDecoder(format: Format, version: Int, bitsPerValue: Int): Decoder {
+        checkVersion(version)
+        return bulkOperationOf(format, bitsPerValue)
+    }
+
+    /** Returns an [Encoder] for [format], [version], and [bitsPerValue]. */
+    public fun getEncoder(format: Format, version: Int, bitsPerValue: Int): Encoder {
+        checkVersion(version)
+        return bulkOperationOf(format, bitsPerValue)
+    }
+
+    /**
+     * Restores a headerless [ReaderIterator] positioned at the start of packed values in [input],
+     * matching Lucene's `PackedInts.getReaderIteratorNoHeader`.
+     */
+    public fun getReaderIteratorNoHeader(
+        input: DataInput,
+        format: Format,
+        version: Int,
+        valueCount: Int,
+        bitsPerValue: Int,
+        mem: Int,
+    ): ReaderIterator {
+        checkVersion(version)
+        return PackedReaderIteratorImpl(format, version, valueCount, bitsPerValue, input, mem)
+    }
+
+    /**
+     * Creates a headerless [Writer] targeting [out], matching Lucene's
+     * `PackedInts.getWriterNoHeader`.
+     */
+    public fun getWriterNoHeader(
+        out: DataOutput,
+        format: Format,
+        valueCount: Int,
+        bitsPerValue: Int,
+        mem: Int,
+    ): Writer = PackedWriterImpl(format, out, valueCount, bitsPerValue, mem)
+
+    internal fun bulkOperationOf(format: Format, bitsPerValue: Int): BulkOp {
+        require(format.isSupported(bitsPerValue)) {
+            "Unsupported bitsPerValue=$bitsPerValue for format=$format"
+        }
+        return when (format) {
+            Format.PACKED -> BulkOperationPackedOp(bitsPerValue)
+            Format.PACKED_SINGLE_BLOCK -> BulkOperationSingleBlockOp(bitsPerValue)
+        }
+    }
+
+    internal abstract class BulkOp : Decoder, Encoder {
+        fun computeIterations(valueCount: Int, ramBudget: Int): Int {
+            val iterations = ramBudget / (byteBlockCount() + 8 * byteValueCount())
+            return when {
+                iterations == 0 -> 1
+                (iterations - 1) * byteValueCount() >= valueCount ->
+                    ceil(valueCount.toDouble() / byteValueCount()).toInt().coerceAtLeast(1)
+                else -> iterations
+            }
+        }
+    }
+
+    private class Packed64SingleBlock(
+        private val valueCount: Int,
+        private val bitsPerValue: Int,
+    ) : Mutable() {
+        private val valuesPerBlock = 64 / bitsPerValue
+        private val mask = if (bitsPerValue == 64) -1L else (1L shl bitsPerValue) - 1L
+        private val blocks = LongArray(valueCount / valuesPerBlock + if (valueCount % valuesPerBlock == 0) 0 else 1)
+
+        init {
+            require(Format.PACKED_SINGLE_BLOCK.isSupported(bitsPerValue)) {
+                "Unsupported bitsPerValue for PACKED_SINGLE_BLOCK: $bitsPerValue"
+            }
+            require(valueCount >= 0) { "valueCount must be >= 0, got $valueCount" }
+        }
+
+        override fun getBitsPerValue(): Int = bitsPerValue
+        override fun size(): Int = valueCount
+
+        override fun get(index: Int): Long {
+            val o = index / valuesPerBlock
+            val b = index % valuesPerBlock
+            return (blocks[o] ushr (b * bitsPerValue)) and mask
+        }
+
+        override fun set(index: Int, value: Long) {
+            val o = index / valuesPerBlock
+            val b = index % valuesPerBlock
+            val shift = b * bitsPerValue
+            blocks[o] = (blocks[o] and (mask shl shift).inv()) or ((value and mask) shl shift)
+        }
+
+        override fun clear() {
+            blocks.fill(0L)
+        }
+    }
+
+    private class BulkOperationPackedOp(
+        private val bitsPerValue: Int,
+    ) : BulkOp() {
+        private val longBlockCountVal: Int
+        private val longValueCountVal: Int
+        private val byteBlockCountVal: Int
+        private val byteValueCountVal: Int
+        private val mask: Long = if (bitsPerValue == 64) -1L else (1L shl bitsPerValue) - 1L
+        private val intMask: Int = mask.toInt()
+
+        init {
+            var blocks = bitsPerValue
+            while ((blocks and 1) == 0) blocks = blocks ushr 1
+            longBlockCountVal = blocks
+            longValueCountVal = (64 * blocks) / bitsPerValue
+            var bBlocks = 8 * blocks
+            var bValues = longValueCountVal
+            while ((bBlocks and 1) == 0 && (bValues and 1) == 0) {
+                bBlocks = bBlocks ushr 1
+                bValues = bValues ushr 1
+            }
+            byteBlockCountVal = bBlocks
+            byteValueCountVal = bValues
+        }
+
+        override fun longBlockCount(): Int = longBlockCountVal
+        override fun longValueCount(): Int = longValueCountVal
+        override fun byteBlockCount(): Int = byteBlockCountVal
+        override fun byteValueCount(): Int = byteValueCountVal
+
+        override fun decode(blocks: LongArray, blocksOffset: Int, values: LongArray, valuesOffset: Int, iterations: Int) {
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            var bitsLeft = 64
+            for (i in 0 until longValueCountVal * iterations) {
+                bitsLeft -= bitsPerValue
+                if (bitsLeft < 0) {
+                    val left = blocks[bOff++] and ((1L shl (bitsPerValue + bitsLeft)) - 1L)
+                    val right = blocks[bOff] ushr (64 + bitsLeft)
+                    values[vOff++] = (left shl -bitsLeft) or right
+                    bitsLeft += 64
+                } else {
+                    values[vOff++] = (blocks[bOff] ushr bitsLeft) and mask
+                }
+            }
+        }
+
+        override fun decode(blocks: ByteArray, blocksOffset: Int, values: LongArray, valuesOffset: Int, iterations: Int) {
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            var nextValue = 0L
+            var bitsLeft = bitsPerValue
+            for (i in 0 until iterations * byteBlockCountVal) {
+                val byteVal = blocks[bOff++].toLong() and 0xFFL
+                if (bitsLeft > 8) {
+                    bitsLeft -= 8
+                    nextValue = nextValue or (byteVal shl bitsLeft)
+                } else {
+                    var bits = 8 - bitsLeft
+                    values[vOff++] = nextValue or (byteVal ushr bits)
+                    while (bits >= bitsPerValue) {
+                        bits -= bitsPerValue
+                        values[vOff++] = (byteVal ushr bits) and mask
+                    }
+                    bitsLeft = bitsPerValue - bits
+                    nextValue = (byteVal and ((1L shl bits) - 1L)) shl bitsLeft
+                }
+            }
+        }
+
+        override fun decode(blocks: LongArray, blocksOffset: Int, values: IntArray, valuesOffset: Int, iterations: Int) {
+            if (bitsPerValue > 32) {
+                throw UnsupportedOperationException("Cannot decode $bitsPerValue-bits values into an int[]")
+            }
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            var bitsLeft = 64
+            for (i in 0 until longValueCountVal * iterations) {
+                bitsLeft -= bitsPerValue
+                if (bitsLeft < 0) {
+                    val left = blocks[bOff++] and ((1L shl (bitsPerValue + bitsLeft)) - 1L)
+                    val right = blocks[bOff] ushr (64 + bitsLeft)
+                    values[vOff++] = ((left shl -bitsLeft) or right).toInt()
+                    bitsLeft += 64
+                } else {
+                    values[vOff++] = ((blocks[bOff] ushr bitsLeft) and mask).toInt()
+                }
+            }
+        }
+
+        override fun decode(blocks: ByteArray, blocksOffset: Int, values: IntArray, valuesOffset: Int, iterations: Int) {
+            if (bitsPerValue > 32) {
+                throw UnsupportedOperationException("Cannot decode $bitsPerValue-bits values into an int[]")
+            }
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            var nextValue = 0
+            var bitsLeft = bitsPerValue
+            for (i in 0 until iterations * byteBlockCountVal) {
+                val byteVal = blocks[bOff++].toInt() and 0xFF
+                if (bitsLeft > 8) {
+                    bitsLeft -= 8
+                    nextValue = nextValue or (byteVal shl bitsLeft)
+                } else {
+                    var bits = 8 - bitsLeft
+                    values[vOff++] = nextValue or (byteVal ushr bits)
+                    while (bits >= bitsPerValue) {
+                        bits -= bitsPerValue
+                        values[vOff++] = (byteVal ushr bits) and intMask
+                    }
+                    bitsLeft = bitsPerValue - bits
+                    nextValue = (byteVal and ((1 shl bits) - 1)) shl bitsLeft
+                }
+            }
+        }
+
+        override fun encode(values: LongArray, valuesOffset: Int, blocks: LongArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            var nextBlock = 0L
+            var bitsLeft = 64
+            for (i in 0 until longValueCountVal * iterations) {
+                bitsLeft -= bitsPerValue
+                if (bitsLeft > 0) {
+                    nextBlock = nextBlock or (values[vOff++] shl bitsLeft)
+                } else if (bitsLeft == 0) {
+                    nextBlock = nextBlock or values[vOff++]
+                    blocks[bOff++] = nextBlock
+                    nextBlock = 0L
+                    bitsLeft = 64
+                } else {
+                    nextBlock = nextBlock or (values[vOff] ushr -bitsLeft)
+                    blocks[bOff++] = nextBlock
+                    nextBlock = (values[vOff++] and ((1L shl -bitsLeft) - 1L)) shl (64 + bitsLeft)
+                    bitsLeft += 64
+                }
+            }
+        }
+
+        override fun encode(values: LongArray, valuesOffset: Int, blocks: ByteArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            var nextBlock = 0
+            var bitsLeft = 8
+            for (i in 0 until byteValueCountVal * iterations) {
+                val v = values[vOff++]
+                if (bitsPerValue < bitsLeft) {
+                    nextBlock = nextBlock or (v shl (bitsLeft - bitsPerValue)).toInt()
+                    bitsLeft -= bitsPerValue
+                } else {
+                    var bits = bitsPerValue - bitsLeft
+                    blocks[bOff++] = (nextBlock.toLong() or (v ushr bits)).toByte()
+                    while (bits >= 8) {
+                        bits -= 8
+                        blocks[bOff++] = (v ushr bits).toByte()
+                    }
+                    bitsLeft = 8 - bits
+                    nextBlock = ((v and ((1L shl bits) - 1L)) shl bitsLeft).toInt()
+                }
+            }
+        }
+
+        override fun encode(values: IntArray, valuesOffset: Int, blocks: LongArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            var nextBlock = 0L
+            var bitsLeft = 64
+            for (i in 0 until longValueCountVal * iterations) {
+                bitsLeft -= bitsPerValue
+                val v = values[vOff].toLong() and 0xFFFFFFFFL
+                if (bitsLeft > 0) {
+                    nextBlock = nextBlock or (v shl bitsLeft)
+                    vOff++
+                } else if (bitsLeft == 0) {
+                    nextBlock = nextBlock or v
+                    vOff++
+                    blocks[bOff++] = nextBlock
+                    nextBlock = 0L
+                    bitsLeft = 64
+                } else {
+                    nextBlock = nextBlock or (v ushr -bitsLeft)
+                    blocks[bOff++] = nextBlock
+                    nextBlock = (v and ((1L shl -bitsLeft) - 1L)) shl (64 + bitsLeft)
+                    vOff++
+                    bitsLeft += 64
+                }
+            }
+        }
+
+        override fun encode(values: IntArray, valuesOffset: Int, blocks: ByteArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            var nextBlock = 0
+            var bitsLeft = 8
+            for (i in 0 until byteValueCountVal * iterations) {
+                val v = values[vOff++].toLong() and 0xFFFFFFFFL
+                if (bitsPerValue < bitsLeft) {
+                    nextBlock = nextBlock or (v shl (bitsLeft - bitsPerValue)).toInt()
+                    bitsLeft -= bitsPerValue
+                } else {
+                    var bits = bitsPerValue - bitsLeft
+                    blocks[bOff++] = (nextBlock.toLong() or (v ushr bits)).toByte()
+                    while (bits >= 8) {
+                        bits -= 8
+                        blocks[bOff++] = (v ushr bits).toByte()
+                    }
+                    bitsLeft = 8 - bits
+                    nextBlock = ((v and ((1L shl bits) - 1L)) shl bitsLeft).toInt()
+                }
+            }
+        }
+    }
+
+    private class BulkOperationSingleBlockOp(
+        private val bitsPerValue: Int,
+    ) : BulkOp() {
+        private val valueCountVal: Int = 64 / bitsPerValue
+        private val mask: Long = (1L shl bitsPerValue) - 1L
+
+        override fun longBlockCount(): Int = 1
+        override fun longValueCount(): Int = valueCountVal
+        override fun byteBlockCount(): Int = 8
+        override fun byteValueCount(): Int = valueCountVal
+
+        private fun readLongBE(blocks: ByteArray, offset: Int): Long =
+            ((blocks[offset].toLong() and 0xFFL) shl 56) or
+                ((blocks[offset + 1].toLong() and 0xFFL) shl 48) or
+                ((blocks[offset + 2].toLong() and 0xFFL) shl 40) or
+                ((blocks[offset + 3].toLong() and 0xFFL) shl 32) or
+                ((blocks[offset + 4].toLong() and 0xFFL) shl 24) or
+                ((blocks[offset + 5].toLong() and 0xFFL) shl 16) or
+                ((blocks[offset + 6].toLong() and 0xFFL) shl 8) or
+                (blocks[offset + 7].toLong() and 0xFFL)
+
+        private fun writeLongBE(block: Long, blocks: ByteArray, offset: Int): Int {
+            for (j in 1..8) {
+                blocks[offset + j - 1] = (block ushr (64 - (j shl 3))).toByte()
+            }
+            return offset + 8
+        }
+
+        override fun decode(blocks: LongArray, blocksOffset: Int, values: LongArray, valuesOffset: Int, iterations: Int) {
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            for (i in 0 until iterations) {
+                var block = blocks[bOff++]
+                values[vOff++] = block and mask
+                for (j in 1 until valueCountVal) {
+                    block = block ushr bitsPerValue
+                    values[vOff++] = block and mask
+                }
+            }
+        }
+
+        override fun decode(blocks: ByteArray, blocksOffset: Int, values: LongArray, valuesOffset: Int, iterations: Int) {
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            for (i in 0 until iterations) {
+                var block = readLongBE(blocks, bOff)
+                bOff += 8
+                values[vOff++] = block and mask
+                for (j in 1 until valueCountVal) {
+                    block = block ushr bitsPerValue
+                    values[vOff++] = block and mask
+                }
+            }
+        }
+
+        override fun decode(blocks: LongArray, blocksOffset: Int, values: IntArray, valuesOffset: Int, iterations: Int) {
+            if (bitsPerValue > 32) {
+                throw UnsupportedOperationException("Cannot decode $bitsPerValue-bits values into an int[]")
+            }
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            for (i in 0 until iterations) {
+                var block = blocks[bOff++]
+                values[vOff++] = (block and mask).toInt()
+                for (j in 1 until valueCountVal) {
+                    block = block ushr bitsPerValue
+                    values[vOff++] = (block and mask).toInt()
+                }
+            }
+        }
+
+        override fun decode(blocks: ByteArray, blocksOffset: Int, values: IntArray, valuesOffset: Int, iterations: Int) {
+            if (bitsPerValue > 32) {
+                throw UnsupportedOperationException("Cannot decode $bitsPerValue-bits values into an int[]")
+            }
+            var bOff = blocksOffset
+            var vOff = valuesOffset
+            for (i in 0 until iterations) {
+                var block = readLongBE(blocks, bOff)
+                bOff += 8
+                values[vOff++] = (block and mask).toInt()
+                for (j in 1 until valueCountVal) {
+                    block = block ushr bitsPerValue
+                    values[vOff++] = (block and mask).toInt()
+                }
+            }
+        }
+
+        override fun encode(values: LongArray, valuesOffset: Int, blocks: LongArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            for (i in 0 until iterations) {
+                var block = values[vOff++]
+                for (j in 1 until valueCountVal) {
+                    block = block or (values[vOff++] shl (j * bitsPerValue))
+                }
+                blocks[bOff++] = block
+            }
+        }
+
+        override fun encode(values: LongArray, valuesOffset: Int, blocks: ByteArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            for (i in 0 until iterations) {
+                var block = values[vOff++]
+                for (j in 1 until valueCountVal) {
+                    block = block or (values[vOff++] shl (j * bitsPerValue))
+                }
+                bOff = writeLongBE(block, blocks, bOff)
+            }
+        }
+
+        override fun encode(values: IntArray, valuesOffset: Int, blocks: LongArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            for (i in 0 until iterations) {
+                var block = values[vOff++].toLong() and 0xFFFFFFFFL
+                for (j in 1 until valueCountVal) {
+                    block = block or ((values[vOff++].toLong() and 0xFFFFFFFFL) shl (j * bitsPerValue))
+                }
+                blocks[bOff++] = block
+            }
+        }
+
+        override fun encode(values: IntArray, valuesOffset: Int, blocks: ByteArray, blocksOffset: Int, iterations: Int) {
+            var vOff = valuesOffset
+            var bOff = blocksOffset
+            for (i in 0 until iterations) {
+                var block = values[vOff++].toLong() and 0xFFFFFFFFL
+                for (j in 1 until valueCountVal) {
+                    block = block or ((values[vOff++].toLong() and 0xFFFFFFFFL) shl (j * bitsPerValue))
+                }
+                bOff = writeLongBE(block, blocks, bOff)
+            }
+        }
+    }
+
+    private class PackedReaderIteratorImpl(
+        private val format: Format,
+        private val packedIntsVersion: Int,
+        private val valueCount: Int,
+        private val bitsPerValue: Int,
+        private val input: DataInput,
+        mem: Int,
+    ) : ReaderIterator {
+        private val bulkOperation = bulkOperationOf(format, bitsPerValue)
+        private val iterations = bulkOperation.computeIterations(valueCount, mem)
+        private val nextBlocks = ByteArray(iterations * bulkOperation.byteBlockCount())
+        private val nextValues = LongsRef(LongArray(iterations * bulkOperation.byteValueCount()), 0, 0).also {
+            it.offset = it.longs.size
+        }
+        private var position = -1
+
+        override fun next(): Long {
+            val ref = next(1)
+            val result = ref.longs[ref.offset]
+            ref.offset++
+            ref.length--
+            return result
+        }
+
+        override fun next(count: Int): LongsRef {
+            require(count > 0) { "count must be > 0, got $count" }
+            nextValues.offset += nextValues.length
+            val remaining = valueCount - position - 1
+            if (remaining <= 0) {
+                throw EndOfFileException("Read past end of packed ints stream")
+            }
+            val take = minOf(remaining, count)
+            if (nextValues.offset == nextValues.longs.size) {
+                val remainingBlocks = format.byteCount(packedIntsVersion, remaining, bitsPerValue)
+                val blocksToRead = minOf(remainingBlocks, nextBlocks.size.toLong()).toInt()
+                if (blocksToRead > 0) {
+                    input.readBytes(nextBlocks, 0, blocksToRead)
+                }
+                if (blocksToRead < nextBlocks.size) {
+                    nextBlocks.fill(0, blocksToRead, nextBlocks.size)
+                }
+                bulkOperation.decode(nextBlocks, 0, nextValues.longs, 0, iterations)
+                nextValues.offset = 0
+            }
+            nextValues.length = minOf(nextValues.longs.size - nextValues.offset, take)
+            position += nextValues.length
+            return nextValues
+        }
+
+        override fun getBitsPerValue(): Int = bitsPerValue
+        override fun size(): Int = valueCount
+        override fun ord(): Int = position
+    }
+
+    private class PackedWriterImpl(
+        private val format: Format,
+        out: DataOutput,
+        valueCount: Int,
+        bitsPerValue: Int,
+        mem: Int,
+    ) : Writer(out, valueCount, bitsPerValue) {
+        private val encoder = bulkOperationOf(format, bitsPerValue)
+        private val iterations = encoder.computeIterations(valueCount, mem)
+        private val nextBlocks = ByteArray(iterations * encoder.byteBlockCount())
+        private val nextValues = LongArray(iterations * encoder.byteValueCount())
+        private var off = 0
+        private var written = 0
+        private var finished = false
+
+        override fun getFormat(): Format = format
+
+        override fun add(v: Long) {
+            check(!finished) { "PackedInts.Writer already finished" }
+            if (valueCount != -1 && written >= valueCount) {
+                throw EndOfFileException("Writing past end of stream")
+            }
+            nextValues[off++] = v
+            if (off == nextValues.size) {
+                flush()
+            }
+            written++
+        }
+
+        override fun finish() {
+            check(!finished) { "PackedInts.Writer already finished" }
+            if (valueCount != -1) {
+                while (written < valueCount) {
+                    add(0L)
+                }
+            }
+            flush()
+            finished = true
+        }
+
+        private fun flush() {
+            encoder.encode(nextValues, 0, nextBlocks, 0, iterations)
+            val blockCount = format.byteCount(VERSION_CURRENT, off, bitsPerValue).toInt()
+            if (blockCount > 0) {
+                out.writeBytes(nextBlocks, 0, blockCount)
+            }
+            nextValues.fill(0L)
+            off = 0
+        }
+
+        override fun ord(): Int = written - 1
+    }
 
     /** Copies [len] elements from `src[srcPos..]` into `dest[destPos..]` in buffered chunks. */
     public fun copy(

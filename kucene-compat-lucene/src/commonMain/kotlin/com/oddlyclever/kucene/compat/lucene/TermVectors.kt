@@ -143,6 +143,14 @@ public class TermVectorsReader internal constructor(
 ) : AutoCloseable {
     private val chunkDocsCount = chunkFirstDocs.size - 1
 
+    /** Verifies CRC-32 checksum integrity of the `.tvd` term-vectors data stream. */
+    public fun checkIntegrity() {
+        CodecUtil.checksumEntireFile(vectorsStream)
+    }
+
+    /** Returns a reader instance optimized for sequential merge iteration. */
+    public fun getMergeInstance(): TermVectorsReader = this
+
     /**
      * Returns all term vector fields stored for [doc], or `null` if [doc] has no term vectors.
      *

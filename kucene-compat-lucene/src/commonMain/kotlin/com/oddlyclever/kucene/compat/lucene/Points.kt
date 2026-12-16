@@ -54,6 +54,33 @@ public data class BkdConfig(
         /** Maximum supported indexed point dimensions. */
         public const val MAX_INDEX_DIMS: Int = 8
 
+        private val DEFAULT_CONFIGS: List<BkdConfig> = listOf(
+            BkdConfig(1, 1, 2, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(1, 1, 4, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(1, 1, 8, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(1, 1, 16, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(2, 2, 2, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(2, 2, 4, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(2, 2, 8, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(2, 2, 16, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+            BkdConfig(7, 4, 4, DEFAULT_MAX_POINTS_IN_LEAF_NODE),
+        )
+
+        /**
+         * Returns a validated [BkdConfig] (reusing pooled default instances for common shapes),
+         * matching Apache Lucene's `BKDConfig.of`.
+         */
+        public fun of(
+            numDims: Int,
+            numIndexDims: Int,
+            bytesPerDim: Int,
+            maxPointsInLeafNode: Int = DEFAULT_MAX_POINTS_IN_LEAF_NODE,
+        ): BkdConfig {
+            val candidate = BkdConfig(numDims, numIndexDims, bytesPerDim, maxPointsInLeafNode)
+            val idx = DEFAULT_CONFIGS.indexOf(candidate)
+            return if (idx != -1) DEFAULT_CONFIGS[idx] else candidate
+        }
+
         internal const val CODEC_NAME: String = "BKD"
         internal const val VERSION_START: Int = 4
         internal const val VERSION_LEAF_STORES_BOUNDS: Int = 5
@@ -271,6 +298,21 @@ public abstract class PointValues {
 
     /** Opens a new [PointTree] cursor positioned at the root of the tree. */
     public abstract fun pointTree(): PointTree
+
+    /** Returns `pointTree()`, matching Lucene's `PointValues.getPointTree`. */
+    public fun getPointTree(): PointTree = pointTree()
+
+    /** Returns `config.numDims`, matching Lucene's `PointValues.getNumDimensions`. */
+    public fun getNumDimensions(): Int = config.numDims
+
+    /** Returns `config.numIndexDims`, matching Lucene's `PointValues.getNumIndexDimensions`. */
+    public fun getNumIndexDimensions(): Int = config.numIndexDims
+
+    /** Returns `config.bytesPerDim`, matching Lucene's `PointValues.getBytesPerDimension`. */
+    public fun getBytesPerDimension(): Int = config.bytesPerDim
+
+    /** Returns [size], matching Lucene's `PointValues.size`. */
+    public fun size(): Long = size
 
     /** Walks the tree with [visitor], pruning subtrees outside the query region. */
     public fun intersect(visitor: PointIntersectVisitor) {
@@ -920,7 +962,7 @@ public class BkdReader(
 public class BkdWriter(
     private val config: BkdConfig,
     private val version: Int = BkdConfig.VERSION_CURRENT,
-) {
+) : AutoCloseable {
     init {
         require(version >= BkdConfig.VERSION_META_FILE && version <= BkdConfig.VERSION_CURRENT) {
             "Unsupported write version: $version"
@@ -1018,6 +1060,68 @@ public class BkdWriter(
         indexOut.writeBytes(packedIndex, 0, packedIndex.size)
         return true
     }
+
+    /**
+     * Merges points from [readers], remapping live doc IDs with [docMaps] (`< 0` drops a doc),
+     * into [metaOut], [indexOut], and [dataOut]. Returns `false` if no live points remain.
+     */
+    public fun merge(
+        metaOut: IndexOutput,
+        indexOut: IndexOutput,
+        dataOut: IndexOutput,
+        readers: List<PointValues>,
+        docMaps: List<(Int) -> Int>,
+    ): Boolean {
+        require(readers.size == docMaps.size) {
+            "readers (${readers.size}) and docMaps (${docMaps.size}) must match"
+        }
+        val packedBytesLen = config.packedBytesLength
+        val mergedDocs = ArrayList<Int>()
+        val mergedBytes = ArrayList<Byte>()
+        val scratch = ArrayList<Pair<Int, ByteArray>>()
+        for (i in readers.indices) {
+            val reader = readers[i]
+            require(reader.config == config) {
+                "Config mismatch in merge reader $i: expected $config, got ${reader.config}"
+            }
+            val mapDoc = docMaps[i]
+            scratch.clear()
+            reader.intersect(
+                object : PointIntersectVisitor {
+                    override fun visit(docId: Int) {
+                        error("PointValues.intersect requires visit(docId, packedValue) during merge")
+                    }
+
+                    override fun visit(docId: Int, packedValue: ByteArray) {
+                        val mapped = mapDoc(docId)
+                        if (mapped >= 0) {
+                            scratch.add(mapped to packedValue.copyOf())
+                        }
+                    }
+
+                    override fun compare(minPackedValue: ByteArray, maxPackedValue: ByteArray): PointRelation =
+                        PointRelation.CellCrossesQuery
+                },
+            )
+            for ((doc, value) in scratch) {
+                require(value.size == packedBytesLen) {
+                    "Expected $packedBytesLen packed bytes, got ${value.size}"
+                }
+                mergedDocs.add(doc)
+                for (b in value) mergedBytes.add(b)
+            }
+        }
+        if (mergedDocs.isEmpty()) return false
+        val points = FieldPoints(
+            fieldNumber = 0,
+            config = config,
+            docIds = mergedDocs.toIntArray(),
+            packedValues = mergedBytes.toByteArray(),
+        )
+        return writeField(points, metaOut, indexOut, dataOut)
+    }
+
+    override fun close() {}
 
     private fun buildTree(
         leavesOffset: Int,
@@ -1741,6 +1845,15 @@ public class Lucene90PointsReader internal constructor(
 ) : AutoCloseable {
     /** Returns [PointValues] for the field named [fieldName], or `null` if none were written. */
     public operator fun get(fieldName: String): PointValues? = readersByName[fieldName]
+
+    /** Returns [PointValues] for the field named [field], matching Lucene's `PointsReader.getValues`. */
+    public fun getValues(field: String): PointValues? = readersByName[field]
+
+    /** Verifies CRC-32 checksum integrity of the underlying `.kdi` and `.kdd` point files. */
+    public fun checkIntegrity() {
+        CodecUtil.checksumEntireFile(indexIn)
+        CodecUtil.checksumEntireFile(dataIn)
+    }
 
     /** Returns [PointValues] for the field numbered [fieldNumber], or `null` if none were written. */
     public fun byNumber(fieldNumber: Int): PointValues? = readersByNumber[fieldNumber]

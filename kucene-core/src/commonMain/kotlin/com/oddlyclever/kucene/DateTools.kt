@@ -3,6 +3,9 @@ package com.oddlyclever.kucene
 /**
  * Pure-Kotlin UTC timestamp conversion and truncation utilities for lexicographic indexing and
  * range/prefix search, matching Apache Lucene's `org.apache.lucene.document.DateTools`.
+ *
+ * JVM-only `java.util.Date` wrappers (`dateToString`, `stringToDate`) are intentionally omitted
+ * in pure Kotlin Multiplatform code in favor of epoch-millisecond [timeToString] and [stringToTime].
  */
 public object DateTools {
     private const val MILLIS_PER_SECOND: Long = 1_000L

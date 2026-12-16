@@ -14,6 +14,11 @@ public interface Bits {
     public class MatchAllBits(override val length: Int) : Bits {
         override fun get(index: Int): Boolean = true
     }
+
+    /** [Bits] instance where every bit in `0 until length` is clear. */
+    public class MatchNoBits(override val length: Int) : Bits {
+        override fun get(index: Int): Boolean = false
+    }
 }
 
 /**
@@ -31,6 +36,20 @@ public abstract class BitSet : Bits {
     public open fun nextClearBit(index: Int): Int {
         var i = index
         while (i < length) {
+            if (!get(i)) return i
+            i++
+        }
+        return DocIdSetIterator.NO_MORE_DOCS
+    }
+
+    /**
+     * The first clear bit in `[start, upperBound)`, or [DocIdSetIterator.NO_MORE_DOCS] when there
+     * is none, matching Lucene's `BitSet.nextClearBit(int, int)`.
+     */
+    public open fun nextClearBit(start: Int, upperBound: Int): Int {
+        val limit = minOf(upperBound, length)
+        var i = start.coerceAtLeast(0)
+        while (i < limit) {
             if (!get(i)) return i
             i++
         }
@@ -365,7 +384,7 @@ public class FixedBitSet : BitSet {
      * The first clear bit in `[start, upperBound)`, or [DocIdSetIterator.NO_MORE_DOCS], like Lucene's
      * `FixedBitSet.nextClearBit(int, int)`.
      */
-    public fun nextClearBit(start: Int, upperBound: Int): Int {
+    override fun nextClearBit(start: Int, upperBound: Int): Int {
         var i = start
         while (i < upperBound) {
             val word = (words[i ushr 6] ushr i).inv()
@@ -701,12 +720,16 @@ public class BitSetIterator(
     }
 
     private var doc: Int = -1
+    private var runStart: Int = -1
+    private var runEnd: Int = -1
 
     override fun docID(): Int = doc
 
     /** Updates the current document ID directly (for bulk conjunction wrappers), matching Lucene's `BitSetIterator.setDocId`. */
     public fun setDocId(docId: Int) {
         doc = docId
+        runStart = -1
+        runEnd = -1
     }
 
     override fun nextDoc(): Int = if (doc == NO_MORE_DOCS) NO_MORE_DOCS else advance(doc + 1)
@@ -721,7 +744,43 @@ public class BitSetIterator(
         return doc
     }
 
+    override fun docIDRunEnd(): Int {
+        if (doc < 0 || doc == NO_MORE_DOCS) return doc + 1
+        if (doc !in runStart until runEnd) {
+            runStart = doc
+            val nextClear = bitSet.nextClearBit(doc + 1)
+            runEnd = if (nextClear == NO_MORE_DOCS) bitSet.length else nextClear
+        }
+        return runEnd
+    }
+
+    override fun intoBitSet(upTo: Int, bitSet: FixedBitSet, offset: Int) {
+        val localBits = this.bitSet
+        if (upTo > doc && localBits is FixedBitSet) {
+            var actualUpto = minOf(upTo, localBits.length)
+            val offsetEnd = offset.toLong() + bitSet.length.toLong()
+            if (offsetEnd < actualUpto.toLong()) {
+                actualUpto = offsetEnd.toInt()
+            }
+            if (actualUpto > doc) {
+                FixedBitSet.orRange(localBits, doc, bitSet, doc - offset, actualUpto - doc)
+                advance(actualUpto)
+            }
+        }
+        super.intoBitSet(upTo, bitSet, offset)
+    }
+
     override fun cost(): Long = costValue
+
+    public companion object {
+        /** Returns the wrapped [FixedBitSet] if [iterator] is a [BitSetIterator] over one, or `null`. */
+        public fun getFixedBitSetOrNull(iterator: DocIdSetIterator): FixedBitSet? =
+            (iterator as? BitSetIterator)?.bitSet as? FixedBitSet
+
+        /** Returns the wrapped [SparseFixedBitSet] if [iterator] is a [BitSetIterator] over one, or `null`. */
+        public fun getSparseFixedBitSetOrNull(iterator: DocIdSetIterator): SparseFixedBitSet? =
+            (iterator as? BitSetIterator)?.bitSet as? SparseFixedBitSet
+    }
 }
 
 /**

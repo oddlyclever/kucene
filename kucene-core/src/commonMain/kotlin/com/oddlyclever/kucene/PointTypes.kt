@@ -330,6 +330,10 @@ public object BigIntegerPoint {
  * Helpers for indexing and querying exact keyword values backed by both an inverted index
  * ([StringField]) and sorted doc values ([SortedDocValuesField]), matching Apache Lucene's
  * `org.apache.lucene.document.KeywordField`.
+ *
+ * Pure KMP factory objects (`KeywordField`, `IntPoint`, `LongPoint`, `FloatPoint`, `DoublePoint`,
+ * `IntField`, `LongField`, `FloatField`, `DoubleField`) emit immutable [Field]s and therefore
+ * omit Lucene Java's mutable `set*Value` / `numericValue` / `binaryValue` / `storedValue` methods.
  */
 public object KeywordField {
     /**

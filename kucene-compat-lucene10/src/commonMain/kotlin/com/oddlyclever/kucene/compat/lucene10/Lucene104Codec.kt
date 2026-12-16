@@ -147,6 +147,10 @@ public class FieldInverter(private val info: FieldInfo) {
  * per-field suffix `Lucene104_0`, vectors use HNSW under `Lucene99HnswVectorsFormat_0` (or, opted into,
  * HNSW over scalar-quantized vectors under [Lucene104HnswScalarQuantizedVectorsFormat.SUFFIX]), and stored
  * fields, norms, field infos and segment info use the shared Lucene 9/10 formats.
+ *
+ * Kucene exposes direct static wire-format codecs (`Lucene90*Format`, `Lucene99*Format`,
+ * `Lucene104*Format`, and `Lucene104Codec`) rather than `java.util.ServiceLoader`-backed
+ * `Codec` subclasses, so format getter hooks reside on the SPI base types in `kucene-compat-lucene`.
  */
 public object Lucene104Codec {
     /** Codec name recorded in `segments_N`. */

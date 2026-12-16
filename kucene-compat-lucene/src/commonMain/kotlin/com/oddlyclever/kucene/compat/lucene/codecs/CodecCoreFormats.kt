@@ -29,6 +29,9 @@ import com.oddlyclever.kucene.store.index.TermVectors
  * Encodes and decodes all per-segment inverted index structures (`postings`, `docValues`,
  * `storedFields`, `termVectors`, `fieldInfos`, `segmentInfo`, `norms`, `liveDocs`, `compound`,
  * `points`, and `knnVectors`), matching Apache Lucene's `org.apache.lucene.codecs.Codec`.
+ *
+ * Java `ClassLoader` service-reloading plumbing (`reloadCodecs`) is intentionally omitted in pure
+ * Kotlin Multiplatform in favor of explicit [register].
  */
 public abstract class Codec protected constructor(
     private val name: String,
@@ -224,7 +227,8 @@ public abstract class StoredFieldsFormat protected constructor() {
 
 /**
  * Streaming writer persisting document stored fields, matching Apache Lucene's
- * `org.apache.lucene.codecs.StoredFieldsWriter`.
+ * `org.apache.lucene.codecs.StoredFieldsWriter` (`close` is inherited from `AutoCloseable`, and
+ * `MergeVisitor` is replaced by [writeField] over [StoredValue]).
  */
 public abstract class StoredFieldsWriter protected constructor() : AutoCloseable, Accountable {
     /** Begins writing stored fields for the next document. */
@@ -304,6 +308,9 @@ public abstract class TermVectorsWriter protected constructor() : AutoCloseable,
         endOffset: Int,
         payload: ByteArray?,
     )
+
+    /** Appends prox-stream data in bulk, matching Lucene's `TermVectorsWriter.addProx`. */
+    public open fun addProx(numProx: Int, positions: DataInput?, offsets: DataInput?) {}
 
     /** Finalizes writing after [numDocs] documents have been emitted. */
     public abstract fun finish(numDocs: Int)

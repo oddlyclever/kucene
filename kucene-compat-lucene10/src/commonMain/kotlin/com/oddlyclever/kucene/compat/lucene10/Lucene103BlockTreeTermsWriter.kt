@@ -366,14 +366,40 @@ public class Lucene103BlockTreeTermsWriter(
         postingsWriter.close()
     }
 
-    internal companion object {
+    public companion object {
+        /** Default minimum items permitted in a block-tree node (`25`). */
+        public const val DEFAULT_MIN_BLOCK_SIZE: Int = 25
+
+        /** Default maximum items permitted in a block-tree node (`48`). */
+        public const val DEFAULT_MAX_BLOCK_SIZE: Int = 48
+
+        /**
+         * Validates `[minItemsInBlock, maxItemsInBlock]` constraints identically to Apache Lucene's
+         * `Lucene103BlockTreeTermsWriter.validateSettings`.
+         */
+        public fun validateSettings(minItemsInBlock: Int, maxItemsInBlock: Int) {
+            if (minItemsInBlock <= 1) {
+                throw IllegalArgumentException("minItemsInBlock must be >= 2; got $minItemsInBlock")
+            }
+            if (minItemsInBlock > maxItemsInBlock) {
+                throw IllegalArgumentException(
+                    "maxItemsInBlock must be >= minItemsInBlock; got maxItemsInBlock=$maxItemsInBlock minItemsInBlock=$minItemsInBlock",
+                )
+            }
+            if (2 * (minItemsInBlock - 1) > maxItemsInBlock) {
+                throw IllegalArgumentException(
+                    "maxItemsInBlock must be at least 2*(minItemsInBlock-1); got maxItemsInBlock=$maxItemsInBlock minItemsInBlock=$minItemsInBlock",
+                )
+            }
+        }
+
         private fun isCompressible(b: Int): Boolean {
             val high3Bits = (b + 1) and 0x1F.inv()
             return high3Bits == 0x20 || high3Bits == 0x60
         }
 
         /** Lucene's `LowercaseAsciiCompression.compress`: returns false when the input does not qualify. */
-        fun compressLowercaseAscii(input: ByteArray, out: DataOutput): Boolean {
+        internal fun compressLowercaseAscii(input: ByteArray, out: DataOutput): Boolean {
             val len = input.size
             if (len < 8) return false
             val maxExceptions = len ushr 5

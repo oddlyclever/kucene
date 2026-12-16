@@ -33,6 +33,13 @@ public enum class IndexOptions(internal val code: Byte) {
     /** Whether postings record character offsets. */
     public val hasOffsets: Boolean get() = this == DocsAndFreqsAndPositionsAndOffsets
 
+    /** Returns `true` if this [IndexOptions] level includes all postings data required by [other]. */
+    public fun subsumes(other: IndexOptions): Boolean {
+        if (this == DocsAndCustomFreqs) return DocsAndFreqs.subsumes(other)
+        if (other == DocsAndCustomFreqs) return subsumes(DocsAndFreqs)
+        return this.ordinal >= other.ordinal
+    }
+
     internal companion object {
         fun fromCode(code: Byte): IndexOptions =
             entries.firstOrNull { it.code == code } ?: throw CorruptIndexException("invalid IndexOptions byte: $code")
@@ -99,16 +106,16 @@ public data class FieldInfo(
     public val name: String,
     public val number: Int,
     public val storeTermVectors: Boolean = false,
-    public val omitNorms: Boolean = false,
+    public var omitNorms: Boolean = false,
     public val storePayloads: Boolean = false,
     public val indexOptions: IndexOptions = IndexOptions.None,
     public val docValuesType: DocValuesType = DocValuesType.None,
     public val docValuesSkipIndex: DocValuesSkipIndexType = DocValuesSkipIndexType.None,
     public val docValuesGen: Long = -1,
-    public val attributes: Map<String, String> = emptyMap(),
-    public val pointDimensionCount: Int = 0,
-    public val pointIndexDimensionCount: Int = 0,
-    public val pointNumBytes: Int = 0,
+    public var attributes: Map<String, String> = emptyMap(),
+    public var pointDimensionCount: Int = 0,
+    public var pointIndexDimensionCount: Int = 0,
+    public var pointNumBytes: Int = 0,
     public val vectorDimension: Int = 0,
     public val vectorEncoding: VectorEncoding = VectorEncoding.Float32,
     public val vectorSimilarity: VectorSimilarityFunction = VectorSimilarityFunction.Euclidean,
@@ -117,6 +124,77 @@ public data class FieldInfo(
 ) {
     /** Whether the field has norms: it is indexed and does not omit them. */
     public val hasNorms: Boolean get() = indexOptions != IndexOptions.None && !omitNorms
+
+    /** Returns [number], matching Lucene's `FieldInfo.getFieldNumber`. */
+    public fun getFieldNumber(): Int = number
+
+    /** Returns `true` if norms are omitted, matching Lucene's `FieldInfo.omitsNorms`. */
+    public fun omitsNorms(): Boolean = omitNorms
+
+    /** Marks this field as omitting norms when indexed. */
+    public fun setOmitsNorms() {
+        require(indexOptions != IndexOptions.None) { "cannot set omitNorms on non-indexed field '$name'" }
+        omitNorms = true
+    }
+
+    /** Returns `true` if payloads are stored for this field. */
+    public fun hasPayloads(): Boolean = storePayloads
+
+    /** Returns `true` if term vectors are stored for this field. */
+    public fun hasTermVectors(): Boolean = storeTermVectors
+
+    /** Returns `true` if dense vectors are indexed for this field. */
+    public fun hasVectorValues(): Boolean = vectorDimension > 0
+
+    /** Returns `true` if indexed with [IndexOptions.DocsAndCustomFreqs]. */
+    public fun isTermDocField(): Boolean = indexOptions == IndexOptions.DocsAndCustomFreqs
+
+    /** Returns custom attribute [key], or `null` if absent. */
+    public fun getAttribute(key: String): String? = attributes[key]
+
+    /** Records custom attribute [key] -> [value], returning any prior value. */
+    public fun putAttribute(key: String, value: String): String? {
+        val updated = attributes.toMutableMap()
+        val prev = updated.put(key, value)
+        attributes = updated
+        return prev
+    }
+
+    /** Sets and validates point dimensions for this field. */
+    public fun setPointDimensions(dimensionCount: Int, indexDimensionCount: Int, numBytes: Int) {
+        require(dimensionCount > 0) { "point dimension count must be > 0; got $dimensionCount for field=\"$name\"" }
+        require(indexDimensionCount in 1..8) { "point index dimension count must be in 1..8; got $indexDimensionCount for field=\"$name\"" }
+        require(indexDimensionCount <= dimensionCount) {
+            "point index dimension count must be <= point dimension count ($dimensionCount); got $indexDimensionCount"
+        }
+        require(numBytes in 1..16) { "point numBytes must be in 1..16; got $numBytes for field=\"$name\"" }
+        pointDimensionCount = dimensionCount
+        pointIndexDimensionCount = indexDimensionCount
+        pointNumBytes = numBytes
+    }
+
+    /** Validates consistency of indexing, doc-values, point, and vector options. */
+    public fun checkConsistency() {
+        require(number >= 0) { "illegal field number: $number for field '$name'" }
+        if (indexOptions != IndexOptions.None) {
+            require(indexOptions.subsumes(IndexOptions.DocsAndFreqsAndPositions) || !storePayloads) {
+                "indexed field '$name' cannot have payloads without positions"
+            }
+        } else {
+            require(!storeTermVectors) { "non-indexed field '$name' cannot store term vectors" }
+            require(!storePayloads) { "non-indexed field '$name' cannot store payloads" }
+            require(!omitNorms) { "non-indexed field '$name' cannot omit norms" }
+        }
+        require(docValuesGen == -1L || docValuesType != DocValuesType.None) {
+            "field '$name' cannot have a docvalues update generation without having docvalues"
+        }
+        require(docValuesSkipIndex == DocValuesSkipIndexType.None || docValuesType != DocValuesType.None) {
+            "field '$name' cannot have docValuesSkipIndex=$docValuesSkipIndex with NONE doc values"
+        }
+        require(!(isSoftDeletesField && isParentField)) {
+            "field '$name' cannot be both soft-deletes and parent document field"
+        }
+    }
 }
 
 /** The fields of a segment, by name and by number. */
@@ -124,14 +202,68 @@ public class FieldInfos(fields: List<FieldInfo>) : Iterable<FieldInfo> {
     private val list = fields.toList()
     private val byName = list.associateBy { it.name }
     private val byNumber = list.associateBy { it.number }
+    private val hasFreqFlag = list.any { it.indexOptions.hasFreqs }
+    private val hasPostingsFlag = list.any { it.indexOptions != IndexOptions.None }
+    private val hasProxFlag = list.any { it.indexOptions.hasPositions }
+    private val hasPayloadsFlag = list.any { it.storePayloads }
+    private val hasOffsetsFlag = list.any { it.indexOptions.hasOffsets }
+    private val hasTermVectorsFlag = list.any { it.storeTermVectors }
+    private val hasNormsFlag = list.any { it.hasNorms }
+    private val hasDocValuesFlag = list.any { it.docValuesType != DocValuesType.None }
+    private val hasPointValuesFlag = list.any { it.pointDimensionCount != 0 }
+    private val hasVectorValuesFlag = list.any { it.vectorDimension != 0 }
+    private val softDeletesFieldName = list.firstOrNull { it.isSoftDeletesField }?.name
+    private val parentFieldName = list.firstOrNull { it.isParentField }?.name
 
     init {
         require(byName.size == list.size) { "duplicate field name in $list" }
         require(byNumber.size == list.size) { "duplicate field number in $list" }
+        require(list.filter { it.isSoftDeletesField }.map { it.name }.distinct().size <= 1) {
+            "multiple soft-deletes fields in $list"
+        }
+        require(list.filter { it.isParentField }.map { it.name }.distinct().size <= 1) {
+            "multiple parent fields in $list"
+        }
     }
 
     /** Number of fields. */
     public val size: Int get() = list.size
+
+    /** Returns `true` if any field indexes term frequencies. */
+    public fun hasFreq(): Boolean = hasFreqFlag
+
+    /** Returns `true` if any field indexes postings. */
+    public fun hasPostings(): Boolean = hasPostingsFlag
+
+    /** Returns `true` if any field indexes token positions. */
+    public fun hasProx(): Boolean = hasProxFlag
+
+    /** Returns `true` if any field stores payloads. */
+    public fun hasPayloads(): Boolean = hasPayloadsFlag
+
+    /** Returns `true` if any field indexes character offsets. */
+    public fun hasOffsets(): Boolean = hasOffsetsFlag
+
+    /** Returns `true` if any field stores term vectors. */
+    public fun hasTermVectors(): Boolean = hasTermVectorsFlag
+
+    /** Returns `true` if any field records normalization values. */
+    public fun hasNorms(): Boolean = hasNormsFlag
+
+    /** Returns `true` if any field stores doc values. */
+    public fun hasDocValues(): Boolean = hasDocValuesFlag
+
+    /** Returns `true` if any field indexes point values. */
+    public fun hasPointValues(): Boolean = hasPointValuesFlag
+
+    /** Returns `true` if any field indexes dense vectors. */
+    public fun hasVectorValues(): Boolean = hasVectorValuesFlag
+
+    /** Returns the soft-deletes field name if configured, or `null`. */
+    public fun getSoftDeletesField(): String? = softDeletesFieldName
+
+    /** Returns the parent document field name if configured, or `null`. */
+    public fun getParentField(): String? = parentFieldName
 
     /** Returns the field named [name], or null. */
     public operator fun get(name: String): FieldInfo? = byName[name]

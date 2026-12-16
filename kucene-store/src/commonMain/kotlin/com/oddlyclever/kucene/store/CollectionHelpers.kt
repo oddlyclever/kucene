@@ -5,7 +5,9 @@ package com.oddlyclever.kucene.store
  * `org.apache.lucene.util.MergedIterator`.
  *
  * When [removeDuplicates] is `true`, equal elements emitted across different input iterators are
- * deduplicated (duplicates inside a single iterator are preserved).
+ * deduplicated (duplicates inside a single iterator are preserved). `Iterator.remove()` is
+ * intentionally omitted because Kotlin's [Iterator] is read-only (matching Lucene's
+ * `UnsupportedOperationException`).
  */
 public class MergedIterator<T : Comparable<T>> private constructor(
     private val removeDuplicates: Boolean,
@@ -201,7 +203,8 @@ public open class RefCount<T>(
 
 /**
  * Filtering decorator over an [Iterator], matching Lucene's
- * `org.apache.lucene.util.FilterIterator`.
+ * `org.apache.lucene.util.FilterIterator`. `Iterator.remove()` is intentionally omitted because
+ * Kotlin's [Iterator] is read-only (matching Lucene's `UnsupportedOperationException`).
  */
 public abstract class FilterIterator<T, InnerT : T>(
     private val iterator: Iterator<InnerT>,

@@ -108,6 +108,9 @@ public open class MergeRateLimiter(
 /**
  * Coordinates execution of queued [MergePolicy.OneMerge] tasks supplied by an [IndexWriter],
  * matching Apache Lucene's `org.apache.lucene.index.MergeScheduler`.
+ *
+ * Lucene's JVM `getIntraMergeExecutor(OneMerge)` (`java.util.concurrent.Executor`) is intentionally
+ * omitted in pure-Kotlin `commonMain`; merges execute sequentially through [merge].
  */
 public abstract class MergeScheduler protected constructor() : AutoCloseable {
     /** Callback channel provided by [IndexWriter] supplying pending merges to run. */
@@ -280,10 +283,15 @@ public class NoMergeScheduler private constructor() : MergeScheduler() {
  * Abstract logarithmic-base merge policy grouping similarly sized contiguous segments into merges of
  * size [mergeFactor], matching Apache Lucene's `org.apache.lucene.index.LogMergePolicy`.
  */
-public abstract class LogMergePolicy protected constructor() : MergePolicy {
+public abstract class LogMergePolicy protected constructor() : MergePolicy() {
     private var mergeFactorValue: Int = DEFAULT_MERGE_FACTOR
     private var maxMergeDocsValue: Int = DEFAULT_MAX_MERGE_DOCS
     private var calibrateSizeByDeletesValue: Boolean = true
+    private var targetSearchConcurrencyValue: Int = 1
+
+    init {
+        setNoCFSRatio(DEFAULT_NO_CFS_RATIO)
+    }
 
     /** Segments smaller than this size merge immediately as minimum-tier segments. */
     protected var minMergeSize: Long = 0L
@@ -317,6 +325,15 @@ public abstract class LogMergePolicy protected constructor() : MergePolicy {
     /** Sets whether deleted documents discount a segment's estimated merge size. */
     public fun setCalibrateSizeByDeletes(calibrateSizeByDeletes: Boolean) {
         this.calibrateSizeByDeletesValue = calibrateSizeByDeletes
+    }
+
+    /** Returns target search concurrency (`1` default), matching `LogMergePolicy.getTargetSearchConcurrency`. */
+    public fun getTargetSearchConcurrency(): Int = targetSearchConcurrencyValue
+
+    /** Sets target search concurrency (`>= 1`), matching `LogMergePolicy.setTargetSearchConcurrency`. */
+    public fun setTargetSearchConcurrency(targetSearchConcurrency: Int) {
+        require(targetSearchConcurrency >= 1) { "targetSearchConcurrency must be >= 1 (got $targetSearchConcurrency)" }
+        this.targetSearchConcurrencyValue = targetSearchConcurrency
     }
 
     /** Computes the sizing metric for [info] (byte size or doc count depending on subclass). */
@@ -512,7 +529,10 @@ public open class LogDocMergePolicy : LogMergePolicy() {
  * [MergePolicy] disabling all natural, forced, and full-flush merges, matching Apache Lucene's
  * `org.apache.lucene.index.NoMergePolicy`.
  */
-public class NoMergePolicy private constructor() : MergePolicy {
+public class NoMergePolicy private constructor() : MergePolicy() {
+    override fun useCompoundFile(infos: SegmentInfos, mergedInfo: SegmentCommitInfo, dir: Directory?): Boolean =
+        mergedInfo.info.isCompoundFile
+
     public companion object {
         /** Singleton [NoMergePolicy] instance. */
         public val INSTANCE: MergePolicy = NoMergePolicy()
@@ -568,11 +588,7 @@ public class SoftDeletesRetentionMergePolicy(
     inPolicy: MergePolicy,
 ) : OneMergeWrappingMergePolicy(inPolicy, { merge -> merge }) {
 
-    /**
-     * Returns `true` if the segment opened by [readerSupplier] still contains any soft-deleted
-     * document retained by [retentionPredicate].
-     */
-    public fun keepFullyDeletedSegment(readerSupplier: () -> CodecReader): Boolean {
+    override fun keepFullyDeletedSegment(readerSupplier: () -> CodecReader): Boolean {
         val reader = readerSupplier()
         for (doc in 0 until reader.maxDoc) {
             if (retentionPredicate(reader, doc)) return true
@@ -604,7 +620,7 @@ public class SoftDeletesRetentionMergePolicy(
  * time-series retention and compaction, matching Apache Lucene's
  * `org.apache.lucene.index.TemporalMergePolicy`.
  */
-public open class TemporalMergePolicy : MergePolicy {
+public open class TemporalMergePolicy : MergePolicy() {
     private var temporalField: String = ""
     private var baseTimeInSeconds: Long = 0L
     private var minThreshold: Int = 2

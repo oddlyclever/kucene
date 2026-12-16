@@ -51,15 +51,49 @@ public data class SegmentInfo(
     public val maxDoc: Int,
     public val isCompoundFile: Boolean,
     public val hasBlocks: Boolean = false,
-    public val diagnostics: Map<String, String> = emptyMap(),
-    public val files: Set<String> = emptySet(),
-    public val attributes: Map<String, String> = emptyMap(),
-    public val codecName: String = "",
+    public var diagnostics: Map<String, String> = emptyMap(),
+    public var files: Set<String> = emptySet(),
+    public var attributes: Map<String, String> = emptyMap(),
+    public var codecName: String = "",
     public val indexSort: List<IndexSortField>? = null,
 ) {
     init {
         require(id.size == CodecUtil.ID_LENGTH) { "Segment id must be ${CodecUtil.ID_LENGTH} bytes" }
         require(maxDoc >= 0) { "maxDoc must be non-negative" }
+    }
+
+    /** Appends [moreDiagnostics] to [diagnostics], matching Lucene's `SegmentInfo.addDiagnostics`. */
+    public fun addDiagnostics(moreDiagnostics: Map<String, String>) {
+        diagnostics = diagnostics + moreDiagnostics
+    }
+
+    /** Records [file] as owned by this segment, matching Lucene's `SegmentInfo.addFile`. */
+    public fun addFile(file: String) {
+        files = files + file
+    }
+
+    /** Records [moreFiles] as owned by this segment, matching Lucene's `SegmentInfo.addFiles`. */
+    public fun addFiles(moreFiles: Collection<String>) {
+        files = files + moreFiles
+    }
+
+    /** Returns the custom attribute for [key], or `null` if absent, matching Lucene's `SegmentInfo.getAttribute`. */
+    public fun getAttribute(key: String): String? = attributes[key]
+
+    /** Stores custom attribute [key] -> [value], returning the previous value, matching `SegmentInfo.putAttribute`. */
+    public fun putAttribute(key: String, value: String): String? {
+        val updated = attributes.toMutableMap()
+        val prev = updated.put(key, value)
+        attributes = updated
+        return prev
+    }
+
+    /** Returns [codecName], matching Lucene's `SegmentInfo.getCodec` (as codec name). */
+    public fun getCodec(): String = codecName
+
+    /** Sets [codecName], matching Lucene's `SegmentInfo.setCodec` (when unassigned or updated). */
+    public fun setCodec(codec: String) {
+        codecName = codec
     }
 
     override fun equals(other: Any?): Boolean =
@@ -99,11 +133,60 @@ public object IndexFileNames {
         if (ext.isNotEmpty()) append('.').append(ext)
     }
 
+    /**
+     * Returns `true` if [fileName] ends with `.$ext`, matching Lucene's
+     * `IndexFileNames.matchesExtension`.
+     */
+    public fun matchesExtension(fileName: String, ext: String): Boolean =
+        fileName.endsWith(".$ext")
+
     /** Returns the segment name a file belongs to: everything before its first `.` or second `_`. */
     public fun parseSegmentName(fileName: String): String {
         var idx = fileName.indexOf('_', 1)
         if (idx == -1) idx = fileName.indexOf('.')
         return if (idx == -1) fileName else fileName.substring(0, idx)
+    }
+
+    /**
+     * Strips the leading segment name prefix from [fileName], matching Lucene's
+     * `IndexFileNames.stripSegmentName`.
+     */
+    public fun stripSegmentName(fileName: String): String {
+        var idx = fileName.indexOf('_', 1)
+        if (idx == -1) idx = fileName.indexOf('.')
+        return if (idx == -1) fileName else fileName.substring(idx)
+    }
+
+    /**
+     * Removes the extension starting at the first `.`, or returns [fileName] unchanged, matching
+     * Lucene's `IndexFileNames.stripExtension`.
+     */
+    public fun stripExtension(fileName: String): String {
+        val idx = fileName.indexOf('.')
+        return if (idx == -1) fileName else fileName.substring(0, idx)
+    }
+
+    /**
+     * Returns the extension after the first `.` in [fileName], or `null` when absent, matching
+     * Lucene's `IndexFileNames.getExtension`.
+     */
+    public fun getExtension(fileName: String): String? {
+        val idx = fileName.indexOf('.')
+        return if (idx == -1) null else fileName.substring(idx + 1)
+    }
+
+    /**
+     * Parses the base-36 generation component from a segment file name, or `0L` if none is encoded,
+     * matching Lucene's `IndexFileNames.parseGeneration`.
+     */
+    public fun parseGeneration(fileName: String): Long {
+        require(fileName.startsWith("_")) { "Expected segment file name starting with '_', got: $fileName" }
+        val parts = stripExtension(fileName).substring(1).split('_')
+        return if (parts.size == 2 || parts.size == 4) {
+            parts[1].toLong(36)
+        } else {
+            0L
+        }
     }
 
     /** Returns a fresh random 16-byte id for a segment, commit or object. */

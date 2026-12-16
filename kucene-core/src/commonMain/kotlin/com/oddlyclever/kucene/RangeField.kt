@@ -94,6 +94,12 @@ public class RangeFieldQuery(
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         constantLeafWeight(this, boost, searcher.rangeFieldLeafDocs(this))
 
+    override fun visit(visitor: QueryVisitor) {
+        if (visitor.acceptField(field)) {
+            visitor.visitLeaf(this)
+        }
+    }
+
 
     init {
         require(bytesPerDim == 4 || bytesPerDim == 8 || bytesPerDim == 16) { "bytesPerDim must be 4, 8, or 16" }

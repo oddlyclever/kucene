@@ -1322,6 +1322,12 @@ public open class XYDocValuesPointInGeometryQuery(
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         constantLeafWeight(this, boost, searcher.docValuesLeafDocs(field) { values -> values.any { v -> matches((v ushr 32).toInt(), v.toInt()) } })
 
+    override fun visit(visitor: QueryVisitor) {
+        if (visitor.acceptField(field)) {
+            visitor.visitLeaf(this)
+        }
+    }
+
 
     /** Convenience constructor accepting vararg [xyGeometries]. */
     public constructor(field: String, vararg xyGeometries: XYGeometry) : this(field, xyGeometries.toList())

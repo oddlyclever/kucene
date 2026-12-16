@@ -9,6 +9,7 @@ import com.oddlyclever.kucene.compat.lucene.f32
 import com.oddlyclever.kucene.store.Accountable
 import com.oddlyclever.kucene.store.IORunnable
 import com.oddlyclever.kucene.store.RamUsageEstimator
+import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.DocsWithFieldSet
@@ -249,7 +250,8 @@ public open class PrefetchableFlatVectorScorer(
 
 /**
  * Scalar-quantized wrapper delegating to an underlying [FlatVectorsScorer], matching Apache
- * Lucene's `org.apache.lucene.codecs.hnsw.ScalarQuantizedVectorScorer`.
+ * Lucene's `org.apache.lucene.codecs.hnsw.ScalarQuantizedVectorScorer` (`ScorerSupplier` serves as
+ * Kucene's `ScalarQuantizedRandomVectorScorerSupplier` counterpart).
  */
 public open class ScalarQuantizedVectorScorer(
     protected val flatVectorsScorer: FlatVectorsScorer,
@@ -392,6 +394,36 @@ public abstract class FlatVectorsReader protected constructor() : KnnVectorsRead
 
     /** Returns a query [FlatVectorsScorer.Scorer] against byte [target] for [field]. */
     public abstract fun getRandomVectorScorer(field: String, target: ByteArray): FlatVectorsScorer.Scorer
+
+    override fun search(
+        field: String,
+        target: FloatArray,
+        acceptDocs: Bits?,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getFloatVectorValues(field) ?: return
+        val scorer = getRandomVectorScorer(field, target)
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            if (!collect(doc, scorer.score(ord))) break
+        }
+    }
+
+    override fun search(
+        field: String,
+        target: ByteArray,
+        acceptDocs: Bits?,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getByteVectorValues(field) ?: return
+        val scorer = getRandomVectorScorer(field, target)
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            if (!collect(doc, scorer.score(ord))) break
+        }
+    }
 
     override fun getMergeInstance(): FlatVectorsReader = this
 }

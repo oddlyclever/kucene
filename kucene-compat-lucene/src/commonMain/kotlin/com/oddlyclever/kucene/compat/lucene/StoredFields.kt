@@ -619,6 +619,17 @@ public class StoredFieldsReader internal constructor(
         }
     }
 
+    /** Verifies CRC-32 checksum integrity of the `.fdt` stored-fields data stream. */
+    public fun checkIntegrity() {
+        CodecUtil.checksumEntireFile(fields)
+    }
+
+    /** Returns a reader instance optimized for sequential merge iteration. */
+    public fun getMergeInstance(): StoredFieldsReader = this
+
+    /** Completes sequential merge cleanup after merge iteration finishes. */
+    public fun finishMerge() {}
+
     override fun close() {
         fields.close()
     }

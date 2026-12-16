@@ -12,6 +12,7 @@ import com.oddlyclever.kucene.compat.lucene.codecs.KnnVectorsWriter
 import com.oddlyclever.kucene.compat.lucene.codecs.NormsProducer
 import com.oddlyclever.kucene.compat.lucene.codecs.PostingsFormat
 import com.oddlyclever.kucene.store.index.BinaryDocValues
+import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
 import com.oddlyclever.kucene.store.index.FieldInfo
 import com.oddlyclever.kucene.store.index.Fields
@@ -284,7 +285,7 @@ public abstract class PerFieldKnnVectorsFormat protected constructor() : KnnVect
         PerFieldVectorsWriter(state)
 
     override fun fieldsReader(state: SegmentReadState): KnnVectorsReader =
-        PerFieldVectorsReader(state)
+        FieldsReader(state)
 
     private inner class PerFieldVectorsWriter(
         private val writeState: SegmentWriteState,
@@ -331,7 +332,11 @@ public abstract class PerFieldKnnVectorsFormat protected constructor() : KnnVect
         }
     }
 
-    private inner class PerFieldVectorsReader(
+    /**
+     * Per-field dispatching [KnnVectorsReader] delegating each vector field to the codec reader
+     * recorded in [FieldInfo.attributes], matching Lucene's `PerFieldKnnVectorsFormat.FieldsReader`.
+     */
+    public inner class FieldsReader(
         readState: SegmentReadState,
     ) : KnnVectorsReader() {
         private val byField = LinkedHashMap<String, KnnVectorsReader>()
@@ -364,6 +369,43 @@ public abstract class PerFieldKnnVectorsFormat protected constructor() : KnnVect
 
         override fun getFloat16VectorValues(field: String): Float16VectorValues? =
             byField[field]?.getFloat16VectorValues(field)
+
+        override fun getVectorCount(fieldInfo: FieldInfo): Int =
+            byField[fieldInfo.name]?.getVectorCount(fieldInfo) ?: 0
+
+        override fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long>? =
+            byField[fieldInfo.name]?.getOffHeapByteSize(fieldInfo)
+
+        override fun search(
+            field: String,
+            target: FloatArray,
+            acceptDocs: Bits?,
+            collect: (docId: Int, score: Float) -> Boolean,
+        ) {
+            byField[field]?.search(field, target, acceptDocs, collect)
+        }
+
+        override fun search(
+            field: String,
+            target: ByteArray,
+            acceptDocs: Bits?,
+            collect: (docId: Int, score: Float) -> Boolean,
+        ) {
+            byField[field]?.search(field, target, acceptDocs, collect)
+        }
+
+        override fun search(
+            field: String,
+            target: ShortArray,
+            acceptDocs: Bits?,
+            collect: (docId: Int, score: Float) -> Boolean,
+        ) {
+            byField[field]?.search(field, target, acceptDocs, collect)
+        }
+
+        override fun finishMerge() {
+            for (r in readers) r.finishMerge()
+        }
 
         override fun close() {
             var first: Throwable? = null

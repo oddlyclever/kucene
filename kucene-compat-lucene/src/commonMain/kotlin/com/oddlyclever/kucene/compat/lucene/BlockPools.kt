@@ -495,6 +495,9 @@ public class BytesRefBlockPool(
 
     /**
      * Reads the [BytesRef] stored at [start] into a zero-copy slice backed by the pool buffer.
+     *
+     * Note: Because Kucene's [BytesRef] is immutable, see [fillBytesRef] with a [BytesRefBuilder]
+     * when reusing a caller buffer instead of Lucene's mutable `BytesRef`.
      */
     public fun getBytesRef(start: Int): BytesRef {
         val bytes = byteBlockPool.getBuffer(start ushr ByteBlockPool.BYTE_BLOCK_SHIFT)
@@ -506,6 +509,15 @@ public class BytesRefBlockPool(
             val len = ((first and 0x7F) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
             BytesRef(bytes, pos + 2, len)
         }
+    }
+
+    /**
+     * Populates [term] with the bytes stored at pool offset [start], matching Lucene's
+     * `BytesRefBlockPool.fillBytesRef`.
+     */
+    public fun fillBytesRef(term: BytesRefBuilder, start: Int) {
+        val slice = getBytesRef(start)
+        term.copyBytes(slice.bytes, slice.offset, slice.length)
     }
 
     /**
@@ -598,7 +610,7 @@ public class BytesRefHash(
     rawPool: ByteBlockPool,
     capacity: Int,
     private val bytesStartArray: BytesStartArray,
-) {
+) : AutoCloseable {
 
     /**
      * Manages allocation and growth of the `bytesStart` ID-to-pool-offset mapping array.
@@ -763,6 +775,11 @@ public class BytesRefHash(
             ids = IntArray(hashSize) { -1 }
             bytesUsed.addAndGet(hashSize.toLong() * Int.SIZE_BYTES)
         }
+    }
+
+    /** Clears internal storage and frees arrays, matching Lucene's `BytesRefHash.close`. */
+    override fun close() {
+        clear()
     }
 
     private fun shrink(targetSize: Int): Boolean {

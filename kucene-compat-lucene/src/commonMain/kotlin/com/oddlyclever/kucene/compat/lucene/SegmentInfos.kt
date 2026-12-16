@@ -4,6 +4,7 @@ import com.oddlyclever.kucene.store.ChecksumIndexInput
 import com.oddlyclever.kucene.store.CorruptIndexException
 import com.oddlyclever.kucene.store.Directory
 import com.oddlyclever.kucene.store.FileNotFoundStoreException
+import com.oddlyclever.kucene.store.InfoStream
 
 /**
  * One segment's entry in a commit: its [info] plus the per-commit state that changes without rewriting
@@ -34,6 +35,43 @@ public class SegmentCommitInfo(
         }
         require(id == null || id.size == CodecUtil.ID_LENGTH) { "Commit id must be ${CodecUtil.ID_LENGTH} bytes" }
     }
+
+    /** Returns `true` if this segment carries a live-docs deletion file (`delGen != -1`). */
+    public fun hasDeletions(): Boolean = delGen != -1L
+
+    /** Returns `true` if this segment carries updated field infos (`fieldInfosGen != -1`). */
+    public fun hasFieldUpdates(): Boolean = fieldInfosGen != -1L
+
+    /** Returns the next live-docs generation number to write. */
+    public fun getNextDelGen(): Long = if (delGen == -1L) 1L else delGen + 1L
+
+    /** Returns the next field-infos update generation number to write. */
+    public fun getNextFieldInfosGen(): Long = if (fieldInfosGen == -1L) 1L else fieldInfosGen + 1L
+
+    /** Returns the next doc-values update generation number to write. */
+    public fun getNextDocValuesGen(): Long = if (docValuesGen == -1L) 1L else docValuesGen + 1L
+
+    /** Returns every file currently referenced by this segment commit (base, live docs, updates). */
+    public fun files(): Set<String> {
+        val all = LinkedHashSet<String>(info.files)
+        if (hasDeletions()) {
+            IndexFileNames.fileNameFromGeneration(info.name, Lucene90LiveDocsFormat.EXTENSION, delGen)?.let { all.add(it) }
+        }
+        all.addAll(fieldInfosFiles)
+        for (updateSet in docValuesUpdatesFiles.values) {
+            all.addAll(updateSet)
+        }
+        return all
+    }
+
+    /** Returns total byte length of all [files] in [dir]. */
+    public fun sizeInBytes(dir: Directory): Long {
+        var total = 0L
+        for (f in files()) {
+            total += dir.fileLength(f)
+        }
+        return total
+    }
 }
 
 /**
@@ -60,7 +98,7 @@ public fun interface SegmentInfoReader {
 public class SegmentInfos(
     /** Major Lucene version the index was created with; it never changes over the index's life. */
     public val indexCreatedVersionMajor: Int,
-) {
+) : Iterable<SegmentCommitInfo> {
     /** Segments in this commit, in order. */
     public val segments: MutableList<SegmentCommitInfo> = mutableListOf()
 
@@ -77,9 +115,13 @@ public class SegmentInfos(
     public var generation: Long = -1
         private set
 
+    private var lastGenerationValue: Long = -1L
+
     /** The Lucene version that wrote this commit, when it was read from a file. */
     public var luceneVersion: LuceneVersion? = null
         private set
+
+    private var minSegmentLuceneVersionValue: LuceneVersion? = null
 
     /** The commit's random id from its header, when it was read from a file. */
     public var id: ByteArray? = null
@@ -89,10 +131,84 @@ public class SegmentInfos(
 
     /** File name of the commit this instance was last read from or committed as, or null if none. */
     public val segmentsFileName: String?
-        get() = IndexFileNames.fileNameFromGeneration(IndexFileNames.SEGMENTS, "", generation)
+        get() = IndexFileNames.fileNameFromGeneration(IndexFileNames.SEGMENTS, "", lastGenerationValue)
 
     /** Total documents across all segments, deleted ones included. */
     public val totalMaxDoc: Long get() = segments.sumOf { it.info.maxDoc.toLong() }
+
+    /** Number of segments in this commit. */
+    public fun size(): Int = segments.size
+
+    /** Appends [sci] to this commit's segment list. */
+    public fun add(sci: SegmentCommitInfo) {
+        segments.add(sci)
+    }
+
+    /** Appends every [SegmentCommitInfo] in [scis] to this commit. */
+    public fun addAll(scis: Iterable<SegmentCommitInfo>) {
+        segments.addAll(scis)
+    }
+
+    /** Removes [sci] from this commit, returning `true` if present. */
+    public fun remove(sci: SegmentCommitInfo): Boolean = segments.remove(sci)
+
+    /** Removes all segments from this commit. */
+    public fun clear() {
+        segments.clear()
+    }
+
+    /** Returns an immutable snapshot list of [segments]. */
+    public fun asList(): List<SegmentCommitInfo> = segments.toList()
+
+    /** Records an index mutation by incrementing [version]. */
+    public fun changed() {
+        version++
+    }
+
+    override fun iterator(): Iterator<SegmentCommitInfo> = segments.iterator()
+
+    /**
+     * Returns every file referenced by segments in this commit, optionally including
+     * [segmentsFileName] when [includeSegmentsFile] is `true`.
+     */
+    public fun files(includeSegmentsFile: Boolean): Collection<String> {
+        val result = LinkedHashSet<String>()
+        if (includeSegmentsFile) {
+            segmentsFileName?.let { result.add(it) }
+        }
+        for (sci in segments) {
+            result.addAll(sci.files())
+        }
+        return result
+    }
+
+    /** Returns the Lucene version that wrote this commit, or `null` if uncommitted. */
+    public fun getCommitLuceneVersion(): LuceneVersion? = luceneVersion
+
+    /** Returns the minimum Lucene version across segments in this commit, or `null` if empty. */
+    public fun getMinSegmentLuceneVersion(): LuceneVersion? =
+        minSegmentLuceneVersionValue ?: segments.minOfOrNull { it.info.minVersion ?: it.info.version }
+
+    /** Returns the generation of the last successfully read or finished commit (`lastGeneration`). */
+    public fun getLastGeneration(): Long = lastGenerationValue
+
+    /** Returns the file name of the last committed `segments_N`, or `null` if none. */
+    public fun getLastCommitSegmentsFileName(): String? =
+        IndexFileNames.fileNameFromGeneration(IndexFileNames.SEGMENTS, "", lastGenerationValue)
+
+    /** Sets the generation to advance from on the next [prepareCommit]. */
+    public fun setNextWriteGeneration(nextGen: Long) {
+        check(nextGen >= generation) {
+            "cannot decrease generation to $nextGen from current generation $generation"
+        }
+        generation = nextGen
+    }
+
+    /** Carries over generation counters from [other] to this [SegmentInfos]. */
+    public fun updateGeneration(other: SegmentInfos) {
+        lastGenerationValue = other.lastGenerationValue
+        generation = other.generation
+    }
 
     /** Returns the next unused segment name, `_` plus the counter in base 36, and advances the counter. */
     public fun newSegmentName(): String = "_" + (counter++).toString(36)
@@ -140,6 +256,7 @@ public class SegmentInfos(
             throw e
         }
         generation = pendingGeneration
+        lastGenerationValue = pendingGeneration
         pendingGeneration = -1
         return dest
     }
@@ -229,6 +346,24 @@ public class SegmentInfos(
         /** Commit format written by Lucene 10.6, adding per-field doc-values overlays. */
         public const val VERSION_10_6: Int = 11
 
+        private var diagnosticStream: InfoStream = InfoStream.getDefault()
+
+        /** Returns the diagnostic [InfoStream] used when reading commits. */
+        public fun getInfoStream(): InfoStream = diagnosticStream
+
+        /** Sets the diagnostic [InfoStream] used when reading commits. */
+        public fun setInfoStream(infoStream: InfoStream) {
+            diagnosticStream = infoStream
+        }
+
+        /** Returns the file name of the latest `segments_N` among [files], or `null` if none exists. */
+        public fun getLastCommitSegmentsFileName(files: Collection<String>): String? =
+            IndexFileNames.fileNameFromGeneration(IndexFileNames.SEGMENTS, "", lastCommitGeneration(files))
+
+        /** Returns the file name of the latest `segments_N` in [directory], or `null` if none exists. */
+        public fun getLastCommitSegmentsFileName(directory: Directory): String? =
+            getLastCommitSegmentsFileName(directory.listAll())
+
         /**
          * Returns the generation of the newest `segments_N` among [files], or -1 if there is none.
          * Pending commits are ignored.
@@ -288,6 +423,7 @@ public class SegmentInfos(
                 val infos = SegmentInfos(indexCreatedVersion)
                 infos.id = id
                 infos.generation = generation
+                infos.lastGenerationValue = generation
                 infos.luceneVersion = luceneVersion
                 parse(dir, input, infos, format, segmentInfoReader)
                 CodecUtil.checkFooter(input)
@@ -301,6 +437,7 @@ public class SegmentInfos(
             val numSegments = input.readBEInt()
             if (numSegments < 0) throw CorruptIndexException("invalid segment count: $numSegments")
             val minSegmentVersion = if (numSegments > 0) LuceneVersion.readVInts(input) else null
+            infos.minSegmentLuceneVersionValue = minSegmentVersion
             repeat(numSegments) {
                 val segName = input.readString()
                 val segmentId = ByteArray(CodecUtil.ID_LENGTH)

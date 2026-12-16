@@ -2,6 +2,7 @@ package com.oddlyclever.kucene.compat.lucene
 
 import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
 import com.oddlyclever.kucene.store.CharsRef
+import com.oddlyclever.kucene.store.SimpleCaseFolding
 import kotlin.math.ceil
 
 /**
@@ -388,6 +389,12 @@ public object UnicodeUtil {
         }
         return product.toInt()
     }
+
+    /**
+     * Folds [codePoint] according to Unicode simple case folding (`CaseFolding.txt`), matching
+     * Apache Lucene's `UnicodeUtil.foldCase`.
+     */
+    public fun foldCase(codePoint: Int): Int = SimpleCaseFolding.fold(codePoint)
 }
 
 /**

@@ -884,7 +884,7 @@ public open class SimpleTextKnnVectorsReader(
     }
 
     /** Returns the number of indexed vectors stored for [fieldInfo]. */
-    public open fun getVectorCount(fieldInfo: FieldInfo): Int =
+    public override fun getVectorCount(fieldInfo: FieldInfo): Int =
         fieldEntries[fieldInfo.number]?.ordToDoc?.size
             ?: throw IllegalArgumentException("field='${fieldInfo.name}' not found")
 
@@ -893,7 +893,7 @@ public open class SimpleTextKnnVectorsReader(
      * vectors exist for the field. `SimpleText` stores no off-heap vector structures, so an empty
      * map is returned when the field is present.
      */
-    public open fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long>? {
+    public override fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long>? {
         if (fieldInfo.number !in fieldEntries) return null
         return emptyMap()
     }
@@ -905,10 +905,10 @@ public open class SimpleTextKnnVectorsReader(
      *
      * @throws IllegalArgumentException if [target] length differs from field vector dimension.
      */
-    public open fun search(
+    public override fun search(
         field: String,
         target: FloatArray,
-        acceptDocs: Bits? = null,
+        acceptDocs: Bits?,
         collect: (docId: Int, score: Float) -> Boolean,
     ) {
         val values = getFloatVectorValues(field) ?: return
@@ -935,10 +935,10 @@ public open class SimpleTextKnnVectorsReader(
      *
      * @throws IllegalArgumentException if [target] length differs from field vector dimension.
      */
-    public open fun search(
+    public override fun search(
         field: String,
         target: ByteArray,
-        acceptDocs: Bits? = null,
+        acceptDocs: Bits?,
         collect: (docId: Int, score: Float) -> Boolean,
     ) {
         val values = getByteVectorValues(field) ?: return
@@ -965,10 +965,10 @@ public open class SimpleTextKnnVectorsReader(
      *
      * @throws IllegalArgumentException if [target] length differs from field vector dimension.
      */
-    public open fun search(
+    public override fun search(
         field: String,
         target: ShortArray,
-        acceptDocs: Bits? = null,
+        acceptDocs: Bits?,
         collect: (docId: Int, score: Float) -> Boolean,
     ) {
         val values = getFloat16VectorValues(field) ?: return

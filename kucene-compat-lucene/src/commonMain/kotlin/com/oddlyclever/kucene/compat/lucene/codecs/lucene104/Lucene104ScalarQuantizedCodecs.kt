@@ -35,6 +35,12 @@ import com.oddlyclever.kucene.compat.lucene.VectorSimilarityFunction as ApacheVe
 public open class Lucene104ScalarQuantizedVectorScorer(
     flatVectorsScorer: FlatVectorsScorer,
 ) : ScalarQuantizedVectorScorer(flatVectorsScorer) {
+    /** Returns a pairwise ordinal [FlatVectorsScorer.ScorerSupplier] over [vectors], matching Lucene's `getRandomVectorScorerSupplier`. */
+    override fun getRandomVectorScorerSupplier(
+        similarityFunction: VectorSimilarityKind,
+        vectors: com.oddlyclever.kucene.store.index.KnnVectorValues,
+    ): FlatVectorsScorer.ScorerSupplier = super.getRandomVectorScorerSupplier(similarityFunction, vectors)
+
     override fun toString(): String = "Lucene104ScalarQuantizedVectorScorer(flat=$flatVectorsScorer)"
 }
 
@@ -137,7 +143,7 @@ public abstract class OffHeapScalarQuantizedVectorValues protected constructor(
                 quantizedVectorDataLength,
             )
             return if (configuration.isDense()) {
-                Dense(dimension, size, centroid, centroidDp, quantizer, encoding, bytesSlice)
+                DenseOffHeapVectorValues(dimension, size, centroid, centroidDp, quantizer, encoding, bytesSlice)
             } else {
                 val ordToDoc = configuration.getDirectMonotonicReader(vectorData)
                 object : OffHeapScalarQuantizedVectorValues(
@@ -187,7 +193,11 @@ public abstract class OffHeapScalarQuantizedVectorValues protected constructor(
         override fun copy(): ByteVectorValues = this
     }
 
-    private class Dense(
+    /**
+     * Dense 1:1 ordinal-to-doc flat backing storage for [OffHeapScalarQuantizedVectorValues],
+     * matching Lucene's `OffHeapScalarQuantizedVectorValues.DenseOffHeapVectorValues`.
+     */
+    public open class DenseOffHeapVectorValues(
         dimension: Int,
         size: Int,
         centroid: FloatArray,
@@ -198,7 +208,7 @@ public abstract class OffHeapScalarQuantizedVectorValues protected constructor(
     ) : OffHeapScalarQuantizedVectorValues(dimension, size, centroid, centroidDp, quantizer, encoding, slice) {
         override fun ordToDoc(ord: Int): Int = ord
         override fun copy(): ByteVectorValues =
-            Dense(dimension(), size(), getCentroid(), getCentroidDP(), getQuantizer(), getScalarEncoding(), getSlice().clone())
+            DenseOffHeapVectorValues(dimension(), size(), getCentroid(), getCentroidDP(), getQuantizer(), getScalarEncoding(), getSlice().clone())
     }
 }
 
@@ -218,13 +228,45 @@ public open class Lucene104ScalarQuantizedVectorsReader(
     )
 
     /** Finishes sequential merge operations on this reader. */
-    public fun finishMerge() {}
+    public override fun finishMerge() {}
 
     /** Returns the [QuantizedFieldVectors] decoded for [field], or `null` if absent. */
     public fun getQuantizedVectors(field: String): QuantizedFieldVectors? {
         val fi = readState.fieldInfos.fieldInfo(field) ?: return null
         return quantizedFields[fi.number]
     }
+
+    /** Returns quantization state metadata for [field], matching `getQuantizationState`. */
+    public fun getQuantizationState(field: String): QuantizedFieldVectors? = getQuantizedVectors(field)
+
+    /** Returns the quantized byte vectors view for [field], or `null` if absent. */
+    public fun getQuantizedVectorValues(field: String): ByteVectorValues? {
+        val q = getQuantizedVectors(field) ?: return getByteVectorValues(field)
+        return object : ByteVectorValues() {
+            override fun dimension(): Int = q.dimension
+            override fun size(): Int = q.docs.size
+            override fun vectorValue(ord: Int): ByteArray = q.quantized[ord]
+            override fun ordToDoc(ord: Int): Int = q.docs[ord]
+        }
+    }
+
+    /** Returns a merge-time scorer supplier for [field], or `null` if absent. */
+    public fun getRandomVectorScorerSupplierForMerge(field: String): FlatVectorsScorer.ScorerSupplier? {
+        val fi = readState.fieldInfos.fieldInfo(field) ?: return null
+        val vectors = getFloatVectorValues(field) ?: getByteVectorValues(field) ?: return null
+        return scorer.getRandomVectorScorerSupplier(fi.vectorSimilarity, vectors)
+    }
+
+    override fun getVectorCount(fieldInfo: FieldInfo): Int =
+        quantizedFields[fieldInfo.number]?.docs?.size ?: rawVectorsReader.getVectorCount(fieldInfo)
+
+    override fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long> {
+        val q = quantizedFields[fieldInfo.number] ?: return rawVectorsReader.getOffHeapByteSize(fieldInfo) ?: emptyMap()
+        val rawMap = rawVectorsReader.getOffHeapByteSize(fieldInfo) ?: emptyMap()
+        return rawMap + ("veq" to q.quantized.sumOf { it.size.toLong() })
+    }
+
+    override fun getMergeInstance(): FlatVectorsReader = this
 
     /** Returns the stored centroid vector for [field], or `null` if absent. */
     public fun getCentroid(field: String): FloatArray? = getQuantizedVectors(field)?.centroid
@@ -338,6 +380,15 @@ public open class Lucene104ScalarQuantizedVectorsWriter(
 
     override fun mergeOneFlatVectorField(fieldInfo: FieldInfo, mergeState: MergeState) {
         // Materialized merge fields are collected and flushed together in finish().
+    }
+
+    override fun mergeOneFlatVectorFieldForMergeScorer(
+        fieldInfo: FieldInfo,
+        mergeState: MergeState,
+        filteredDocs: ((Int) -> Boolean)?,
+    ): MergeScorerData {
+        mergeOneFlatVectorField(fieldInfo, mergeState)
+        return MergeScorerData()
     }
 
     override fun ramBytesUsed(): Long =

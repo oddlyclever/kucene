@@ -128,6 +128,192 @@ public sealed interface XYShape {
             require(polygons.isNotEmpty()) { "polygons must not be empty" }
         }
     }
+
+    /**
+     * Static field/query factory methods matching Apache Lucene's `org.apache.lucene.document.XYShape`.
+     */
+    public companion object {
+        /** Creates packed triangle point fields representing [polygon]. */
+        public fun createIndexableFields(
+            fieldName: String,
+            polygon: XYPolygon,
+            checkSelfIntersections: Boolean = false,
+        ): Array<Field> = XYShapeEncoding.polygon(polygon, checkSelfIntersections)
+            .map { PackedPointField(fieldName, it, 4) }
+            .toTypedArray()
+
+        /** Creates packed triangle point fields representing [line]. */
+        public fun createIndexableFields(fieldName: String, line: XYLine): Array<Field> =
+            XYShapeEncoding.line(line.getX(), line.getY())
+                .map { PackedPointField(fieldName, it, 4) }
+                .toTypedArray()
+
+        /** Creates packed triangle point fields representing a single Cartesian point `(x, y)`. */
+        public fun createIndexableFields(fieldName: String, x: Float, y: Float): Array<Field> =
+            XYShapeEncoding.point(x, y)
+                .map { PackedPointField(fieldName, it, 4) }
+                .toTypedArray()
+
+        /** Creates an [XYShapeDocValuesField] encoding [polygon]. */
+        public fun createDocValueField(
+            fieldName: String,
+            polygon: XYPolygon,
+            checkSelfIntersections: Boolean = false,
+        ): XYShapeDocValuesField =
+            XYShapeDocValuesField.polygon(fieldName, polygon, checkSelfIntersections)
+
+        /** Creates an [XYShapeDocValuesField] encoding [line]. */
+        public fun createDocValueField(fieldName: String, line: XYLine): XYShapeDocValuesField =
+            XYShapeDocValuesField.line(fieldName, line.getX(), line.getY())
+
+        /** Creates an [XYShapeDocValuesField] encoding a single Cartesian point `(x, y)`. */
+        public fun createDocValueField(fieldName: String, x: Float, y: Float): XYShapeDocValuesField =
+            XYShapeDocValuesField.point(fieldName, x, y)
+
+        /** Creates an [XYShapeDocValuesField] from pre-encoded doc-values bytes [binaryValue]. */
+        public fun createDocValueField(fieldName: String, binaryValue: ByteArray): XYShapeDocValuesField =
+            XYShapeDocValuesField.fromBinaryValue(fieldName, binaryValue)
+
+        /** Creates an [XYShapeDocValuesField] from already-decoded triangles. */
+        public fun createDocValueField(
+            fieldName: String,
+            triangles: List<ShapeField.DecodedTriangle>,
+        ): XYShapeDocValuesField {
+            val packed = triangles.map { tri ->
+                LatLonShapeEncoding.encode(
+                    tri.aY, tri.aX, tri.ab,
+                    tri.bY, tri.bX, tri.bc,
+                    tri.cY, tri.cX, tri.ca,
+                )
+            }
+            return XYShapeDocValuesField.fromEncodedTriangles(fieldName, packed)
+        }
+
+        /** Creates an [XYShapeDocValuesField] from previously generated indexable triangle [fields]. */
+        public fun createDocValueField(fieldName: String, fields: Array<Field>): XYShapeDocValuesField {
+            val packed = fields.map { f ->
+                require(f is PackedPointField) { "Expected PackedPointField triangle, got ${f::class.simpleName}" }
+                f.packedValue
+            }
+            return XYShapeDocValuesField.fromEncodedTriangles(fieldName, packed)
+        }
+
+        /** Decodes an [XYShapeDocValues] instance from raw stored [bytes]. */
+        public fun createXYShapeDocValues(bytes: ByteArray): XYShapeDocValues =
+            XYShapeDocValues(bytes)
+
+        /** Creates a bounding-box spatial query over indexed `XYShape` fields. */
+        public fun newBoxQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            minX: Float,
+            maxX: Float,
+            minY: Float,
+            maxY: Float,
+        ): Query = XYShapeQuery(
+            field,
+            queryRelation,
+            XYShapeGeometry.Rectangle(minX, maxX, minY, maxY),
+        )
+
+        /** Creates a bounding-box spatial query over [XYShapeDocValuesField]. */
+        public fun newSlowDocValuesBoxQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            minX: Float,
+            maxX: Float,
+            minY: Float,
+            maxY: Float,
+        ): Query = XYShapeDocValuesQuery(
+            field,
+            queryRelation,
+            XYShapeGeometry.Rectangle(minX, maxX, minY, maxY),
+        )
+
+        /** Creates a line spatial query over indexed `XYShape` fields. */
+        public fun newLineQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            vararg lines: XYLine,
+        ): Query = newGeometryQuery(field, queryRelation, *lines)
+
+        /** Creates a polygon spatial query over indexed `XYShape` fields. */
+        public fun newPolygonQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            vararg polygons: XYPolygon,
+        ): Query {
+            if (polygons.size == 1) {
+                return XYShapeQuery(field, queryRelation, XYShapeGeometry.PolygonShape(polygons[0]))
+            }
+            return newGeometryQuery(field, queryRelation, *polygons)
+        }
+
+        /** Creates a multi-point spatial query over indexed `XYShape` fields (`points` are `[x, y]` pairs). */
+        public fun newPointQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            vararg points: FloatArray,
+        ): Query {
+            if (points.size == 1) {
+                val pt = points[0]
+                return XYShapeQuery(field, queryRelation, XYShapeGeometry.Point(pt[0], pt[1]))
+            }
+            val pts = Array<XYGeometry>(points.size) { i -> XYPoint(points[i][0], points[i][1]) }
+            return newGeometryQuery(field, queryRelation, *pts)
+        }
+
+        /** Creates a distance spatial query matching circles against indexed `XYShape` fields. */
+        public fun newDistanceQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            vararg circle: XYCircle,
+        ): Query = newGeometryQuery(field, queryRelation, *circle)
+
+        /** Creates a distance spatial query centered at `(centerX, centerY)` with [radius]. */
+        public fun newDistanceQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            centerX: Float,
+            centerY: Float,
+            radius: Float,
+        ): Query = newDistanceQuery(field, queryRelation, XYCircle(centerX, centerY, radius))
+
+        /** Creates a general geometry spatial query over indexed `XYShape` fields. */
+        public fun newGeometryQuery(
+            field: String,
+            queryRelation: ShapeRelation,
+            vararg xyGeometries: XYGeometry,
+        ): Query {
+            if (queryRelation == ShapeRelation.Contains && xyGeometries.size > 1) {
+                return BooleanQuery(
+                    clauses = xyGeometries.map { g ->
+                        BooleanClause(newGeometryQuery(field, queryRelation, g), Occur.Must)
+                    },
+                )
+            }
+            if (xyGeometries.size == 1) {
+                when (val g = xyGeometries[0]) {
+                    is XYRectangle -> return XYShapeQuery(
+                        field,
+                        queryRelation,
+                        XYShapeGeometry.Rectangle(g.minX, g.maxX, g.minY, g.maxY),
+                    )
+                    is XYPolygon -> return XYShapeQuery(
+                        field,
+                        queryRelation,
+                        XYShapeGeometry.PolygonShape(g),
+                    )
+                    is XYPoint -> return XYShapeQuery(
+                        field,
+                        queryRelation,
+                        XYShapeGeometry.Point(g.getX(), g.getY()),
+                    )
+                }
+            }
+            return XYComponentShapeQuery(field, queryRelation, xyGeometries.toList())
+        }
+    }
 }
 
 /**

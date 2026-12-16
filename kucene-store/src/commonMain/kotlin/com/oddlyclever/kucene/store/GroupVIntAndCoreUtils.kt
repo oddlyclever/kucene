@@ -9,6 +9,15 @@ public object GroupVIntUtil {
     /** Maximum serialized byte length of a single group of 4 integers (`1` flag byte + `16` payload bytes). */
     public const val MAX_LENGTH_PER_GROUP: Int = 1 + 4 * 4
 
+    /**
+     * Random-access integer supplier used by block/packed decoders, matching Lucene's
+     * `GroupVIntUtil.IntReader`.
+     */
+    public fun interface IntReader {
+        /** Returns the integer value at [offset]. */
+        public fun read(offset: Int): Int
+    }
+
     /** Reads [limit] unsigned 32-bit integers from [input] into [dst] using group-varint framing. */
     public fun readGroupVInts(input: DataInput, dst: IntArray, limit: Int) {
         var i = 0
@@ -277,6 +286,14 @@ public object CollectionUtil {
     public fun <T : Comparable<T>> timSort(list: MutableList<T>) {
         timSort(list, naturalOrder())
     }
+
+    /** Allocates a [HashMap] sized for [size] entries without premature rehashing. */
+    public fun <K, V> newHashMap(size: Int): HashMap<K, V> =
+        HashMap(maxOf(16, (size / 0.75f).toInt() + 1))
+
+    /** Allocates a [HashSet] sized for [size] entries without premature rehashing. */
+    public fun <E> newHashSet(size: Int): HashSet<E> =
+        HashSet(maxOf(16, (size / 0.75f).toInt() + 1))
 }
 
 /**

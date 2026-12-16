@@ -1,6 +1,7 @@
 package com.oddlyclever.kucene.compat.lucene.fst
 
 import com.oddlyclever.kucene.compat.lucene.BytesRefBuilder
+import com.oddlyclever.kucene.compat.lucene.UnicodeUtil
 import com.oddlyclever.kucene.compat.lucene.fst.Fst.Arc.BitTable
 
 /**
@@ -71,6 +72,15 @@ public class IntsRefBuilder {
     /** Replaces contents with the elements in [ref]. */
     public fun copyInts(ref: IntsRef) {
         copyInts(ref.ints, ref.offset, ref.length)
+    }
+
+    /**
+     * Decodes UTF-8 [bytes] into UTF-32 code points stored in this builder, matching Apache
+     * Lucene's `IntsRefBuilder.copyUTF8Bytes`.
+     */
+    public fun copyUTF8Bytes(bytes: BytesRef) {
+        growNoCopy(bytes.length)
+        len = UnicodeUtil.UTF8toUTF32(bytes, data)
     }
 
     /** Returns a mutable view backed directly by this builder's array. */

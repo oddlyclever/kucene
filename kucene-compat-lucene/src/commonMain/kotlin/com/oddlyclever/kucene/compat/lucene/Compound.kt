@@ -142,6 +142,21 @@ public class CompoundDirectory internal constructor(
     private val handle: IndexInput,
     private val entries: Map<String, Pair<Long, Long>>,
 ) : Directory() {
+    /**
+     * Offset/length span of a sub-file inside a `.cfs` archive, matching Lucene's
+     * `Lucene90CompoundReader.FileEntry`.
+     */
+    public data class FileEntry(
+        /** Byte offset inside the compound data file. */
+        public val offset: Long,
+        /** Length in bytes of the sub-file slice. */
+        public val length: Long,
+    )
+
+    /** Verifies CRC-32 checksum integrity of the backing compound data file. */
+    public fun checkIntegrity() {
+        CodecUtil.checksumEntireFile(handle)
+    }
     private fun entry(name: String): Pair<Long, Long> {
         val id = Lucene90CompoundFormat.stripSegmentName(name)
         return entries[id] ?: throw FileNotFoundStoreException("No sub-file with id $id found in compound file for segment $segmentName")

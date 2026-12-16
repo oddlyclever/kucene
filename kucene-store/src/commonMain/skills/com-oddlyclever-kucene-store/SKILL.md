@@ -33,9 +33,11 @@ val onDisk: Directory = openFileSystemDirectory("/path/to/index")   // JVM, Andr
 val inMemory: Directory = ByteArrayDirectory()                      // any target, including the browser
 ```
 
-`FSDirectory` and `NIOFSDirectory` keep Lucene's names and work wherever `openFileSystemDirectory` does. `MMapDirectory` is JVM-only.
+`FSDirectory` and `NIOFSDirectory` keep Lucene's names and work wherever `openFileSystemDirectory` does. `MMapDirectory` is JVM-only. Utility building blocks include `CorruptIndexException`/`CorruptSegmentInfoException` (`getResourceDescription`, `getOriginalMessage`), `FieldInfo`/`FieldInfos` (`IndexOptions.subsumes`, aggregate capability flags, `getMergedFieldInfos`, `getIndexedFields`), `FixedBitSet` / `SparseFixedBitSet` (`nextClearBit`, `or`, `andNotRange`), `BitSetIterator` (`docIDRunEnd`, `intoBitSet`, bitset unwrapping helpers), `DocIdSetBuilder` (`expectMore`), `PriorityQueue` (`remove`), `CollectionUtil`, `Unwrappable.unwrapAll`, `IOUtils` (`closeWhileSuppressingExceptions`, `deleteFilesIfExist`), and `Operations` automaton prefix/suffix helpers.
 
 ## Invariants and traps
+
+**Pure-Kotlin KMP omits JVM reflection and `java.nio.file.Path` helpers.** `NumericUtils` uses `ByteArray` instead of `BigInteger`, `RamUsageEstimator` exposes constants and array helpers instead of reflection-based object sizing, `IOUtils` operates on `Directory` rather than `Path`/`Charset`, `NamedSPILoader` uses explicit registration rather than `ServiceLoader`, and Kotlin `Iterator` implementations are read-only (no `remove()`).
 
 **`openFileSystemDirectory` throws on JavaScript and WebAssembly.** There is no synchronous path-based file system in the browser, so the `js` and `wasmJs` versions throw `UnsupportedOperationException`. Use `ByteArrayDirectory`, or `OpfsSyncDirectory` inside a Web Worker that holds an OPFS `FileSystemSyncAccessHandle`.
 

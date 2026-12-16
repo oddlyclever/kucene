@@ -30,6 +30,9 @@ public object HnswUtil {
         return true
     }
 
+    /** Alias for [isRooted], matching Lucene 10.6's `HnswUtil.graphIsRooted`. */
+    public fun graphIsRooted(graph: HnswGraph): Boolean = isRooted(graph)
+
     /** Returns the vertex counts of each connected component on [level]. */
     public fun componentSizes(graph: HnswGraph, level: Int = 0): List<Int> =
         components(graph, level).map { it.size }

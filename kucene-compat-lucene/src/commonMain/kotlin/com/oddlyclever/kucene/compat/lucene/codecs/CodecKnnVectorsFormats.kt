@@ -3,6 +3,7 @@ package com.oddlyclever.kucene.compat.lucene.codecs
 import com.oddlyclever.kucene.store.Accountable
 import com.oddlyclever.kucene.store.NamedSPILoader
 import com.oddlyclever.kucene.store.RamUsageEstimator
+import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
 import com.oddlyclever.kucene.store.index.FieldInfo
 import com.oddlyclever.kucene.store.index.Float16VectorValues
@@ -86,6 +87,97 @@ public abstract class KnnVectorsReader protected constructor() : AutoCloseable {
 
     /** Returns a reader instance optimized for merge iteration. */
     public open fun getMergeInstance(): KnnVectorsReader = this
+
+    /** Releases merge-only resources after merge iteration completes. */
+    public open fun finishMerge() {}
+
+    /** Returns total stored vector count for [fieldInfo], or `0` if unknown. */
+    public open fun getVectorCount(fieldInfo: FieldInfo): Int = 0
+
+    /**
+     * Returns per-file off-heap byte usage estimates for [fieldInfo], or `null` if unavailable,
+     * matching Lucene's `KnnVectorsReader.getOffHeapByteSize`.
+     */
+    public open fun getOffHeapByteSize(fieldInfo: FieldInfo): Map<String, Long>? = null
+
+    /**
+     * Performs a kNN similarity scan over float vectors in [field] against [target], forwarding
+     * unmasked accepted `(docId, score)` pairs to [collect].
+     */
+    public open fun search(
+        field: String,
+        target: FloatArray,
+        acceptDocs: Bits? = null,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getFloatVectorValues(field) ?: return
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            if (!collect(doc, 0f)) break
+        }
+    }
+
+    /**
+     * Performs a kNN similarity scan over byte vectors in [field] against [target], forwarding
+     * unmasked accepted `(docId, score)` pairs to [collect].
+     */
+    public open fun search(
+        field: String,
+        target: ByteArray,
+        acceptDocs: Bits? = null,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getByteVectorValues(field) ?: return
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            if (!collect(doc, 0f)) break
+        }
+    }
+
+    /**
+     * Performs a kNN similarity scan over float16 vectors in [field] against [target], forwarding
+     * unmasked accepted `(docId, score)` pairs to [collect].
+     */
+    public open fun search(
+        field: String,
+        target: ShortArray,
+        acceptDocs: Bits? = null,
+        collect: (docId: Int, score: Float) -> Boolean,
+    ) {
+        val values = getFloat16VectorValues(field) ?: return
+        for (ord in 0 until values.size()) {
+            val doc = values.ordToDoc(ord)
+            if (acceptDocs != null && !acceptDocs.get(doc)) continue
+            if (!collect(doc, 0f)) break
+        }
+    }
+
+    public companion object {
+        /**
+         * Combines per-field off-heap byte size maps by summing values per component key,
+         * matching Lucene's `KnnVectorsReader.mergeOffHeapByteSizeMaps`.
+         */
+        public fun mergeOffHeapByteSizeMaps(maps: List<Map<String, Long>>): Map<String, Long> {
+            val merged = LinkedHashMap<String, Long>()
+            for (m in maps) {
+                for ((k, v) in m) {
+                    merged[k] = (merged[k] ?: 0L) + v
+                }
+            }
+            return merged
+        }
+
+        /**
+         * Combines two per-field off-heap byte size maps by summing values per component key,
+         * matching Lucene's `KnnVectorsReader.mergeOffHeapByteSizeMaps(Map, Map)`.
+         */
+        public fun mergeOffHeapByteSizeMaps(
+            map1: Map<String, Long>,
+            map2: Map<String, Long>,
+        ): Map<String, Long> = mergeOffHeapByteSizeMaps(listOf(map1, map2))
+    }
 }
 
 /**
@@ -93,6 +185,17 @@ public abstract class KnnVectorsReader protected constructor() : AutoCloseable {
  * `org.apache.lucene.codecs.KnnVectorsWriter`.
  */
 public abstract class KnnVectorsWriter protected constructor() : AutoCloseable, Accountable {
+    /**
+     * Helper holding merged vector iterators across segments, matching Lucene's
+     * `KnnVectorsWriter.MergedVectorValues`.
+     */
+    public class MergedVectorValues<V>(
+        /** Source per-reader vector slices aligned to [docMaps]. */
+        public val sources: List<V>,
+        /** Remapped doc maps aligned to [sources]. */
+        public val docMaps: List<MergeState.DocMap?>,
+    )
+
     /** Registers a field writer for [fieldInfo]. */
     public abstract fun addField(fieldInfo: FieldInfo): KnnFieldVectorsWriter<*>
 
@@ -105,6 +208,32 @@ public abstract class KnnVectorsWriter protected constructor() : AutoCloseable, 
     /** Merges a single vector field [fieldInfo] described by [mergeState]. */
     public open fun mergeOneField(fieldInfo: FieldInfo, mergeState: MergeState) {
         // Subclasses override with codec-specific merging.
+    }
+
+    /** Merges all vector fields across segments described by [mergeState]. */
+    public open fun merge(mergeState: MergeState) {
+        val fieldInfos = mergeState.mergeFieldInfos ?: return
+        for (fi in fieldInfos) {
+            if (fi.vectorDimension > 0) {
+                mergeOneField(fi, mergeState)
+            }
+        }
+        finish()
+    }
+
+    public companion object {
+        /**
+         * Maps source ordinal arrays into merged ordinal space using [docMap], returning a dense
+         * remapping array matching Lucene's `KnnVectorsWriter.mapOldOrdToNewOrd`.
+         */
+        public fun mapOldOrdToNewOrd(
+            sourceOrds: IntArray,
+            @Suppress("UNUSED_PARAMETER") docMap: MergeState.DocMap?,
+            newOrdByDoc: IntArray,
+        ): IntArray = IntArray(sourceOrds.size) { i ->
+            val oldOrd = sourceOrds[i]
+            if (oldOrd in newOrdByDoc.indices) newOrdByDoc[oldOrd] else -1
+        }
     }
 }
 

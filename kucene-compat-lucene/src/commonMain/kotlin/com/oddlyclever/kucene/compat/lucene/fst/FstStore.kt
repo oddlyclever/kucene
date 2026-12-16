@@ -65,6 +65,9 @@ public class OnHeapFstStore(
     /** Total serialized FST size in bytes. */
     public val size: Long get() = bytes.size.toLong()
 
+    /** Returns [size] in bytes, matching Lucene's `OnHeapFSTStore.size`. */
+    public fun size(): Long = size
+
     override fun getReverseBytesReader(): BytesReader = ReverseBytesReader(bytes)
 
     override fun writeTo(out: DataOutput) {
@@ -95,6 +98,9 @@ public class OffHeapFstStore(
     private val offset: Long,
     public val numBytes: Long,
 ) : FstReader {
+    /** Returns [numBytes] in bytes, matching Lucene's `OffHeapFSTStore.size`. */
+    public fun size(): Long = numBytes
+
     override fun getReverseBytesReader(): BytesReader =
         ReverseIndexInputBytesReader(input.slice("FST", offset, numBytes), numBytes)
 

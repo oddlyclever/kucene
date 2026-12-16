@@ -591,6 +591,12 @@ public interface ScalarQuantizedVectorSimilarity {
         }
     }
 
+    /** Comparator for scoring quantized byte vectors, matching Lucene 10.6's `ScalarQuantizedVectorSimilarity.ByteVectorComparator`. */
+    public fun interface ByteVectorComparator {
+        /** Compares quantized byte vectors [v1] and [v2]. */
+        public fun compare(v1: ByteArray, v2: ByteArray): Int
+    }
+
     public companion object {
         /**
          * Builds the [ScalarQuantizedVectorSimilarity] matching [similarity], [constMultiplier], and

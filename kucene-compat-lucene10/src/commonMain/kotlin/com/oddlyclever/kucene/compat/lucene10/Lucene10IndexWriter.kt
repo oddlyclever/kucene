@@ -29,6 +29,7 @@ import com.oddlyclever.kucene.compat.lucene.LuceneVersion
 import com.oddlyclever.kucene.compat.lucene.PointIntersectVisitor
 import com.oddlyclever.kucene.compat.lucene.PointRelation
 import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
+import com.oddlyclever.kucene.compat.lucene.SegmentInfo
 import com.oddlyclever.kucene.compat.lucene.SegmentInfos
 import com.oddlyclever.kucene.compat.lucene.StoredFieldValue
 import com.oddlyclever.kucene.compat.lucene.StoredValue
@@ -198,12 +199,17 @@ public data class Lucene10IndexWriterConfig(
     public val indexSort: List<IndexSortField>? = null,
     public val softDeletesField: String? = null,
     public val mergePolicy: MergePolicy? = null,
+    public val indexCreatedVersionMajor: Int = 10,
+    public val parentField: String? = null,
+    public val maxDocValuesOverlays: Int = 0,
 ) {
     init {
         require(maxBufferedDocs >= 1) { "maxBufferedDocs must be >= 1" }
         require(segmentsPerTier >= 2) { "segmentsPerTier must be >= 2" }
         require(maxMergeAtOnce >= 2) { "maxMergeAtOnce must be >= 2" }
         require(floorSegmentDocs >= 1) { "floorSegmentDocs must be >= 1" }
+        require(indexCreatedVersionMajor >= 7) { "indexCreatedVersionMajor must be >= 7" }
+        require(maxDocValuesOverlays >= 0) { "maxDocValuesOverlays must be >= 0" }
     }
 }
 
@@ -250,7 +256,7 @@ public class Lucene10IndexWriter(
     init {
         val existing = SegmentInfos.lastCommitGeneration(dir.listAll())
         infos = if (existing == -1L) {
-            SegmentInfos(indexCreatedVersionMajor = 10).apply { version = 1 }
+            SegmentInfos(indexCreatedVersionMajor = config.indexCreatedVersionMajor).apply { version = 1 }
         } else {
             SegmentInfos.readLatestCommit(dir, Lucene104Codec.segmentInfoReader)
         }
@@ -289,6 +295,26 @@ public class Lucene10IndexWriter(
 
     /** Segments currently in the index, flushed but not necessarily committed. */
     public val segmentCount: Int get() = infos.segments.size
+
+    /** Number of documents buffered in RAM waiting for the next flush. */
+    public val numRamDocs: Int get() = buffered.indices.count { !bufferedDeleted[it] }
+
+    /** Field names currently known to this writer across existing and buffered segments. */
+    public val fieldNames: Set<String> get() = fieldNumbers.keys.toSet()
+
+    /** Current segment naming counter stored in [infos]. */
+    public val segmentInfosCounter: Long get() = infos.counter
+
+    /** Returns total deleted documents currently recorded for [info]. */
+    public fun numDeletedDocs(info: SegmentCommitInfo): Int = deletedCount(info)
+
+    /** Advances and returns the segment infos counter (`_N` sequence). */
+    public fun advanceSegmentInfosCounter(): Long = ++infos.counter
+
+    /** Increments the [SegmentInfos.version] stamp. */
+    public fun advanceSegmentInfosVersion() {
+        infos.changed()
+    }
 
     /** Adds [document], flushing a segment when [Lucene10IndexWriterConfig.maxBufferedDocs] are buffered. */
     public fun addDocument(document: Lucene10Document) {
@@ -365,6 +391,33 @@ public class Lucene10IndexWriter(
     /** Sets binary doc-values [field] to [value] on the documents matching [term], as Lucene's `updateBinaryDocValue`. */
     public fun updateBinaryDocValue(term: Term, field: String, value: ByteArray): Unit =
         updateDocValue(term, IndexableField.DocValue.binary(field, value))
+
+    /** Applies multiple doc-values updates atomically to documents matching [term]. */
+    public fun updateDocValues(term: Term, vararg updates: IndexableField.DocValue) {
+        for (update in updates) {
+            updateDocValue(term, update)
+        }
+    }
+
+    /** Replaces all documents matching [term] with a contiguous block [documents]. */
+    public fun updateDocuments(term: Term, documents: List<Lucene10Document>) {
+        deleteDocuments(term)
+        addDocuments(documents)
+    }
+
+    /** Soft-deletes documents matching [term] and adds [documents] as an atomic block. */
+    public fun softUpdateDocuments(
+        term: Term,
+        documents: List<Lucene10Document>,
+        vararg softDeletes: IndexableField.DocValue,
+    ) {
+        val field = checkNotNull(config.softDeletesField) { "softUpdateDocuments needs a softDeletesField in the config" }
+        require(softDeletes.isNotEmpty() && softDeletes.all { it.name == field && it.type == DocValuesType.Numeric }) {
+            "soft deletes must be numeric doc values on $field"
+        }
+        for (dv in softDeletes) updateDocValue(term, dv)
+        addDocuments(documents)
+    }
 
     /**
      * Soft-deletes the documents matching [term], by setting [softDeletes] (doc values on the configured
@@ -490,19 +543,51 @@ public class Lucene10IndexWriter(
         if (policy != null) {
             while (true) {
                 val mergeable = infos.segments.filter { canMerge(it) }
-                val mergeableInfos = SegmentInfos(infos.indexCreatedVersionMajor).apply {
-                    segments.addAll(mergeable)
-                }
+                val mergeableInfos = mergeableSegmentInfos(mergeable)
                 val spec = policy.findMerges(MergeTrigger.EXPLICIT, mergeableInfos)
                 val nextMerge = spec?.merges?.firstOrNull() ?: return
                 if (nextMerge.segments.size < 2 && nextMerge.segments.all { deletedCount(it) == 0 }) return
-                merge(nextMerge.segments, oneMerge = nextMerge)
+                val active = resolveActiveSegments(nextMerge.segments)
+                if (active.isEmpty()) return
+                merge(active, oneMerge = nextMerge)
             }
         }
         while (true) {
             val merge = findMerge() ?: return
             merge(merge)
         }
+    }
+
+    /**
+     * Merges segments selected by `findForcedDeletesMerges` (or any segment with deletions when no
+     * custom policy is configured) to reclaim deleted documents.
+     */
+    public fun forceMergeDeletes() {
+        checkOpen()
+        flush()
+        writePendingUpdates()
+        val policy = config.mergePolicy
+        if (policy != null) {
+            while (true) {
+                val mergeable = infos.segments.filter { canMerge(it) }
+                val mergeableInfos = mergeableSegmentInfos(mergeable)
+                val spec = policy.findForcedDeletesMerges(mergeableInfos)
+                val nextMerge = spec?.merges?.firstOrNull() ?: return
+                val active = resolveActiveSegments(nextMerge.segments)
+                if (active.isEmpty()) return
+                merge(active, oneMerge = nextMerge)
+            }
+        }
+        val withDeletes = infos.segments.filter { canMerge(it) && deletedCount(it) > 0 }
+        if (withDeletes.isNotEmpty()) {
+            merge(withDeletes)
+        }
+    }
+
+    /** Deletes any segment/commit files in [dir] no longer referenced by the committed [SegmentInfos]. */
+    public fun deleteUnusedFiles() {
+        checkOpen()
+        deleteUnreferenced()
     }
 
     /** Merges segments until at most [maxNumSegments] remain (counting only those that can be merged). */
@@ -514,14 +599,14 @@ public class Lucene10IndexWriter(
         if (policy != null) {
             while (true) {
                 val mergeable = infos.segments.filter { canMerge(it) }
-                val mergeableInfos = SegmentInfos(infos.indexCreatedVersionMajor).apply {
-                    segments.addAll(mergeable)
-                }
-                val segmentsToMerge = mergeable.associateWith { true }
+                val mergeableInfos = mergeableSegmentInfos(mergeable)
+                val segmentsToMerge = mergeableInfos.segments.associateWith { true }
                 val spec = policy.findForcedMerges(mergeableInfos, maxNumSegments, segmentsToMerge)
                 val nextMerge = spec?.merges?.firstOrNull()
                 if (nextMerge != null) {
-                    merge(nextMerge.segments, oneMerge = nextMerge)
+                    val active = resolveActiveSegments(nextMerge.segments)
+                    if (active.isEmpty()) return
+                    merge(active, oneMerge = nextMerge)
                 } else {
                     if (maxNumSegments == 1 && mergeable.size == 1 && deletedCount(mergeable[0]) > 0) {
                         merge(mergeable)
@@ -570,14 +655,13 @@ public class Lucene10IndexWriter(
                 policy.attachedDir = dir
             }
             val mergeable = infos.segments.filter { canMerge(it) }
-            val mergeableInfos = SegmentInfos(infos.indexCreatedVersionMajor).apply {
-                segments.addAll(mergeable)
-            }
+            val mergeableInfos = mergeableSegmentInfos(mergeable)
             val fullFlushSpec = policy.findFullFlushMerges(MergeTrigger.COMMIT, mergeableInfos)
             if (fullFlushSpec != null) {
                 for (oneMerge in fullFlushSpec.merges) {
-                    if (oneMerge.segments.isNotEmpty() && oneMerge.segments.all { it in infos.segments }) {
-                        merge(oneMerge.segments, oneMerge = oneMerge)
+                    val active = resolveActiveSegments(oneMerge.segments)
+                    if (active.isNotEmpty() && active.size == oneMerge.segments.size) {
+                        merge(active, oneMerge = oneMerge)
                     }
                 }
             }
@@ -678,10 +762,15 @@ public class Lucene10IndexWriter(
             FieldInfo(
                 field.name, n, docValuesType = field.type, docValuesSkipIndex = if (field.skipIndex) DocValuesSkipIndexType.Range else DocValuesSkipIndexType.None,
                 isSoftDeletesField = field.name == config.softDeletesField,
+                isParentField = field.name == config.parentField,
             )
         }) { f ->
             if (f.docValuesType == DocValuesType.None) {
-                f.copy(docValuesType = field.type, docValuesSkipIndex = if (field.skipIndex) DocValuesSkipIndexType.Range else DocValuesSkipIndexType.None)
+                f.copy(
+                    docValuesType = field.type,
+                    docValuesSkipIndex = if (field.skipIndex) DocValuesSkipIndexType.Range else DocValuesSkipIndexType.None,
+                    isParentField = f.isParentField || field.name == config.parentField,
+                )
             } else {
                 require(f.docValuesType == field.type) { "field ${field.name} has ${f.docValuesType} doc values, now ${field.type}" }
                 f
@@ -802,6 +891,7 @@ public class Lucene10IndexWriter(
         replacing: List<SegmentCommitInfo> = emptyList(),
         customNewToOld: IntArray? = null,
         extraDiagnostics: Map<String, String> = emptyMap(),
+        useCompoundFileOverride: Boolean? = null,
     ) {
         val parts = if (customNewToOld != null) permuteParts(unsorted, customNewToOld) else sortParts(unsorted)
         val name = infos.newSegmentName()
@@ -811,7 +901,7 @@ public class Lucene10IndexWriter(
             dir = dir,
             name = name,
             data = data,
-            useCompoundFile = config.useCompoundFile,
+            useCompoundFile = useCompoundFileOverride ?: config.useCompoundFile,
             indexSort = indexSort,
             extraDiagnostics = extraDiagnostics,
         )
@@ -1187,6 +1277,29 @@ public class Lucene10IndexWriter(
         }
     }
 
+    private fun mergeableSegmentInfos(mergeable: List<SegmentCommitInfo>): SegmentInfos =
+        SegmentInfos(infos.indexCreatedVersionMajor).apply {
+            for (sci in mergeable) {
+                val liveDel = deletedCount(sci)
+                val clampedSoftDel = minOf(sci.softDelCount, sci.info.maxDoc - liveDel)
+                segments.add(
+                    if (liveDel == sci.delCount && clampedSoftDel == sci.softDelCount) {
+                        sci
+                    } else {
+                        SegmentCommitInfo(
+                            sci.info, liveDel, clampedSoftDel, sci.delGen, sci.fieldInfosGen, sci.docValuesGen,
+                            sci.id, sci.fieldInfosFiles, sci.docValuesUpdatesFiles, sci.docValuesOverlays,
+                        )
+                    },
+                )
+            }
+        }
+
+    private fun resolveActiveSegments(selected: List<SegmentCommitInfo>): List<SegmentCommitInfo> {
+        val byName = infos.segments.associateBy { it.info.name }
+        return selected.mapNotNull { byName[it.info.name] }
+    }
+
     private fun merge(segments: List<SegmentCommitInfo>, oneMerge: MergePolicy.OneMerge? = null) {
         if (segments.isEmpty()) return
         val merged = mergeParts(segments)
@@ -1206,11 +1319,23 @@ public class Lucene10IndexWriter(
                 null
             }
             val mergeDiagnostics = mapOf("source" to "merge") + (oneMerge?.diagnostics() ?: emptyMap())
+            val candidateEstimate = SegmentInfo(
+                name = "_merged",
+                id = IndexFileNames.randomId(),
+                version = LuceneVersion.LUCENE_10_6_0,
+                minVersion = LuceneVersion.LUCENE_10_6_0,
+                maxDoc = merged.maxDoc,
+                isCompoundFile = config.useCompoundFile,
+                diagnostics = mapOf("sizeInBytes" to segments.sumOf { runCatching { it.sizeInBytes(dir) }.getOrDefault(merged.maxDoc.toLong() * 512L) }.toString()),
+            )
+            val useCfsForMerge = config.useCompoundFile &&
+                (config.mergePolicy?.useCompoundFile(infos, candidateEstimate, dir) ?: true)
             addSegment(
                 unsorted = merged,
                 replacing = segments,
                 customNewToOld = customNewToOld,
                 extraDiagnostics = mergeDiagnostics,
+                useCompoundFileOverride = useCfsForMerge,
             )
         }
     }

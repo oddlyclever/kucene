@@ -23,3 +23,12 @@ public typealias IntsRefFSTEnum<T> = IntsRefFstEnum<T>
 
 /** Lucene-named alias for [FstUtil], matching `org.apache.lucene.util.fst.Util`. */
 public typealias Util = FstUtil
+
+/** Lucene-named alias for [FstMetadata], matching `org.apache.lucene.util.fst.FST.FSTMetadata`. */
+public typealias FSTMetadata<T> = FstMetadata<T>
+
+/** Lucene-named alias for [InputType], matching `org.apache.lucene.util.fst.FST.INPUT_TYPE`. */
+public typealias INPUT_TYPE = InputType
+
+/** Lucene-named alias for [FstUtil.FstPath], matching `org.apache.lucene.util.fst.Util.FSTPath`. */
+public typealias FSTPath<T> = FstUtil.FstPath<T>

@@ -552,6 +552,9 @@ public abstract class MutablePointTree protected constructor() : PointTree {
 
     override fun visitDocIds(visitor: PointIntersectVisitor): Unit =
         throw UnsupportedOperationException()
+
+    /** Lucene-named alias for [visitDocIds], matching `MutablePointTree.visitDocIDs`. */
+    public open fun visitDocIDs(visitor: PointIntersectVisitor): Unit = visitDocIds(visitor)
 }
 
 /**

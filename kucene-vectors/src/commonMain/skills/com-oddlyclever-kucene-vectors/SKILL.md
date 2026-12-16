@@ -35,7 +35,7 @@ val keyword: TopDocs = textIndex.search(TermQuery("body", "timeout"), topN = 10)
 val hybrid: TopDocs = fuseReciprocalRank(keyword, nearest, topN = 10)   // one ranking from both
 ```
 
-Use the same doc ids in the vector index and the text index, for example the id `InMemoryIndex.addDocument` returned, so the two result lists can be fused.
+Use the same doc ids in the vector index and the text index, for example the id `InMemoryIndex.addDocument` returned, so the two result lists can be fused. For custom HNSW scoring, merging, and quantization integrations, the module also exposes `RandomVectorScorer.AbstractRandomVectorScorer`, `UpdateableRandomVectorScorer.AbstractUpdateableRandomVectorScorer`, `HnswGraph.CollectionNodesIterator`, `HnswUtil.graphIsRooted`, `IncrementalHnswGraphMerger.GraphReader.reader`, and `ScalarQuantizedVectorSimilarity.ByteVectorComparator`.
 
 ## Invariants and traps
 

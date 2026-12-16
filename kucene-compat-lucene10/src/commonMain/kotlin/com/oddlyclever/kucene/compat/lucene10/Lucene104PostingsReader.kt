@@ -12,6 +12,7 @@ import com.oddlyclever.kucene.store.Directory
 import com.oddlyclever.kucene.store.IndexInput
 import com.oddlyclever.kucene.store.index.BlockImpacts
 import com.oddlyclever.kucene.store.index.Impact as StoreImpact
+import com.oddlyclever.kucene.store.index.ImpactsEnum
 
 /**
  * One term's postings, fully decoded: its documents and, as the field indexes them, each document's
@@ -104,6 +105,16 @@ public class Lucene104PostingsReader(
         return input
     }
 
+    /** Returns a fresh [IntBlockTermState] for decoding term dictionary entries. */
+    public fun newTermState(): IntBlockTermState = IntBlockTermState()
+
+    /** Verifies footer checksums of the open `.doc`, `.pos`, and `.pay` inputs. */
+    public fun checkIntegrity() {
+        CodecUtil.checksumEntireFile(docIn)
+        posIn?.let { CodecUtil.checksumEntireFile(it) }
+        payIn?.let { CodecUtil.checksumEntireFile(it) }
+    }
+
     /** Checks the postings header the terms dictionary carries in its metadata file. */
     public fun init(termsIn: DataInput) {
         CodecUtil.checkIndexHeader(termsIn, layout.termsCodec, 0, layout.maxVersion, segmentId, segmentSuffix)
@@ -132,6 +143,15 @@ public class Lucene104PostingsReader(
             state.lastPosBlockOffset = if (state.totalTermFreq > blockSize) input.readVLong() else -1
         }
     }
+
+    /**
+     * Decodes postings and block-level impacts for [state] as an [ImpactsEnum].
+     */
+    public fun impacts(
+        field: FieldInfo,
+        state: IntBlockTermState,
+        @Suppress("UNUSED_PARAMETER") flags: Int = 0,
+    ): ImpactsEnum = ArrayPostingsEnum(postings(field, state))
 
     /** Decodes the whole posting list of the term described by [state]. */
     public fun postings(field: FieldInfo, state: IntBlockTermState): TermPostings {

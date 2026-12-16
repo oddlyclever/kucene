@@ -204,6 +204,9 @@ public object ByteSequenceOutputs : Outputs<BytesRef>() {
             input.skipBytes(len.toLong())
         }
     }
+
+    /** Returns this singleton [ByteSequenceOutputs] instance, matching Lucene's `getSingleton`. */
+    public fun getSingleton(): ByteSequenceOutputs = this
 }
 
 /**
@@ -233,6 +236,9 @@ public object PositiveIntOutputs : Outputs<Long>() {
     }
 
     override fun read(input: DataInput): Long = input.readVLong()
+
+    /** Returns this singleton [PositiveIntOutputs] instance, matching Lucene's `getSingleton`. */
+    public fun getSingleton(): PositiveIntOutputs = this
 }
 
 /**
@@ -254,4 +260,7 @@ public object NoOutputs : Outputs<Unit>() {
     override fun read(input: DataInput): Unit = Unit
 
     override fun outputToString(output: Unit): String = ""
+
+    /** Returns this singleton [NoOutputs] instance, matching Lucene's `getSingleton`. */
+    public fun getSingleton(): NoOutputs = this
 }

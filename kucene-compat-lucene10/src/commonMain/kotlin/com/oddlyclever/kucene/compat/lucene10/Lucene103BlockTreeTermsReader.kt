@@ -104,6 +104,22 @@ public class Lucene103BlockTreeTermsReader(
     /** Fields that have terms, by name. */
     public val fieldNames: Set<String> get() = fields.keys
 
+    /** Iterates indexed field names in dictionary order, matching Lucene's `FieldsProducer.iterator`. */
+    public fun iterator(): Iterator<String> = fields.keys.iterator()
+
+    /** Returns the number of indexed fields in this terms dictionary, matching Lucene's `FieldsProducer.size`. */
+    public fun size(): Int = fields.size
+
+    /**
+     * Verifies CRC-32 checksum integrity of `.tim`, `.tip`, and postings files, matching Lucene's
+     * `Lucene103BlockTreeTermsReader.checkIntegrity`.
+     */
+    public fun checkIntegrity() {
+        CodecUtil.checksumEntireFile(termsIn)
+        CodecUtil.checksumEntireFile(indexIn)
+        postings.checkIntegrity()
+    }
+
     /** Returns the terms of [field], or null if it has none. */
     public fun terms(field: String): FieldTerms? = fields[field]
 

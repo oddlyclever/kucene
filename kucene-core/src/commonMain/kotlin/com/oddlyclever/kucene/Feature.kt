@@ -92,6 +92,9 @@ internal object FeatureScoring {
 /**
  * Helpers for encoding, decoding, querying, and sorting Apache Lucene `FeatureField` values,
  * matching `org.apache.lucene.document.FeatureField` (including `newDoubleValues` and `newSortField`).
+ *
+ * Because Kucene separates indexing storage from query/value factories, mutable `Field`
+ * mutators/accessors (`getFeatureValue`, `setFeatureValue`, `tokenStream`) are omitted.
  */
 public object FeatureField {
     private val MIN_NORMAL_FLOAT: Float = Float.fromBits(0x00800000)

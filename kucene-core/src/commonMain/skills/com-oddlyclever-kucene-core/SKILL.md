@@ -66,7 +66,7 @@ For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryP
 
 **Query terms are not analyzed.** `TermQuery("body", "Brown")` finds nothing, because `StandardAnalyzer` lowercased "Brown" to "brown" when the document was indexed. Lowercase (or otherwise analyze) the term yourself, or let `QueryParser` do it. The symptom is a query that returns zero hits for a word you can see in the document.
 
-**`TextField` is not stored by default; `StringField` is.** `TextField(name, value)` has `stored = false`, so `index.document(id).get("body")` returns `null`. Pass `stored = true`, or add a separate `StoredField`. This differs from Lucene's Java API, where `Field.Store` is a required argument.
+**`TextField` is not stored by default; `StringField` is.** `TextField(name, value)` has `stored = false` (`Field.Store.NO`), so `index.document(id).get("body")` returns `null`. Pass `stored = true` (or `Field.Store.YES`), or add a separate `StoredField`. `Document` implements `Iterable<Field>` (`getField`, `getFields`, `getBinaryValue`, `getBinaryValues`), while documents and fields remain immutable (`Document.copy`, or `BinaryDocValuesField.updateBinaryValue` for subclasses, instead of Lucene's `add`/`clear`/`remove*` or `set*Value` mutators). `DocValuesField` companions (`indexedField`, `newSlowExactQuery`, `newSlowRangeQuery`, `newSlowSetQuery`), `LongRange`/`DoubleRange` range queries, and `XYShape` / `ShapeDocValuesField.newGeometryQuery` factories mirror Lucene's static helpers.
 
 **`StringField` is one exact, case-sensitive term.** It is not tokenized or lowercased: `StringField("id", "ABC-1")` matches only `TermQuery("id", "ABC-1")`.
 

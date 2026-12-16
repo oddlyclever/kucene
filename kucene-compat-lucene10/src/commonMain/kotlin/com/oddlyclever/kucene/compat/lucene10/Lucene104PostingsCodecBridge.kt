@@ -182,7 +182,9 @@ public class Lucene104PostingsReaderAdapter(
         return ArrayPostingsEnum(reader.postings(fieldInfo.toApache(), inner))
     }
 
-    override fun checkIntegrity() {}
+    override fun checkIntegrity() {
+        reader.checkIntegrity()
+    }
 
     override fun close() {
         reader.close()
@@ -321,7 +323,9 @@ private class Lucene104PostingsFormatAdapter : PostingsFormat(Lucene104Codec.NAM
             override fun iterator(): Iterator<String> = loaded.keys.iterator()
             override fun terms(field: String): Terms? = loaded[field]
             override fun size(): Int = loaded.size
-            override fun checkIntegrity() {}
+            override fun checkIntegrity() {
+                termsReader.checkIntegrity()
+            }
             override fun close() {
                 termsReader.close()
             }

@@ -5,6 +5,8 @@ import com.oddlyclever.kucene.compat.lucene.IndexOptions
 import com.oddlyclever.kucene.compat.lucene10.FieldTerms
 import com.oddlyclever.kucene.compat.lucene10.Lucene103BlockTreeTermsReader
 import com.oddlyclever.kucene.compat.lucene10.TermEntry
+import com.oddlyclever.kucene.store.automaton.CompiledAutomaton
+import com.oddlyclever.kucene.store.index.AutomatonTermsEnum
 import com.oddlyclever.kucene.store.index.BaseTermsEnum
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.ImpactsEnum
@@ -124,6 +126,25 @@ public class FieldReader(
     override fun docCount(): Int = fieldTerms.docCount
 
     override fun iterator(): TermsEnum = BlockTreeTermsEnum(fieldTerms, cachedTerms, blockTreeReader)
+
+    /**
+     * Returns a [TermsEnum] iterating all terms accepted by [compiled], starting strictly after
+     * [startTerm] when non-null, matching Lucene's `FieldReader.intersect`.
+     */
+    public fun intersect(compiled: CompiledAutomaton, startTerm: String? = null): TermsEnum {
+        require(compiled.type == CompiledAutomaton.AUTOMATON_TYPE.NORMAL) {
+            "please use CompiledAutomaton.getTermsEnum instead"
+        }
+        val base = iterator()
+        if (startTerm != null) {
+            base.seekCeil(startTerm)
+        }
+        return AutomatonTermsEnum(base, compiled)
+    }
+
+    /** Byte-array overload of [intersect] matching Lucene's `Terms.intersect(CompiledAutomaton, BytesRef)`. */
+    public fun intersect(compiled: CompiledAutomaton, startTerm: ByteArray?): TermsEnum =
+        intersect(compiled, startTerm?.decodeToString())
 
     override fun toString(): String =
         "BlockTreeTermsReader(field=${fieldInfo.name},terms=${fieldTerms.numTerms},sumTotalTermFreq=${fieldTerms.sumTotalTermFreq},sumDocFreq=${fieldTerms.sumDocFreq},docCount=${fieldTerms.docCount})"

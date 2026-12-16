@@ -199,7 +199,7 @@ public abstract class OffHeapFloatVectorValues protected constructor(
             }
             val bytesSlice = vectorData.slice("vector-data", vectorDataOffset, vectorDataLength)
             return if (configuration.isDense()) {
-                Dense(dimension, configuration.size, bytesSlice)
+                DenseOffHeapVectorValues(dimension, configuration.size, bytesSlice)
             } else {
                 Sparse(dimension, configuration.size, bytesSlice, configuration, vectorData)
             }
@@ -213,10 +213,14 @@ public abstract class OffHeapFloatVectorValues protected constructor(
         override fun copy(): FloatVectorValues = this
     }
 
-    private class Dense(dimension: Int, size: Int, slice: IndexInput) :
+    /**
+     * Dense 1:1 ordinal-to-doc flat backing storage for [OffHeapFloatVectorValues], matching
+     * Lucene's `OffHeapFloatVectorValues.DenseOffHeapVectorValues`.
+     */
+    public class DenseOffHeapVectorValues(dimension: Int, size: Int, slice: IndexInput) :
         OffHeapFloatVectorValues(dimension, size, slice) {
         override fun ordToDoc(ord: Int): Int = ord
-        override fun copy(): FloatVectorValues = Dense(dimension(), size(), getSlice().clone())
+        override fun copy(): FloatVectorValues = DenseOffHeapVectorValues(dimension(), size(), getSlice().clone())
     }
 
     private class Sparse(
@@ -277,7 +281,7 @@ public abstract class OffHeapByteVectorValues protected constructor(
             }
             val bytesSlice = vectorData.slice("vector-data", vectorDataOffset, vectorDataLength)
             return if (configuration.isDense()) {
-                Dense(dimension, configuration.size, bytesSlice)
+                DenseOffHeapVectorValues(dimension, configuration.size, bytesSlice)
             } else {
                 Sparse(dimension, configuration.size, bytesSlice, configuration, vectorData)
             }
@@ -291,10 +295,14 @@ public abstract class OffHeapByteVectorValues protected constructor(
         override fun copy(): ByteVectorValues = this
     }
 
-    private class Dense(dimension: Int, size: Int, slice: IndexInput) :
+    /**
+     * Dense 1:1 ordinal-to-doc flat backing storage for [OffHeapByteVectorValues], matching
+     * Lucene's `OffHeapByteVectorValues.DenseOffHeapVectorValues`.
+     */
+    public class DenseOffHeapVectorValues(dimension: Int, size: Int, slice: IndexInput) :
         OffHeapByteVectorValues(dimension, size, slice) {
         override fun ordToDoc(ord: Int): Int = ord
-        override fun copy(): ByteVectorValues = Dense(dimension(), size(), getSlice().clone())
+        override fun copy(): ByteVectorValues = DenseOffHeapVectorValues(dimension(), size(), getSlice().clone())
     }
 
     private class Sparse(

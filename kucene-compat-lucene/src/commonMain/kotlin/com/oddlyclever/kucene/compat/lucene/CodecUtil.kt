@@ -9,16 +9,124 @@ import com.oddlyclever.kucene.store.IndexOutput
 import com.oddlyclever.kucene.store.StoreException
 
 /** Thrown when an index file was written by a format version older than this reader supports. */
-public class IndexFormatTooOldException(
-    message: String,
-    cause: Throwable? = null,
-) : StoreException(message, cause)
+public class IndexFormatTooOldException private constructor(
+    fullMessage: String,
+    private val resourceDescriptionValue: String?,
+    private val reasonValue: String?,
+    private val versionValue: Int?,
+    private val minVersionValue: Int?,
+    private val maxVersionValue: Int?,
+    cause: Throwable?,
+) : StoreException(fullMessage, cause) {
+    /** Creates an exception with [message] and optional [cause]. */
+    public constructor(message: String, cause: Throwable? = null) : this(
+        fullMessage = message,
+        resourceDescriptionValue = null,
+        reasonValue = message,
+        versionValue = null,
+        minVersionValue = null,
+        maxVersionValue = null,
+        cause = cause,
+    )
+
+    /** Creates an exception with [resourceDescription] and [reason] when version metadata is unavailable. */
+    public constructor(resourceDescription: String, reason: String) : this(
+        fullMessage = "Format version is not supported (resource $resourceDescription): $reason.",
+        resourceDescriptionValue = resourceDescription,
+        reasonValue = reason,
+        versionValue = null,
+        minVersionValue = null,
+        maxVersionValue = null,
+        cause = null,
+    )
+
+    /** Creates an exception for [input] with [reason]. */
+    public constructor(input: DataInput, reason: String) : this(input.toString(), reason)
+
+    /** Creates an exception describing an out-of-date format [version] against `[minVersion, maxVersion]`. */
+    public constructor(resourceDescription: String, version: Int, minVersion: Int, maxVersion: Int) : this(
+        fullMessage = "Format version is not supported (resource $resourceDescription): $version (needs to be between $minVersion and $maxVersion).",
+        resourceDescriptionValue = resourceDescription,
+        reasonValue = null,
+        versionValue = version,
+        minVersionValue = minVersion,
+        maxVersionValue = maxVersion,
+        cause = null,
+    )
+
+    /** Creates an exception for [input] with [version] outside `[minVersion, maxVersion]`. */
+    public constructor(input: DataInput, version: Int, minVersion: Int, maxVersion: Int) : this(
+        resourceDescription = input.toString(),
+        version = version,
+        minVersion = minVersion,
+        maxVersion = maxVersion,
+    )
+
+    /** Returns a description of the file that was too old, or `null`. */
+    public fun getResourceDescription(): String? = resourceDescriptionValue
+
+    /** Returns the optional textual reason when version numbers were unavailable, or `null`. */
+    public fun getReason(): String? = reasonValue
+
+    /** Returns the file's recorded format version, or `null`. */
+    public fun getVersion(): Int? = versionValue
+
+    /** Returns the minimum supported format version, or `null`. */
+    public fun getMinVersion(): Int? = minVersionValue
+
+    /** Returns the maximum supported format version, or `null`. */
+    public fun getMaxVersion(): Int? = maxVersionValue
+}
 
 /** Thrown when an index file was written by a format version newer than this reader supports. */
-public class IndexFormatTooNewException(
-    message: String,
-    cause: Throwable? = null,
-) : StoreException(message, cause)
+public class IndexFormatTooNewException private constructor(
+    fullMessage: String,
+    private val resourceDescriptionValue: String?,
+    private val versionValue: Int?,
+    private val minVersionValue: Int?,
+    private val maxVersionValue: Int?,
+    cause: Throwable?,
+) : StoreException(fullMessage, cause) {
+    /** Creates an exception with [message] and optional [cause]. */
+    public constructor(message: String, cause: Throwable? = null) : this(
+        fullMessage = message,
+        resourceDescriptionValue = null,
+        versionValue = null,
+        minVersionValue = null,
+        maxVersionValue = null,
+        cause = cause,
+    )
+
+    /** Creates an exception describing a too-new format [version] against `[minVersion, maxVersion]`. */
+    public constructor(resourceDescription: String, version: Int, minVersion: Int, maxVersion: Int) : this(
+        fullMessage = "Format version is not supported (resource $resourceDescription): $version (needs to be between $minVersion and $maxVersion).",
+        resourceDescriptionValue = resourceDescription,
+        versionValue = version,
+        minVersionValue = minVersion,
+        maxVersionValue = maxVersion,
+        cause = null,
+    )
+
+    /** Creates an exception for [input] with [version] above [maxVersion]. */
+    public constructor(input: DataInput, version: Int, minVersion: Int, maxVersion: Int) : this(
+        resourceDescription = input.toString(),
+        version = version,
+        minVersion = minVersion,
+        maxVersion = maxVersion,
+    )
+
+    /** Returns a description of the file that was too new, or `null`. */
+    public fun getResourceDescription(): String? = resourceDescriptionValue
+
+    /** Returns the file's recorded format version, or `null`. */
+    public fun getVersion(): Int? = versionValue
+
+    /** Returns the minimum supported format version, or `null`. */
+    public fun getMinVersion(): Int? = minVersionValue
+
+    /** Returns the maximum supported format version, or `null`. */
+    public fun getMaxVersion(): Int? = maxVersionValue
+}
 
 /**
  * Headers and footers that frame every Lucene index file, byte-compatible with Lucene's `CodecUtil`.
@@ -40,6 +148,21 @@ public object CodecUtil {
 
     /** Length in bytes of a footer. */
     public const val FOOTER_LENGTH: Int = 16
+
+    /** Returns the byte length of every codec footer ([FOOTER_LENGTH]), matching Lucene's `footerLength()`. */
+    public fun footerLength(): Int = FOOTER_LENGTH
+
+    /** Reads a big-endian 32-bit signed int from [input], matching Lucene's `CodecUtil.readBEInt`. */
+    public fun readBEInt(input: DataInput): Int = input.readBEInt()
+
+    /** Reads a big-endian 64-bit signed long from [input], matching Lucene's `CodecUtil.readBELong`. */
+    public fun readBELong(input: DataInput): Long = input.readBELong()
+
+    /** Writes a big-endian 32-bit int [v] to [out], matching Lucene's `CodecUtil.writeBEInt`. */
+    public fun writeBEInt(out: DataOutput, v: Int): Unit = out.writeBEInt(v)
+
+    /** Writes a big-endian 64-bit long [v] to [out], matching Lucene's `CodecUtil.writeBELong`. */
+    public fun writeBELong(out: DataOutput, v: Long): Unit = out.writeBELong(v)
 
     /**
      * Writes a codec header.
@@ -102,10 +225,10 @@ public object CodecUtil {
         }
         val actualVersion = input.readBEInt()
         if (actualVersion < minVersion) {
-            throw IndexFormatTooOldException("Format version $actualVersion of $codec is older than the minimum $minVersion")
+            throw IndexFormatTooOldException(input, actualVersion, minVersion, maxVersion)
         }
         if (actualVersion > maxVersion) {
-            throw IndexFormatTooNewException("Format version $actualVersion of $codec is newer than the maximum $maxVersion")
+            throw IndexFormatTooNewException(input, actualVersion, minVersion, maxVersion)
         }
         return actualVersion
     }
@@ -139,6 +262,61 @@ public object CodecUtil {
             throw CorruptIndexException("file mismatch, expected id=${idToString(expectedId)}, got=${idToString(id)}")
         }
         return id
+    }
+
+    /** Lucene-named alias for [checkIndexHeaderId]. */
+    public fun checkIndexHeaderID(input: DataInput, expectedID: ByteArray): ByteArray =
+        checkIndexHeaderId(input, expectedID)
+
+    /**
+     * Reads the full binary index header from [input] (rewinding to `0`), matching Lucene's
+     * `CodecUtil.readIndexHeader(IndexInput)`.
+     */
+    public fun readIndexHeader(input: IndexInput): ByteArray {
+        input.seek(0L)
+        val actualHeader = readBEInt(input)
+        if (actualHeader != CODEC_MAGIC) {
+            throw CorruptIndexException("codec header mismatch: actual header=$actualHeader vs expected header=$CODEC_MAGIC")
+        }
+        val codec = input.readString()
+        readBEInt(input)
+        input.seek(input.filePointer + ID_LENGTH)
+        val suffixLength = input.readByte().toInt() and 0xFF
+        val bytes = ByteArray(indexHeaderLength(codec, "") + suffixLength)
+        input.seek(0L)
+        input.readBytes(bytes, 0, bytes.size)
+        return bytes
+    }
+
+    /**
+     * Verifies [input]'s index header magic and 16-byte [expectedID] and copies the full index
+     * header into [out], matching Lucene's `CodecUtil.verifyAndCopyIndexHeader`.
+     */
+    public fun verifyAndCopyIndexHeader(input: IndexInput, out: DataOutput, expectedID: ByteArray) {
+        if (input.length < FOOTER_LENGTH + headerLength("")) {
+            throw CorruptIndexException(
+                "compound sub-files must have a valid codec header and footer: file is too small (${input.length} bytes)",
+            )
+        }
+        val actualHeader = readBEInt(input)
+        if (actualHeader != CODEC_MAGIC) {
+            throw CorruptIndexException(
+                "compound sub-files must have a valid codec header and footer: codec header mismatch: actual header=$actualHeader vs expected header=$CODEC_MAGIC",
+            )
+        }
+        val codec = input.readString()
+        val version = readBEInt(input)
+        checkIndexHeaderID(input, expectedID)
+        val suffixLength = input.readByte().toInt() and 0xFF
+        val suffixBytes = ByteArray(suffixLength)
+        input.readBytes(suffixBytes, 0, suffixLength)
+
+        writeBEInt(out, CODEC_MAGIC)
+        out.writeString(codec)
+        writeBEInt(out, version)
+        out.writeBytes(expectedID, 0, expectedID.size)
+        out.writeByte(suffixLength.toByte())
+        out.writeBytes(suffixBytes, 0, suffixLength)
     }
 
     /** Reads a length-prefixed suffix and checks it equals [expectedSuffix]. */
@@ -183,6 +361,20 @@ public object CodecUtil {
             )
         }
         return actual
+    }
+
+    /**
+     * Reads and validates the 16-byte codec footer from [input], returning the raw footer bytes,
+     * matching Lucene's `CodecUtil.readFooter(IndexInput)`.
+     */
+    public fun readFooter(input: IndexInput): ByteArray {
+        if (input.length < FOOTER_LENGTH) {
+            throw CorruptIndexException("misplaced codec footer (file truncated?): length=${input.length} but footerLength==$FOOTER_LENGTH")
+        }
+        input.seek(input.length - FOOTER_LENGTH)
+        validateFooter(input)
+        input.seek(input.length - FOOTER_LENGTH)
+        return ByteArray(FOOTER_LENGTH).also { input.readBytes(it, 0, it.size) }
     }
 
     /**

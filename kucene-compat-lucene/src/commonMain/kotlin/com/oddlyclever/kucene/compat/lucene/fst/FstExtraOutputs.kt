@@ -136,6 +136,9 @@ public object CharSequenceOutputs : Outputs<String>() {
         val len = input.readVInt()
         repeat(len) { input.readVInt() }
     }
+
+    /** Returns this singleton [CharSequenceOutputs] instance, matching Lucene's `getSingleton`. */
+    public fun getSingleton(): CharSequenceOutputs = this
 }
 
 /**
@@ -208,6 +211,9 @@ public object IntSequenceOutputs : Outputs<IntsRef>() {
         val len = input.readVInt()
         repeat(len) { input.readVInt() }
     }
+
+    /** Returns this singleton [IntSequenceOutputs] instance, matching Lucene's `getSingleton`. */
+    public fun getSingleton(): IntSequenceOutputs = this
 }
 
 /**

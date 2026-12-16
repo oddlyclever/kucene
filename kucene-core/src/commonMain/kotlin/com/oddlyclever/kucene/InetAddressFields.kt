@@ -5,7 +5,9 @@ package com.oddlyclever.kucene
  * Lucene's `org.apache.lucene.document.InetAddressPoint`.
  *
  * IPv4 addresses are normalized to RFC 4291 IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) so one
- * field uniformly indexes both IPv4 and IPv6 in big-endian unsigned byte order.
+ * field uniformly indexes both IPv4 and IPv6 in big-endian unsigned byte order. Because Kucene
+ * exposes pure KMP factory objects returning immutable [PackedPointField]s, JVM `java.net.InetAddress`
+ * and in-place mutators (`setBytesValue`, `setInetAddressValue`, `setRangeValues`) are omitted.
  */
 public object InetAddressPoint {
     /** Number of bytes per encoded address dimension (`16` bytes / 128 bits). */
