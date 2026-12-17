@@ -170,18 +170,34 @@ public object Lucene104Codec {
 
     /**
      * Older codecs this module reads through the Lucene 9 block tree: Lucene 10.0-10.2 (`Lucene100`,
-     * `Lucene101`), Lucene 9.12 (`Lucene912`, whose segments differ from Lucene 10.0's only in name) and
-     * Lucene 9.9-9.11 (`Lucene99`).
+     * `Lucene101`), Lucene 9.12 (`Lucene912`, whose segments differ from Lucene 10.0's only in name),
+     * Lucene 9.9-9.11 (`Lucene99`) and Lucene 9.0-9.8 ([LUCENE90_READABLE]).
      */
     public val OLDER_READABLE: Set<String> = setOf("Lucene100", "Lucene101", "Lucene912", "Lucene99")
 
-    /** Segment info reader for codecs this module reads, including the Lucene 8.x codecs in [LUCENE8_READABLE]. */
+    /**
+     * Lucene 9.0-9.8 codecs (`Lucene90` to `Lucene95`), read as Lucene 10.6's `lucene-backward-codecs` reads them: the
+     * `Lucene90` segment info and postings formats, and the `Lucene90` field infos format up to `Lucene92`.
+     */
+    public val LUCENE90_READABLE: Set<String> = setOf("Lucene90", "Lucene91", "Lucene92", "Lucene94", "Lucene95")
+
+    /**
+     * Segment info reader for codecs this module reads, including the Lucene 8.x codecs in [LUCENE8_READABLE]. Any other
+     * `Lucene*` codec is refused with `IndexFormatTooOldException`, as Lucene's `SegmentInfos.readCodec` does.
+     */
     public val segmentInfoReader: SegmentInfoReader = SegmentInfoReader { dir, codecName, name, id ->
         when (codecName) {
             "Lucene80", "Lucene84" -> com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene70SegmentInfoFormat.read(dir, name, id)
             "Lucene86", "Lucene87" -> com.oddlyclever.kucene.compat.lucene10.codecs.lucene8x.Lucene86SegmentInfoFormat.read(dir, name, id)
+            in LUCENE90_READABLE -> com.oddlyclever.kucene.compat.lucene9.Lucene90SegmentInfoFormat.read(dir, name, id)
             else -> {
                 if (codecName !in READABLE && codecName !in OLDER_READABLE) {
+                    // Like Lucene's SegmentInfos.readCodec: an unknown Lucene codec is an old default codec that moved.
+                    if (codecName.startsWith("Lucene")) {
+                        throw com.oddlyclever.kucene.compat.lucene.IndexFormatTooOldException(
+                            "Could not load codec '$codecName'. This version of Lucene only supports indexes created with release 9.0 and later by default.",
+                        )
+                    }
                     throw CorruptIndexException("Codec $codecName is not supported by the Lucene 10 module")
                 }
                 Lucene99SegmentInfoFormat.read(dir, name, id)

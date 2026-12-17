@@ -157,6 +157,19 @@ public abstract class LeafReader : AutoCloseable {
     /** Returns the HNSW graph over [field]'s vector ordinals, or `null` if the field has none here. */
     public open fun vectorGraph(field: String): VectorGraph? = null
 
+    /**
+     * Returns an ordinal-to-score function for float kNN search over [field] against [target] when
+     * the segment stores quantized vectors (matching Lucene's quantized `scorer`), or `null` to score
+     * raw [floatVectorValues] directly.
+     */
+    public open fun floatVectorScorer(field: String, target: FloatArray): ((Int) -> Float)? = null
+
+    /**
+     * Returns an ordinal-to-score function for float16 kNN search over [field] against [target] when
+     * the segment stores quantized vectors, or `null` to score raw [float16VectorValues] directly.
+     */
+    public open fun float16VectorScorer(field: String, target: ShortArray): ((Int) -> Float)? = null
+
     /** Returns the [TermVectors] reader for this segment, or [TermVectors.EMPTY] when absent. */
     public open fun termVectors(): TermVectors = TermVectors.EMPTY
 

@@ -2,9 +2,18 @@ package com.oddlyclever.kucene.compat.lucene10
 
 import com.oddlyclever.kucene.compat.lucene.DocValuesField
 import com.oddlyclever.kucene.compat.lucene.IndexSortField
+import com.oddlyclever.kucene.compat.lucene.Lucene102BinarizedFieldVectors
+import com.oddlyclever.kucene.compat.lucene.Lucene102BinaryQuantizedVectorsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene104HnswScalarQuantizedVectorsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene104ScalarQuantizedVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene99FlatVectorsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene99QuantizedFieldVectors
+import com.oddlyclever.kucene.compat.lucene.Lucene99ScalarQuantizedVectorsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene9xHnswVectorsFormats
+import com.oddlyclever.kucene.compat.lucene.FieldVectors
 import com.oddlyclever.kucene.compat.lucene.Lucene99HnswVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.NumericPointUtils
+import com.oddlyclever.kucene.compat.lucene.QuantizedFieldVectors
 import com.oddlyclever.kucene.compat.lucene.SortMissingValue
 import com.oddlyclever.kucene.compat.lucene.SortType
 import com.oddlyclever.kucene.compat.lucene.TrieWriter
@@ -248,7 +257,11 @@ public class Lucene10LeafReader internal constructor(private val segment: Lucene
         val format = info.attributes["PerFieldKnnVectorsFormat.format"] ?: return@getOrPut null
         val suffix = "${format}_${info.attributes["PerFieldKnnVectorsFormat.suffix"] ?: "0"}"
         val source = segment.source ?: return@getOrPut null
-        val data = Lucene99HnswVectorsFormat.read(source, segment.commit.info, suffix)[info.number] ?: return@getOrPut null
+        val data = if (format in Lucene9xHnswVectorsFormats.FORMAT_NAMES) {
+            lucene9xVectors(format, suffix)[info.number]?.graph
+        } else {
+            Lucene99HnswVectorsFormat.read(source, segment.commit.info, suffix)[info.number]
+        } ?: return@getOrPut null
         if (data.numLevels == 0) return@getOrPut null
         object : VectorGraph {
             override val numLevels: Int get() = data.numLevels
@@ -268,7 +281,18 @@ public class Lucene10LeafReader internal constructor(private val segment: Lucene
         val format = info.attributes["PerFieldKnnVectorsFormat.format"] ?: return@getOrPut null
         val suffix = "${format}_${info.attributes["PerFieldKnnVectorsFormat.suffix"] ?: "0"}"
         val source = segment.source ?: return@getOrPut null
-        val fv = Lucene99FlatVectorsFormat.read(source, segment.commit.info, suffix)[info.number] ?: return@getOrPut null
+        val fv = flatVectors(source, format, suffix, info.number) ?: return@getOrPut null
+        if (fv.docs.isEmpty() && format == Lucene99ScalarQuantizedVectorsFormat.HNSW_FORMAT_NAME) {
+            val qfv = lucene99QuantizedVectors(source, suffix)[info.number]
+            if (qfv != null && qfv.docs.isNotEmpty()) {
+                return@getOrPut object : FloatVectorValues() {
+                    override fun dimension(): Int = qfv.dimension
+                    override fun size(): Int = qfv.docs.size
+                    override fun vectorValue(ord: Int): FloatArray = qfv.dequantize(ord)
+                    override fun ordToDoc(ord: Int): Int = qfv.docs[ord]
+                }
+            }
+        }
         object : FloatVectorValues() {
             override fun dimension(): Int = fv.dimension
             override fun size(): Int = fv.docs.size
@@ -277,13 +301,40 @@ public class Lucene10LeafReader internal constructor(private val segment: Lucene
         }
     }
 
+    override fun floatVectorScorer(field: String, target: FloatArray): ((Int) -> Float)? {
+        val info = segment.fieldInfos[field] ?: return null
+        if (info.vectorDimension == 0 || info.vectorEncoding != ApacheVectorEncoding.Float32) return null
+        val format = info.attributes["PerFieldKnnVectorsFormat.format"] ?: return null
+        val suffix = "${format}_${info.attributes["PerFieldKnnVectorsFormat.suffix"] ?: "0"}"
+        val source = segment.source ?: return null
+        return when (format) {
+            Lucene99ScalarQuantizedVectorsFormat.HNSW_FORMAT_NAME ->
+                lucene99QuantizedVectors(source, suffix)[info.number]?.takeIf { it.hasQuantizer }?.scorer(target)
+            Lucene102BinaryQuantizedVectorsFormat.HNSW_FORMAT_NAME ->
+                lucene102BinarizedVectors(source, suffix)[info.number]?.takeIf { it.docs.isNotEmpty() }?.scorer(target)
+            Lucene104HnswScalarQuantizedVectorsFormat.NAME ->
+                lucene104QuantizedVectors(source, suffix)[info.number]?.takeIf { it.docs.isNotEmpty() }?.scorer(target)
+            else -> null
+        }
+    }
+
+    override fun float16VectorScorer(field: String, target: ShortArray): ((Int) -> Float)? {
+        val info = segment.fieldInfos[field] ?: return null
+        if (info.vectorDimension == 0 || info.vectorEncoding != ApacheVectorEncoding.Float16) return null
+        val format = info.attributes["PerFieldKnnVectorsFormat.format"] ?: return null
+        if (format != Lucene104HnswScalarQuantizedVectorsFormat.NAME) return null
+        val suffix = "${format}_${info.attributes["PerFieldKnnVectorsFormat.suffix"] ?: "0"}"
+        val source = segment.source ?: return null
+        return lucene104QuantizedVectors(source, suffix)[info.number]?.takeIf { it.docs.isNotEmpty() }?.scorer(target)
+    }
+
     override fun byteVectorValues(field: String): ByteVectorValues? = byteVectorsCache.getOrPut(field) {
         val info = segment.fieldInfos[field] ?: return@getOrPut null
         if (info.vectorDimension == 0 || info.vectorEncoding != ApacheVectorEncoding.Byte) return@getOrPut null
         val format = info.attributes["PerFieldKnnVectorsFormat.format"] ?: return@getOrPut null
         val suffix = "${format}_${info.attributes["PerFieldKnnVectorsFormat.suffix"] ?: "0"}"
         val source = segment.source ?: return@getOrPut null
-        val fv = Lucene99FlatVectorsFormat.read(source, segment.commit.info, suffix)[info.number] ?: return@getOrPut null
+        val fv = flatVectors(source, format, suffix, info.number) ?: return@getOrPut null
         object : ByteVectorValues() {
             override fun dimension(): Int = fv.dimension
             override fun size(): Int = fv.docs.size
@@ -306,6 +357,39 @@ public class Lucene10LeafReader internal constructor(private val segment: Lucene
             override fun ordToDoc(ord: Int): Int = fv.docs[ord]
         }
     }
+
+    private val lucene9xVectorsCache = HashMap<String, Map<Int, Lucene9xHnswVectorsFormats.FieldData>>()
+    private val lucene99QuantizedCache = HashMap<String, Map<Int, Lucene99QuantizedFieldVectors>>()
+    private val lucene102BinarizedCache = HashMap<String, Map<Int, Lucene102BinarizedFieldVectors>>()
+    private val lucene104QuantizedCache = HashMap<String, Map<Int, QuantizedFieldVectors>>()
+
+    /** The vectors and graphs of a Lucene 9.0-9.8 vectors format, read once per format and suffix. */
+    private fun lucene9xVectors(format: String, suffix: String): Map<Int, Lucene9xHnswVectorsFormats.FieldData> =
+        lucene9xVectorsCache.getOrPut(suffix) {
+            Lucene9xHnswVectorsFormats.read(segment.source!!, segment.commit.info, format, suffix)
+        }
+
+    private fun lucene99QuantizedVectors(source: com.oddlyclever.kucene.store.Directory, suffix: String): Map<Int, Lucene99QuantizedFieldVectors> =
+        lucene99QuantizedCache.getOrPut(suffix) {
+            Lucene99ScalarQuantizedVectorsFormat.read(source, segment.commit.info, suffix)
+        }
+
+    private fun lucene102BinarizedVectors(source: com.oddlyclever.kucene.store.Directory, suffix: String): Map<Int, Lucene102BinarizedFieldVectors> =
+        lucene102BinarizedCache.getOrPut(suffix) {
+            Lucene102BinaryQuantizedVectorsFormat.read(source, segment.commit.info, suffix)
+        }
+
+    private fun lucene104QuantizedVectors(source: com.oddlyclever.kucene.store.Directory, suffix: String): Map<Int, QuantizedFieldVectors> =
+        lucene104QuantizedCache.getOrPut(suffix) {
+            Lucene104ScalarQuantizedVectorsFormat.read(source, segment.commit.info, suffix)
+        }
+
+    private fun flatVectors(source: com.oddlyclever.kucene.store.Directory, format: String, suffix: String, field: Int): FieldVectors? =
+        if (format in Lucene9xHnswVectorsFormats.FORMAT_NAMES) {
+            lucene9xVectors(format, suffix)[field]?.vectors
+        } else {
+            Lucene99FlatVectorsFormat.read(source, segment.commit.info, suffix)[field]
+        }
 
     override fun close() {
         segment.close()

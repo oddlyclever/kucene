@@ -82,7 +82,8 @@ public class Lucene10SegmentReader internal constructor(
 public data class ScoredDoc(public val doc: Int, public val score: Float)
 
 /**
- * Opens the latest commit of a Lucene 10 index written by any Lucene 10.x release or by [Lucene104Codec], and runs
+ * Opens the latest commit of an index written by any Lucene 9.x or 10.x release or by [Lucene104Codec] (and, on request,
+ * Lucene 8.x), and runs
  * BM25 term queries with Lucene's exact scoring arithmetic (k1 = 1.2, b = 0.75, float math, SmallFloat
  * lengths), so scores match Lucene's `IndexSearcher` bit for bit.
  */
@@ -212,7 +213,8 @@ public class Lucene10IndexReader private constructor(
          * Opens the latest commit in [dir], refusing segments derived from a Lucene major version before
          * [MIN_SUPPORTED_MAJOR], like Lucene's `DirectoryReader.open(Directory)`.
          *
-         * @throws IndexFormatTooOldException if a segment derives from Lucene 8 or earlier.
+         * @throws IndexFormatTooOldException if a segment derives from Lucene 8 or earlier, or uses a Lucene codec this
+         *   module does not know (an old default codec that moved, as Lucene reports it).
          */
         public fun open(dir: Directory): Lucene10IndexReader = open(dir, MIN_SUPPORTED_MAJOR)
 
@@ -254,34 +256,32 @@ public class Lucene10IndexReader private constructor(
          * Opens one segment of a Lucene 10 index in [dir], with [liveOverride] in place of its committed
          * live docs when given.
          */
+        /** The postings format a codec writes by default, for fields without a per-field format attribute. */
+        private fun defaultPostingsFormat(codecName: String): String = when (codecName) {
+            in Lucene104Codec.LUCENE90_READABLE -> "Lucene90"
+            "Lucene99" -> "Lucene99"
+            "Lucene912", "Lucene100" -> "Lucene912"
+            "Lucene101" -> "Lucene101"
+            "Lucene103" -> "Lucene103"
+            else -> "Lucene104"
+        }
+
         internal fun openSegment(dir: Directory, sci: SegmentCommitInfo, liveOverride: LiveDocs? = null): Lucene10SegmentReader {
             val si = sci.info
             if (si.codecName in Lucene104Codec.LUCENE8_READABLE) return openLucene8Segment(dir, sci, liveOverride)
             val compound = if (si.isCompoundFile) Lucene90CompoundFormat.open(dir, si) else null
             val source = compound ?: dir
             // Doc-values updates leave a newer generation of field infos beside the segment, outside any compound file.
+            val lucene90FieldInfos = si.codecName == "Lucene90" || si.codecName == "Lucene91" || si.codecName == "Lucene92"
             val fieldInfos = if (sci.fieldInfosGen != -1L) {
-                Lucene94FieldInfosFormat.read(dir, si, sci.fieldInfosGen.toString(36))
+                val gen = sci.fieldInfosGen.toString(36)
+                if (lucene90FieldInfos) com.oddlyclever.kucene.compat.lucene9.Lucene90FieldInfosFormat.read(dir, si, gen) else Lucene94FieldInfosFormat.read(dir, si, gen)
             } else {
-                Lucene94FieldInfosFormat.read(source, si)
+                if (lucene90FieldInfos) com.oddlyclever.kucene.compat.lucene9.Lucene90FieldInfosFormat.read(source, si) else Lucene94FieldInfosFormat.read(source, si)
             }
             val norms = if (fieldInfos.any { it.hasNorms }) Lucene90NormsFormat.read(source, si) else emptyMap()
             val terms: TermLookup? = if (fieldInfos.any { it.indexOptions != IndexOptions.None }) {
-                when (si.codecName) {
-                    "Lucene100", "Lucene912" -> BlockTree90Lookup.lucene100(source, si, fieldInfos)
-                    "Lucene99" -> BlockTree90Lookup.lucene99(source, si, fieldInfos)
-                    "Lucene101" -> BlockTree90Lookup.lucene101(source, si, fieldInfos)
-                    else -> {
-                        val (layout, suffix) = Lucene104Codec.READABLE.getValue(si.codecName)
-                        val postings = Lucene104PostingsReader(
-                            source, si, suffix,
-                            hasProx = fieldInfos.any { it.indexOptions.hasPositions },
-                            hasPayloadsOrOffsets = fieldInfos.any { it.storePayloads || it.indexOptions.hasOffsets },
-                            layout = layout,
-                        )
-                        BlockTree103Lookup(Lucene103BlockTreeTermsReader(source, si, fieldInfos, suffix, postings))
-                    }
-                }
+                PerFieldTermLookup.open(source, si, fieldInfos, defaultPostingsFormat(si.codecName))
             } else {
                 null
             }

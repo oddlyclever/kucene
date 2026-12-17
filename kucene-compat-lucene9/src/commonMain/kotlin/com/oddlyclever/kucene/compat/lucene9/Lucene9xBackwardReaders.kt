@@ -23,13 +23,14 @@ import com.oddlyclever.kucene.store.index.PostingsEnum
  * Read-only `.si` format used by Lucene 9.0 through Lucene 9.5 (`Lucene90SegmentInfo`, which lacks
  * the `hasBlocks` byte added in `Lucene99SegmentInfoFormat`).
  */
-internal object Lucene90SegmentInfoFormat {
+public object Lucene90SegmentInfoFormat {
     private const val CODEC_NAME = "Lucene90SegmentInfo"
     private const val VERSION_START = 0
     private const val VERSION_CURRENT = 0
     private const val YES: Byte = 1
 
-    fun read(dir: Directory, segmentName: String, segmentId: ByteArray): ApacheSegmentInfo {
+    /** Reads segment [segmentName]'s `.si` file, checking its header against [segmentId]. */
+    public fun read(dir: Directory, segmentName: String, segmentId: ByteArray): ApacheSegmentInfo {
         val fileName = IndexFileNames.segmentFileName(segmentName, "", "si")
         dir.openChecksumInput(fileName).use { input ->
             CodecUtil.checkIndexHeader(input, CODEC_NAME, VERSION_START, VERSION_CURRENT, segmentId, "")
@@ -70,7 +71,7 @@ internal object Lucene90SegmentInfoFormat {
  * Read-only `.fnm` format used by Lucene 9.0 through Lucene 9.2 (`Lucene90FieldInfos`, before
  * `Lucene94FieldInfosFormat` added per-field [VectorEncoding]).
  */
-internal object Lucene90FieldInfosFormat {
+public object Lucene90FieldInfosFormat {
     private const val CODEC_NAME = "Lucene90FieldInfos"
     private const val FORMAT_START = 0
     private const val STORE_TERMVECTOR = 0x1
@@ -78,7 +79,8 @@ internal object Lucene90FieldInfosFormat {
     private const val STORE_PAYLOADS = 0x4
     private const val SOFT_DELETES_FIELD = 0x8
 
-    fun read(dir: Directory, segment: ApacheSegmentInfo, segmentSuffix: String = ""): ApacheFieldInfos {
+    /** Reads [segment]'s `.fnm` file (with [segmentSuffix] for a doc-values update generation). */
+    public fun read(dir: Directory, segment: ApacheSegmentInfo, segmentSuffix: String = ""): ApacheFieldInfos {
         val fileName = IndexFileNames.segmentFileName(segment.name, segmentSuffix, "fnm")
         dir.openChecksumInput(fileName).use { input ->
             CodecUtil.checkIndexHeader(input, CODEC_NAME, FORMAT_START, FORMAT_START, segment.id, segmentSuffix)

@@ -67,7 +67,7 @@ class OlderLuceneFixturesTest {
     fun readsLucene99Indexes() = assertMatchesLucene("9.11.1")
 
     @Test
-    fun upgradesLucene912IndexSegmentForSegment() {
+    fun upgradesLucene912IndexLikeIndexUpgrader() {
         val (kucene, lucene) = fixture("9.12.1")
         val before = DirectoryReader.open(lucene).use { r ->
             val s = IndexSearcher(r)
@@ -85,7 +85,8 @@ class OlderLuceneFixturesTest {
         }
         kotlin.test.assertTrue(org.apache.lucene.index.CheckIndex(upgraded).use { it.checkIndex() }.clean)
         DirectoryReader.open(upgraded).use { r ->
-            assertEquals(before.second, r.leaves().size, "one segment per original segment")
+            // Lucene's IndexUpgrader, with its default TieredMergePolicy, merges several old segments into one.
+            assertEquals(if (before.second > 1) 1 else before.second, r.leaves().size, "old segments merged into one")
             for (leaf in r.leaves()) assertEquals("Lucene104", (leaf.reader() as org.apache.lucene.index.SegmentReader).segmentInfo.info.codec.name)
             val s = IndexSearcher(r)
             val after = listOf("w0", "w3", "w17", "w64", "w119").flatMap { w -> listOf("body", "off").map { f -> s.search(TermQuery(Term(f, w)), 10_000).scoreDocs.map { r.storedFields().document(it.doc).get("id") }.toSet() } }

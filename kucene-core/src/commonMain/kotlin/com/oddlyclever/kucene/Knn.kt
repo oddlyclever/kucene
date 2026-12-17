@@ -7,6 +7,7 @@ import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.VectorGraph
 import com.oddlyclever.kucene.store.index.VectorSimilarityKind
+import kotlin.math.ln
 import kotlin.math.sqrt
 
 /**
@@ -874,7 +875,7 @@ internal object KnnSearch {
      * query. With [parents] (the segment's sorted parent doc ids) the hits are diversified: at most one
      * child, the best, per parent.
      */
-    fun searchLeaf(leaf: LeafReader, query: Query, accepted: Set<Int>?, parents: IntArray? = null): List<Pair<Int, Float>> {
+    fun searchLeaf(leaf: LeafReader, query: Query, accepted: Set<Int>?, parents: IntArray? = null, leafK: Int = -1): List<Pair<Int, Float>> {
         val (field, dimension, k) = when (query) {
             is KnnFloatVectorQuery -> Triple(query.field, query.target.size, query.k)
             is KnnByteVectorQuery -> Triple(query.field, query.target.size, query.k)
@@ -884,23 +885,29 @@ internal object KnnSearch {
             is DiversifyingChildrenFloat16KnnVectorQuery -> Triple(query.field, query.target.size, query.k)
             else -> error("not a vector query: $query")
         }
+        val effectiveK = if (leafK > 0) leafK else k
         val floatTarget = (query as? KnnFloatVectorQuery)?.target ?: (query as? DiversifyingChildrenFloatKnnVectorQuery)?.target
         val byteTarget = (query as? KnnByteVectorQuery)?.target ?: (query as? DiversifyingChildrenByteKnnVectorQuery)?.target
         val float16Target = (query as? KnnFloat16VectorQuery)?.target ?: (query as? DiversifyingChildrenFloat16KnnVectorQuery)?.target
         val info = leaf.fieldInfos.fieldInfo(field) ?: return emptyList()
         val vectors = when {
             floatTarget != null -> leaf.floatVectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                val scorer = leaf.floatVectorScorer(field, floatTarget)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
             byteTarget != null -> leaf.byteVectorValues(field)?.let { v ->
                 LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, byteTarget, v.vectorValue(ord)) }
             }
             else -> leaf.float16VectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, float16Target!!, v.vectorValue(ord)) }
+                val target = float16Target!!
+                val scorer = leaf.float16VectorScorer(field, target)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, target, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
         } ?: return emptyList()
         if (parents != null && parents.isEmpty()) return emptyList()
-        val newCollector: () -> Collector = { if (parents != null) DiversifyingCollector(k, parents) else TopKCollector(k) }
+        val newCollector: () -> Collector = { if (parents != null) DiversifyingCollector(effectiveK, parents) else TopKCollector(effectiveK) }
         require(info.vectorDimension == dimension) {
             "vector query dimension: $dimension differs from field dimension: ${info.vectorDimension}"
         }
@@ -910,9 +917,14 @@ internal object KnnSearch {
             (live == null || live.get(doc)) && (accepted == null || doc in accepted)
         }
         val graph = leaf.vectorGraph(field)
-        val exactSearch = { if (parents != null) exactDiversified(vectors, k, ordOk, parents) else exact(vectors, k, ordOk) }
-        if (accepted != null && accepted.size <= k) return exactSearch()
+        val exactSearch = { if (parents != null) exactDiversified(vectors, effectiveK, ordOk, parents) else exact(vectors, effectiveK, ordOk) }
+        if (accepted != null && accepted.size <= effectiveK) return exactSearch()
         if (graph == null || graph.numLevels == 0) return exactSearch()
+        val numVectors = vectors.size
+        if (numVectors == 0) return emptyList()
+        val filteredDocCount = minOf(accepted?.size ?: leaf.maxDoc, numVectors)
+        val expectedVisited = (ln(numVectors.toDouble()) * effectiveK).toInt()
+        if (effectiveK >= numVectors || expectedVisited >= filteredDocCount) return exactSearch()
         val visitedLimit = if (accepted == null) Int.MAX_VALUE else accepted.size + 1
         return hnsw(vectors, graph, ordOk, visitedLimit, newCollector()) ?: exactSearch()
     }
@@ -931,13 +943,18 @@ internal object KnnSearch {
         val info = leaf.fieldInfos.fieldInfo(field) ?: return emptyList()
         val vectors = when {
             floatTarget != null -> leaf.floatVectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                val scorer = leaf.floatVectorScorer(field, floatTarget)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
             byteTarget != null -> leaf.byteVectorValues(field)?.let { v ->
                 LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, byteTarget, v.vectorValue(ord)) }
             }
             else -> leaf.float16VectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, float16Target!!, v.vectorValue(ord)) }
+                val target = float16Target!!
+                val scorer = leaf.float16VectorScorer(field, target)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, target, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
         } ?: return emptyList()
         require(info.vectorDimension == dimension) {
@@ -1011,7 +1028,13 @@ internal object KnnSearch {
             results += doc to score
             if (results.size > k) {
                 var w = 0
-                for (i in 1 until results.size) if (results[i].second < results[w].second) w = i
+                for (i in 1 until results.size) {
+                    if (results[i].second < results[w].second ||
+                        (results[i].second == results[w].second && results[i].first > results[w].first)
+                    ) {
+                        w = i
+                    }
+                }
                 results.removeAt(w)
             }
             return true

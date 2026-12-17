@@ -2,6 +2,7 @@ package com.oddlyclever.kucene.compat.lucene
 
 import com.oddlyclever.kucene.store.CorruptIndexException
 import com.oddlyclever.kucene.store.Directory
+import com.oddlyclever.kucene.store.Float16
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -191,7 +192,7 @@ public class OptimizedScalarQuantizer(
         private fun clamp(x: Double, a: Double, b: Double): Double = min(max(x, a), b)
 
         /** Java's `Math.round(float)`: nearest int, ties towards positive infinity, NaN to 0. */
-        private fun javaRound(x: Float): Int = if (x.isNaN()) 0 else kotlin.math.floor(x + 0.5f).toInt()
+        internal fun javaRound(x: Float): Int = if (x.isNaN()) 0 else kotlin.math.floor(x + 0.5f).toInt()
 
         /** Java's `Math.round(double)`. */
         private fun javaRound(x: Double): Long = if (x.isNaN()) 0L else kotlin.math.floor(x + 0.5).toLong()
@@ -327,6 +328,54 @@ public class QuantizedFieldVectors(
         val c = corrections[ord]
         return OptimizedScalarQuantizer.deQuantize(quantized[ord], dimension, encoding.bits, c.lowerInterval, c.upperInterval, centroid)
     }
+
+    /**
+     * Returns an ordinal-to-score function matching Lucene's `Lucene104ScalarQuantizedVectorScorer`
+     * against [target].
+     */
+    public fun scorer(target: FloatArray): (Int) -> Float {
+        require(target.size == dimension) { "target vector dimension ${target.size} != field dimension $dimension" }
+        val query = target.copyOf()
+        if (similarity == VectorSimilarityFunction.Cosine) OptimizedScalarQuantizer.l2normalize(query)
+        val qScratch = ByteArray(encoding.discreteDimensions(dimension))
+        val qCorr = OptimizedScalarQuantizer(similarity).scalarQuantize(query, qScratch, encoding.queryBits, centroid)
+        val queryScale = if (encoding.queryBits == 1) 1f else f32(1f / ((1 shl encoding.queryBits) - 1))
+        val docScale = if (encoding.bits == 1) 1f else f32(1f / ((1 shl encoding.bits) - 1))
+        val ay = qCorr.lowerInterval
+        val ly = f32(f32(qCorr.upperInterval - ay) * queryScale)
+        val y1 = qCorr.quantizedComponentSum.toFloat()
+        return { ord ->
+            val d = quantized[ord]
+            var qcDist = 0L
+            for (i in 0 until dimension) qcDist += (qScratch[i].toInt() and 0xFF) * (d[i].toInt() and 0xFF)
+            val iCorr = corrections[ord]
+            val ax = iCorr.lowerInterval
+            val lx = f32(f32(iCorr.upperInterval - ax) * docScale)
+            val x1 = iCorr.quantizedComponentSum.toFloat()
+            val term0 = f32(f32(ax * ay) * dimension)
+            val term1 = f32(f32(ay * lx) * x1)
+            val term2 = f32(f32(ax * ly) * y1)
+            val term3 = f32(f32(lx * ly) * qcDist.toFloat())
+            var score = f32(f32(f32(term0 + term1) + term2) + term3)
+            if (similarity == VectorSimilarityFunction.Euclidean) {
+                score = f32(f32(qCorr.additionalCorrection + iCorr.additionalCorrection) - f32(2f * score))
+                f32(1f / f32(1f + max(score, 0f)))
+            } else {
+                score = f32(score + f32(f32(qCorr.additionalCorrection + iCorr.additionalCorrection) - centroidDp))
+                if (similarity == VectorSimilarityFunction.MaximumInnerProduct) {
+                    scaleMaxInnerProductScore(score)
+                } else {
+                    f32(f32(1f + score.coerceIn(-1f, 1f)) / 2f)
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns an ordinal-to-score function matching Lucene's `Lucene104ScalarQuantizedVectorScorer`
+     * against a binary16 [target].
+     */
+    public fun scorer(target: ShortArray): (Int) -> Float = scorer(Float16.toFloatArray(target))
 }
 
 /**
@@ -513,5 +562,363 @@ public object Lucene104HnswScalarQuantizedVectorsFormat {
     ) {
         Lucene104ScalarQuantizedVectorsFormat.write(dir, segment, fields.map { it.first }, segmentSuffix, encoding)
         Lucene99HnswVectorsFormat.write(dir, segment, fields, segmentSuffix)
+    }
+}
+
+private fun scaleMaxInnerProductScore(dot: Float): Float =
+    if (dot < 0f) f32(1f / f32(1f - dot)) else f32(dot + 1f)
+
+/**
+ * One field's scalar-quantized vectors as stored in Lucene 9.9–9.12 `.veq`/`.vemq` files.
+ *
+ * Each vector holds unsigned [bits]-bit quantized values (`0..(1 shl bits) - 1`, unpacked to one per byte)
+ * and a per-vector score correction float.
+ */
+public class Lucene99QuantizedFieldVectors(
+    public val fieldNumber: Int,
+    public val similarity: VectorSimilarityFunction,
+    public val dimension: Int,
+    public val bits: Int,
+    public val compress: Boolean,
+    public val minQuantile: Float,
+    public val maxQuantile: Float,
+    public val docs: IntArray,
+    public val quantized: List<ByteArray>,
+    public val corrections: FloatArray,
+    /** Whether quantile parameters were stored (`true` when `docs` is non-empty). */
+    public val hasQuantizer: Boolean,
+) {
+    private val divisor: Float = ((1 shl bits) - 1).toFloat()
+    private val effMin: Float = if (minQuantile == maxQuantile) f32(minQuantile - divisor) else minQuantile
+    private val effMax: Float = if (minQuantile == maxQuantile) f32(maxQuantile + divisor) else maxQuantile
+    private val scale: Float = f32(divisor / f32(effMax - effMin))
+    private val alpha: Float = f32(f32(effMax - effMin) / divisor)
+    private val constMultiplier: Float = f32(alpha * alpha)
+
+    /** Approximately reconstructs vector [ord] from its quantized components. */
+    public fun dequantize(ord: Int): FloatArray {
+        val q = quantized[ord]
+        return FloatArray(dimension) { i -> f32(f32(alpha * (q[i].toInt() and 0xFF)) + effMin) }
+    }
+
+    /**
+     * Returns an ordinal-to-score function matching Lucene's `Lucene99ScalarQuantizedVectorScorer`
+     * against [target].
+     */
+    public fun scorer(target: FloatArray): (Int) -> Float {
+        require(target.size == dimension) { "target vector dimension ${target.size} != field dimension $dimension" }
+        val query = target.copyOf()
+        if (similarity == VectorSimilarityFunction.Cosine) OptimizedScalarQuantizer.l2normalize(query)
+        val qBytes = ByteArray(dimension)
+        var qCorrection = 0f
+        for (i in 0 until dimension) {
+            val v = query[i]
+            val dx = f32(v - effMin)
+            val dxc = f32(max(effMin, min(effMax, v)) - effMin)
+            val roundedDxs = OptimizedScalarQuantizer.javaRound(f32(scale * dxc))
+            val dxq = f32(roundedDxs.toFloat() * alpha)
+            qBytes[i] = roundedDxs.toByte()
+            val term = f32(f32(effMin * f32(v - f32(effMin / 2.0f))) + f32(f32(dx - dxq) * dxq))
+            qCorrection = f32(qCorrection + term)
+        }
+        val queryOffset = if (similarity == VectorSimilarityFunction.Euclidean) 0f else qCorrection
+        return { ord ->
+            val d = quantized[ord]
+            if (similarity == VectorSimilarityFunction.Euclidean) {
+                var sqDist = 0
+                for (i in 0 until dimension) {
+                    val diff = (d[i].toInt() and 0xFF) - (qBytes[i].toInt() and 0xFF)
+                    sqDist += diff * diff
+                }
+                f32(1f / f32(1f + f32(sqDist.toFloat() * constMultiplier)))
+            } else {
+                var dp = 0
+                for (i in 0 until dimension) {
+                    dp += (d[i].toInt() and 0xFF) * (qBytes[i].toInt() and 0xFF)
+                }
+                val adj = f32(f32(f32(dp.toFloat() * constMultiplier) + queryOffset) + corrections[ord])
+                if (similarity == VectorSimilarityFunction.MaximumInnerProduct) {
+                    scaleMaxInnerProductScore(adj)
+                } else {
+                    max(f32(f32(1f + adj) / 2f), 0f)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Read-only support for Lucene 9.9–9.12 scalar-quantized vectors (`.veq`/`.vemq`), compatible with
+ * Apache Lucene's `Lucene99ScalarQuantizedVectorsFormat` and `Lucene99HnswScalarQuantizedVectorsFormat`.
+ */
+public object Lucene99ScalarQuantizedVectorsFormat {
+    /** Per-field format name recorded in `PerFieldKnnVectorsFormat.format` for HNSW + scalar quantization. */
+    public const val HNSW_FORMAT_NAME: String = "Lucene99HnswScalarQuantizedVectorsFormat"
+    public const val META_EXTENSION: String = "vemq"
+    public const val VECTOR_DATA_EXTENSION: String = "veq"
+    internal const val META_CODEC_NAME = "Lucene99ScalarQuantizedVectorsFormatMeta"
+    internal const val VECTOR_DATA_CODEC_NAME = "Lucene99ScalarQuantizedVectorsFormatData"
+    internal const val VERSION_START = 0
+    internal const val VERSION_ADD_BITS = 1
+    internal const val VERSION_CURRENT = VERSION_ADD_BITS
+
+    /**
+     * Reads every scalar-quantized float field for [segment] under [segmentSuffix], keyed by field number.
+     *
+     * @throws CorruptIndexException if headers, footers, quantile metadata, or vector data lengths are invalid.
+     */
+    public fun read(dir: Directory, segment: SegmentInfo, segmentSuffix: String): Map<Int, Lucene99QuantizedFieldVectors> {
+        class Entry(
+            val similarity: VectorSimilarityFunction,
+            val dimension: Int,
+            val offset: Long,
+            val size: Int,
+            val bits: Int,
+            val compress: Boolean,
+            val numBytes: Int,
+            val minQuantile: Float,
+            val maxQuantile: Float,
+            val hasQuantizer: Boolean,
+            val docs: Lucene99FlatVectorsFormat.OrdToDoc,
+        )
+        val entries = LinkedHashMap<Int, Entry>()
+        val versionMeta = dir.openChecksumInput(IndexFileNames.segmentFileName(segment.name, segmentSuffix, META_EXTENSION)).use { meta ->
+            val version = CodecUtil.checkIndexHeader(meta, META_CODEC_NAME, VERSION_START, VERSION_CURRENT, segment.id, segmentSuffix)
+            while (true) {
+                val fieldNumber = meta.readInt()
+                if (fieldNumber == -1) break
+                val encoding = VectorEncoding.fromCode(meta.readInt().toByte())
+                if (encoding != VectorEncoding.Float32) {
+                    throw CorruptIndexException("Expected Float32 vector encoding for quantized field $fieldNumber, got $encoding")
+                }
+                val similarity = VectorSimilarityFunction.fromCode(meta.readInt().toByte())
+                val offset = meta.readVLong()
+                val length = meta.readVLong()
+                val dimension = meta.readVInt()
+                val size = meta.readInt()
+                val bits: Int
+                val compress: Boolean
+                val minQuantile: Float
+                val maxQuantile: Float
+                val hasQuantizer: Boolean
+                if (size > 0) {
+                    hasQuantizer = true
+                    if (version < VERSION_ADD_BITS) {
+                        val floatBits = meta.readInt()
+                        if (floatBits == -1 || Float.fromBits(floatBits) == 0f) {
+                            throw CorruptIndexException("Invalid confidence interval bits $floatBits for scalar quantizer")
+                        }
+                        bits = 7
+                        compress = false
+                    } else {
+                        meta.readInt() // confidenceInterval (unused on read)
+                        bits = meta.readByte().toInt() and 0xFF
+                        compress = meta.readByte().toInt() == 1
+                    }
+                    minQuantile = Float.fromBits(meta.readInt())
+                    maxQuantile = Float.fromBits(meta.readInt())
+                } else {
+                    hasQuantizer = false
+                    bits = 7
+                    compress = false
+                    minQuantile = 0f
+                    maxQuantile = 0f
+                }
+                val numBytes = if (bits <= 4 && compress) (dimension + 1) ushr 1 else dimension
+                val expectedLength = (numBytes + 4L) * size.toLong()
+                if (expectedLength != length) {
+                    throw CorruptIndexException("Quantized vector data length $length != $size * (${numBytes + 4})")
+                }
+                entries[fieldNumber] = Entry(
+                    similarity, dimension, offset, size, bits, compress, numBytes,
+                    minQuantile, maxQuantile, hasQuantizer, Lucene99FlatVectorsFormat.readOrdToDoc(meta, size),
+                )
+            }
+            CodecUtil.checkFooter(meta)
+            version
+        }
+        dir.openInput(IndexFileNames.segmentFileName(segment.name, segmentSuffix, VECTOR_DATA_EXTENSION)).use { data ->
+            CodecUtil.checkIndexHeader(data, VECTOR_DATA_CODEC_NAME, versionMeta, versionMeta, segment.id, segmentSuffix)
+            CodecUtil.checksumEntireFile(data)
+            return entries.mapValues { (fieldNumber, e) ->
+                val docs = e.docs.resolve(data, segment.maxDoc)
+                data.seek(e.offset)
+                val packed = ByteArray(e.numBytes)
+                val quantized = ArrayList<ByteArray>(e.size)
+                val corrections = FloatArray(e.size)
+                for (ord in 0 until e.size) {
+                    val unpacked = ByteArray(e.dimension)
+                    if (e.bits <= 4 && e.compress && e.numBytes < e.dimension) {
+                        if (e.numBytes shl 1 != e.dimension) {
+                            throw CorruptIndexException("compressed byte length ${e.numBytes} does not match dimension ${e.dimension}")
+                        }
+                        data.readBytes(packed, 0, e.numBytes)
+                        for (i in 0 until e.numBytes) {
+                            val b = packed[i].toInt() and 0xFF
+                            unpacked[i] = (b ushr 4).toByte()
+                            unpacked[e.numBytes + i] = (b and 0x0F).toByte()
+                        }
+                    } else {
+                        data.readBytes(unpacked, 0, e.numBytes)
+                    }
+                    corrections[ord] = Float.fromBits(data.readInt())
+                    quantized += unpacked
+                }
+                Lucene99QuantizedFieldVectors(
+                    fieldNumber, e.similarity, e.dimension, e.bits, e.compress,
+                    e.minQuantile, e.maxQuantile, docs, quantized, corrections, e.hasQuantizer,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One field's binary-quantized float vectors as stored in Lucene 10.2–10.3 `.veb`/`.vemb` files.
+ *
+ * Each vector's quantized bits (`0` or `1` per dimension, unpacked to one per byte) are followed by a
+ * [QuantizationResult] whose `quantizedComponentSum` was stored as an unsigned 16-bit short.
+ */
+public class Lucene102BinarizedFieldVectors(
+    public val fieldNumber: Int,
+    public val similarity: VectorSimilarityFunction,
+    public val dimension: Int,
+    public val centroid: FloatArray,
+    public val centroidDp: Float,
+    public val docs: IntArray,
+    public val quantized: List<ByteArray>,
+    public val corrections: List<QuantizationResult>,
+) {
+    /**
+     * Returns an ordinal-to-score function matching Lucene's `Lucene102BinaryFlatVectorsScorer`
+     * against [target].
+     */
+    public fun scorer(target: FloatArray): (Int) -> Float {
+        require(target.size == dimension) { "target vector dimension ${target.size} != field dimension $dimension" }
+        val query = target.copyOf()
+        if (similarity == VectorSimilarityFunction.Cosine) OptimizedScalarQuantizer.l2normalize(query)
+        val qScratch = ByteArray(dimension)
+        val qCorr = OptimizedScalarQuantizer(similarity).scalarQuantize(query, qScratch, 4, centroid)
+        val ay = qCorr.lowerInterval
+        val ly = f32(f32(qCorr.upperInterval - ay) * FOUR_BIT_SCALE)
+        val y1 = qCorr.quantizedComponentSum.toFloat()
+        return { ord ->
+            val d = quantized[ord]
+            var qcDist = 0L
+            for (i in 0 until dimension) qcDist += (qScratch[i].toInt() and 0xFF) * (d[i].toInt() and 0xFF)
+            val iCorr = corrections[ord]
+            val ax = iCorr.lowerInterval
+            val lx = f32(iCorr.upperInterval - ax)
+            val x1 = iCorr.quantizedComponentSum.toFloat()
+            val term0 = f32(f32(ax * ay) * dimension)
+            val term1 = f32(f32(ay * lx) * x1)
+            val term2 = f32(f32(ax * ly) * y1)
+            val term3 = f32(f32(lx * ly) * qcDist.toFloat())
+            var score = f32(f32(f32(term0 + term1) + term2) + term3)
+            if (similarity == VectorSimilarityFunction.Euclidean) {
+                score = f32(f32(qCorr.additionalCorrection + iCorr.additionalCorrection) - f32(2f * score))
+                max(f32(1f / f32(1f + score)), 0f)
+            } else {
+                score = f32(score + f32(f32(qCorr.additionalCorrection + iCorr.additionalCorrection) - centroidDp))
+                if (similarity == VectorSimilarityFunction.MaximumInnerProduct) {
+                    scaleMaxInnerProductScore(score)
+                } else {
+                    max(f32(f32(1f + score) / 2f), 0f)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        val FOUR_BIT_SCALE: Float = f32(1f / 15f)
+    }
+}
+
+/**
+ * Read-only support for Lucene 10.2–10.3 binary-quantized vectors (`.veb`/`.vemb`), compatible with
+ * Apache Lucene's `Lucene102BinaryQuantizedVectorsFormat` and `Lucene102HnswBinaryQuantizedVectorsFormat`.
+ */
+public object Lucene102BinaryQuantizedVectorsFormat {
+    /** Per-field format name recorded in `PerFieldKnnVectorsFormat.format` for HNSW + binary quantization. */
+    public const val HNSW_FORMAT_NAME: String = "Lucene102HnswBinaryQuantizedVectorsFormat"
+    public const val META_EXTENSION: String = "vemb"
+    public const val VECTOR_DATA_EXTENSION: String = "veb"
+    internal const val META_CODEC_NAME = "Lucene102BinaryQuantizedVectorsFormatMeta"
+    internal const val VECTOR_DATA_CODEC_NAME = "Lucene102BinaryQuantizedVectorsFormatData"
+    internal const val VERSION_START = 0
+    internal const val VERSION_CURRENT = VERSION_START
+
+    /**
+     * Reads every binary-quantized float field for [segment] under [segmentSuffix], keyed by field number.
+     *
+     * @throws CorruptIndexException if headers, footers, or record lengths do not match the format.
+     */
+    public fun read(dir: Directory, segment: SegmentInfo, segmentSuffix: String): Map<Int, Lucene102BinarizedFieldVectors> {
+        class Entry(
+            val similarity: VectorSimilarityFunction,
+            val dimension: Int,
+            val binaryBytes: Int,
+            val offset: Long,
+            val size: Int,
+            val centroid: FloatArray,
+            val centroidDp: Float,
+            val docs: Lucene99FlatVectorsFormat.OrdToDoc,
+        )
+        val entries = LinkedHashMap<Int, Entry>()
+        dir.openChecksumInput(IndexFileNames.segmentFileName(segment.name, segmentSuffix, META_EXTENSION)).use { meta ->
+            CodecUtil.checkIndexHeader(meta, META_CODEC_NAME, VERSION_START, VERSION_CURRENT, segment.id, segmentSuffix)
+            while (true) {
+                val fieldNumber = meta.readInt()
+                if (fieldNumber == -1) break
+                val encoding = VectorEncoding.fromCode(meta.readInt().toByte())
+                if (encoding != VectorEncoding.Float32) {
+                    throw CorruptIndexException("Expected Float32 vector encoding for binarized field $fieldNumber, got $encoding")
+                }
+                val similarity = VectorSimilarityFunction.fromCode(meta.readInt().toByte())
+                val dimension = meta.readVInt()
+                val offset = meta.readVLong()
+                val length = meta.readVLong()
+                val size = meta.readVInt()
+                val centroid = if (size > 0) FloatArray(dimension).also { meta.readFloats(it, 0, dimension) } else FloatArray(0)
+                val centroidDp = if (size > 0) Float.fromBits(meta.readInt()) else 0f
+                val binaryBytes = ((dimension + 63) / 64) * 8
+                val expectedLength = (binaryBytes + 14L) * size.toLong()
+                if (expectedLength != length) {
+                    throw CorruptIndexException("Binarized vector data length $length != $size * (${binaryBytes + 14})")
+                }
+                entries[fieldNumber] = Entry(
+                    similarity, dimension, binaryBytes, offset, size, centroid, centroidDp,
+                    Lucene99FlatVectorsFormat.readOrdToDoc(meta, size),
+                )
+            }
+            CodecUtil.checkFooter(meta)
+        }
+        dir.openInput(IndexFileNames.segmentFileName(segment.name, segmentSuffix, VECTOR_DATA_EXTENSION)).use { data ->
+            CodecUtil.checkIndexHeader(data, VECTOR_DATA_CODEC_NAME, VERSION_START, VERSION_CURRENT, segment.id, segmentSuffix)
+            CodecUtil.checksumEntireFile(data)
+            return entries.mapValues { (fieldNumber, e) ->
+                val docs = e.docs.resolve(data, segment.maxDoc)
+                data.seek(e.offset)
+                val packed = ByteArray(e.binaryBytes)
+                val quantized = ArrayList<ByteArray>(e.size)
+                val corrections = ArrayList<QuantizationResult>(e.size)
+                repeat(e.size) {
+                    data.readBytes(packed, 0, e.binaryBytes)
+                    val unpacked = ByteArray(e.dimension)
+                    for (i in 0 until e.dimension) {
+                        unpacked[i] = ((packed[i ushr 3].toInt() ushr (7 - (i and 7))) and 1).toByte()
+                    }
+                    val lo = Float.fromBits(data.readInt())
+                    val hi = Float.fromBits(data.readInt())
+                    val add = Float.fromBits(data.readInt())
+                    val sum = data.readShort().toInt() and 0xFFFF
+                    quantized += unpacked
+                    corrections += QuantizationResult(lo, hi, add, sum)
+                }
+                Lucene102BinarizedFieldVectors(
+                    fieldNumber, e.similarity, e.dimension, e.centroid, e.centroidDp, docs, quantized, corrections,
+                )
+            }
+        }
     }
 }

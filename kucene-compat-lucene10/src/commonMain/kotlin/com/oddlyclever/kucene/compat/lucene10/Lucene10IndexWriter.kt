@@ -217,7 +217,7 @@ public data class Lucene10IndexWriterConfig(
  * Writes Lucene 10.6 indexes (`Lucene104Codec`) incrementally: buffers added documents, flushes them as
  * segments, deletes and updates by term, merges segments by size tier, and commits through
  * `pending_segments_N` and `segments_N` as Lucene does. Opening a directory that already holds an index
- * (written by Lucene 9.9 or later, or by Kucene) appends to it, and [upgrade] rewrites its older segments.
+ * (written by Lucene 9.0 or later, or by Kucene) appends to it, and [upgrade] rewrites its older segments.
  *
  * Changes become visible to readers only at [commit]. [close] without a commit discards everything since
  * the last commit, and [rollback] does so explicitly. One writer holds `write.lock` at a time.
@@ -740,18 +740,34 @@ public class Lucene10IndexWriter(
     }
 
     /**
-     * Rewrites every segment written by an older codec (Lucene 9.9 to 10.5) as a Lucene 10.6 segment, one
-     * for one, as Lucene's `IndexUpgrader` does; deleted documents are dropped on the way. Commit afterwards
-     * to make the upgrade durable.
+     * Rewrites every segment written by an older Lucene release (Lucene 9.0 to 10.5) as a Lucene 10.6 segment, as
+     * Lucene's `IndexUpgrader` does with its default `TieredMergePolicy`: several old segments merge into one, largest
+     * first, and a lone old segment is rewritten on its own; deleted documents are dropped on the way. Commit
+     * afterwards to make the upgrade durable.
+     *
+     * @throws IllegalArgumentException if an old segment's codec cannot be read and so cannot be upgraded.
      */
     public fun upgrade() {
         checkOpen()
         flush()
         writePendingUpdates()
-        for (sci in infos.segments.filter { it.info.codecName != Lucene104Codec.NAME }) {
-            require(canMerge(sci)) { "segment ${sci.info.name} uses codec ${sci.info.codecName}, which cannot be upgraded" }
-            merge(listOf(sci))
+        val old = infos.segments.filter { it.info.version != LuceneVersion.LUCENE_10_6_0 || it.info.codecName != Lucene104Codec.NAME }
+        for (sci in old) require(canMerge(sci)) { "segment ${sci.info.name} uses codec ${sci.info.codecName}, which cannot be upgraded" }
+        if (old.isEmpty()) return
+        if (old.size == 1) {
+            merge(old)
+            return
         }
+        // TieredMergePolicy.findForcedMerges with maxSegmentCount 1: every eligible segment in one merge, by size
+        // (bytes, discounted by deletes) descending, then by name.
+        val bySize = old.map { sci ->
+            val bytes = sci.sizeInBytes(dir)
+            val maxDoc = sci.info.maxDoc
+            val dels = deletedCount(sci)
+            val size = if (maxDoc <= 0) bytes else (bytes * (1.0 - dels.toDouble() / maxDoc)).toLong()
+            sci to size
+        }.sortedWith(compareByDescending<Pair<SegmentCommitInfo, Long>> { it.second }.thenBy { it.first.info.name })
+        merge(bySize.map { it.first })
     }
 
     /**
@@ -1220,6 +1236,7 @@ public class Lucene10IndexWriter(
     private fun canMerge(sci: SegmentCommitInfo): Boolean = when (sci.info.codecName) {
         in Lucene104Codec.READABLE -> true
         in Lucene104Codec.OLDER_READABLE -> true
+        in Lucene104Codec.LUCENE90_READABLE -> true
         else -> false
     }
 
@@ -1654,7 +1671,13 @@ public class Lucene10IndexWriter(
                     val compound = if (sci.info.isCompoundFile) Lucene90CompoundFormat.open(srcDir, sci.info) else null
                     try {
                         for (suffix in vectorGroups.keys) {
-                            for ((number, fv) in Lucene99FlatVectorsFormat.read(compound ?: srcDir, sci.info, suffix)) {
+                            val format = suffix.substringBeforeLast('_')
+                            val fieldVectors = if (format in com.oddlyclever.kucene.compat.lucene.Lucene9xHnswVectorsFormats.FORMAT_NAMES) {
+                                com.oddlyclever.kucene.compat.lucene.Lucene9xHnswVectorsFormats.read(compound ?: srcDir, sci.info, format, suffix).mapValues { it.value.vectors }
+                            } else {
+                                Lucene99FlatVectorsFormat.read(compound ?: srcDir, sci.info, suffix)
+                            }
+                            for ((number, fv) in fieldVectors) {
                                 val name = seg.fieldInfos.byNumber(number)!!.name
                                 val list = vectors.getOrPut(name) { ArrayList() }
                                 for (i in fv.docs.indices) {

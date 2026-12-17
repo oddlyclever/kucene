@@ -32,6 +32,70 @@ internal interface TermLookup : AutoCloseable {
     fun storeTerms(field: FieldInfo): com.oddlyclever.kucene.store.index.Terms?
 }
 
+/**
+ * [TermLookup] dispatching each field to the postings format Lucene's `PerFieldPostingsFormat` recorded for it
+ * (`PerFieldPostingsFormat.format` and `.suffix` field attributes), as Lucene reads a segment whose fields use
+ * different postings formats.
+ */
+internal class PerFieldTermLookup private constructor(private val byField: Map<String, TermLookup>, private val all: List<TermLookup>) : TermLookup {
+    override fun stats(field: String): Pair<Int, Long>? = byField[field]?.stats(field)
+
+    override fun lookup(field: FieldInfo, term: ByteArray): TermHit? = byField[field.name]?.lookup(field, term)
+
+    override fun allTerms(field: FieldInfo): List<Pair<ByteArray, TermPostings>> = byField[field.name]?.allTerms(field) ?: emptyList()
+
+    override fun storeTerms(field: FieldInfo): com.oddlyclever.kucene.store.index.Terms? = byField[field.name]?.storeTerms(field)
+
+    override fun close() {
+        for (lookup in all) lookup.close()
+    }
+
+    companion object {
+        /**
+         * Opens the postings of every indexed field of [segment], defaulting to [defaultFormat] for fields without a
+         * per-field format attribute.
+         *
+         * @throws com.oddlyclever.kucene.store.CorruptIndexException for a postings format this module cannot read.
+         */
+        fun open(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos, defaultFormat: String): PerFieldTermLookup {
+            val bySuffix = LinkedHashMap<String, TermLookup>()
+            val byField = HashMap<String, TermLookup>()
+            try {
+                for (fi in fieldInfos) {
+                    if (fi.indexOptions == com.oddlyclever.kucene.compat.lucene.IndexOptions.None) continue
+                    val format = fi.attributes["PerFieldPostingsFormat.format"] ?: defaultFormat
+                    val suffix = "${format}_${fi.attributes["PerFieldPostingsFormat.suffix"] ?: "0"}"
+                    val tmd = com.oddlyclever.kucene.compat.lucene.IndexFileNames.segmentFileName(segment.name, suffix, "tmd")
+                    if (tmd !in dir.listAll()) continue
+                    byField[fi.name] = bySuffix.getOrPut(suffix) { openFormat(dir, segment, fieldInfos, format, suffix) }
+                }
+            } catch (t: Throwable) {
+                for (lookup in bySuffix.values) runCatching { lookup.close() }
+                throw t
+            }
+            return PerFieldTermLookup(byField, bySuffix.values.toList())
+        }
+
+        private fun openFormat(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos, format: String, suffix: String): TermLookup = when (format) {
+            "Lucene90" -> BlockTree90Lookup.lucene90(dir, segment, fieldInfos, suffix)
+            "Lucene99" -> BlockTree90Lookup.lucene99(dir, segment, fieldInfos, suffix)
+            "Lucene912" -> BlockTree90Lookup.lucene100(dir, segment, fieldInfos, suffix)
+            "Lucene101" -> BlockTree90Lookup.lucene101(dir, segment, fieldInfos, suffix)
+            "Lucene103", "Lucene104" -> {
+                val layout = if (format == "Lucene103") PostingsLayout.LUCENE103 else PostingsLayout.LUCENE104
+                val postings = Lucene104PostingsReader(
+                    dir, segment, suffix,
+                    hasProx = fieldInfos.any { it.indexOptions.hasPositions },
+                    hasPayloadsOrOffsets = fieldInfos.any { it.storePayloads || it.indexOptions.hasOffsets },
+                    layout = layout,
+                )
+                BlockTree103Lookup(Lucene103BlockTreeTermsReader(dir, segment, fieldInfos, suffix, postings))
+            }
+            else -> throw com.oddlyclever.kucene.store.CorruptIndexException("Postings format $format is not supported by the Lucene 10 module")
+        }
+    }
+}
+
 /** [TermLookup] over a Lucene 10.3+ block tree. */
 internal class BlockTree103Lookup(private val reader: Lucene103BlockTreeTermsReader) : TermLookup {
     override fun stats(field: String): Pair<Int, Long>? = reader.terms(field)?.let { it.docCount to it.sumTotalTermFreq }
@@ -139,27 +203,33 @@ internal class BlockTree90Lookup(private val reader: Lucene90BlockTreeTermsReade
     override fun close() = reader.close()
 
     companion object {
-        fun lucene100(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos): BlockTree90Lookup {
-            val postings = Lucene912PostingsReader(dir, segment, fieldInfos, "Lucene912_0")
-            return BlockTree90Lookup(Lucene90BlockTreeTermsReader(dir, segment, fieldInfos, postings, "Lucene912_0"))
+        fun lucene100(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos, suffix: String = "Lucene912_0"): BlockTree90Lookup {
+            val postings = Lucene912PostingsReader(dir, segment, fieldInfos, suffix)
+            return BlockTree90Lookup(Lucene90BlockTreeTermsReader(dir, segment, fieldInfos, postings, suffix))
         }
 
         /** Lucene 9.9-9.11 (`Lucene99Codec`): the Lucene 9 block tree over Lucene 9.9 postings. */
-        fun lucene99(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos): BlockTree90Lookup {
-            val postings = LegacyLucene9PostingsReader(dir, segment, fieldInfos, "Lucene99_0", isLucene99 = true)
-            return BlockTree90Lookup(Lucene90BlockTreeTermsReader(dir, segment, fieldInfos, postings, "Lucene99_0"))
+        fun lucene99(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos, suffix: String = "Lucene99_0"): BlockTree90Lookup {
+            val postings = LegacyLucene9PostingsReader(dir, segment, fieldInfos, suffix, isLucene99 = true)
+            return BlockTree90Lookup(Lucene90BlockTreeTermsReader(dir, segment, fieldInfos, postings, suffix))
         }
 
-        fun lucene101(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos): BlockTree90Lookup {
+        /** Lucene 9.0-9.8 (`Lucene90` to `Lucene95`): the Lucene 9 block tree over Lucene 9.0 postings. */
+        fun lucene90(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos, suffix: String = "Lucene90_0"): BlockTree90Lookup {
+            val postings = LegacyLucene9PostingsReader(dir, segment, fieldInfos, suffix, isLucene99 = false)
+            return BlockTree90Lookup(Lucene90BlockTreeTermsReader(dir, segment, fieldInfos, postings, suffix))
+        }
+
+        fun lucene101(dir: Directory, segment: SegmentInfo, fieldInfos: FieldInfos, suffix: String = "Lucene101_0"): BlockTree90Lookup {
             val postings = Lucene101PostingsAdapter(
                 Lucene104PostingsReader(
-                    dir, segment, "Lucene101_0",
+                    dir, segment, suffix,
                     hasProx = fieldInfos.any { it.indexOptions.hasPositions },
                     hasPayloadsOrOffsets = fieldInfos.any { it.storePayloads || it.indexOptions.hasOffsets },
                     layout = PostingsLayout.LUCENE101,
                 ),
             )
-            return BlockTree90Lookup(Lucene90BlockTreeTermsReader(dir, segment, fieldInfos, postings, "Lucene101_0"))
+            return BlockTree90Lookup(Lucene90BlockTreeTermsReader(dir, segment, fieldInfos, postings, suffix))
         }
     }
 }

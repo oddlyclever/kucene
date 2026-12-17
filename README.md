@@ -66,7 +66,7 @@ File-system directories are available on the JVM, Android and native targets. In
 
 ## Apache Lucene® compatibility
 
-Kucene tracks Apache Lucene® **10.6.0**, and **9.12.1** for `kucene-compat-lucene9`. Every exported public class of the Lucene modules Kucene covers has a Kotlin counterpart. The exceptions are `internal.tests` and `internal.vectorization`, which Lucene exports only to its own modules. `lucene-backward-codecs` is not ported yet.
+Kucene tracks Apache Lucene® **10.6.0**, and **9.12.1** for `kucene-compat-lucene9`. Every exported public class of the Lucene modules Kucene covers has a Kotlin counterpart. The exceptions are `internal.tests` and `internal.vectorization`, which Lucene exports only to its own modules. `lucene-backward-codecs` is covered by behaviour rather than class by class: indexes from every Lucene 9.x and 10.x release open, merge and upgrade as in Lucene 10.6, Lucene 8.x indexes open read-only on request, and older ones are refused (ADR-0012, ADR-0014).
 
 ## Building
 

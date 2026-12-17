@@ -34,6 +34,10 @@ Apache Lucene. In particular:
     in kucene-analysis-opennlp (src/jvmTest/resources/org/apache/lucene/analysis/opennlp/)
     are test resources carried over from Apache Lucene's analysis/opennlp module
     (originally derived from Apache OpenNLP® under the Apache License, Version 2.0).
+  - The backward-compatibility indexes in kucene-compat-lucene10
+    (src/jvmTest/resources/lucene8/, lucene9x10x/ and lucene-ancient/) are test
+    resources carried over from Apache Lucene's backward-codecs module
+    (lucene/backward-codecs/src/test/org/apache/lucene/backward_index/).
 
 The Kucene source files derived from Apache Lucene are modified works: they were
 translated from Java to Kotlin and adapted for Kotlin Multiplatform, and do not

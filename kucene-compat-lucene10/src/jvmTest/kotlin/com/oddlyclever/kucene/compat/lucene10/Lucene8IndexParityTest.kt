@@ -24,12 +24,15 @@ import kotlin.test.assertFailsWith
  * and by Kucene; every field infos entry, stored field, term, posting, doc value, point and term vector must agree.
  */
 class Lucene8IndexParityTest {
-    private val fixtures = listOf("8.0.0", "8.4.0", "8.5.2", "8.6.0", "8.7.0", "8.11.4").flatMap { listOf("$it-cfs", "$it-nocfs") }
+    // Every Lucene 8.x backward-compatibility index Lucene 10.6 ships: plain, index-sorted, doc-values updates, empty
+    // and many-terms indexes.
+    private val fixtures = this::class.java.getResource("/lucene8")!!.let { java.io.File(it.toURI()) }
+        .list()!!.filter { it.endsWith(".zip") }.map { it.removeSuffix(".zip") }.sorted()
 
     private fun fixture(name: String): Pair<ByteArrayDirectory, ByteBuffersDirectory> {
         val kucene = ByteArrayDirectory()
         val lucene = ByteBuffersDirectory()
-        ZipInputStream(javaClass.getResourceAsStream("/lucene8/unsupported.$name.zip")!!).use { zip ->
+        ZipInputStream(javaClass.getResourceAsStream("/lucene8/$name.zip")!!).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 if (entry.isDirectory) continue
@@ -52,8 +55,48 @@ class Lucene8IndexParityTest {
 
     @Test
     fun readsEveryLucene8IndexLikeLucene() {
+        val failures = ArrayList<String>()
         for (name in fixtures) {
             val (kucene, lucene) = fixture(name)
+            try {
+                readOne(name, kucene, lucene)
+            } catch (t: Throwable) {
+                failures += "$name: ${t::class.simpleName}: ${t.message?.take(300)}"
+            }
+        }
+        assertEquals(emptyList(), failures, failures.joinToString("\n"))
+    }
+
+    /** Lucene 2.x to 7.x indexes: Lucene 10.6 refuses every one, even with the lowest minimum version it allows. */
+    @Test
+    fun refusesAncientIndexesLikeLucene() {
+        val ancient = this::class.java.getResource("/lucene-ancient")!!.let { java.io.File(it.toURI()) }.list()!!.filter { it.endsWith(".zip") }.sorted()
+        val failures = ArrayList<String>()
+        for (file in ancient) {
+            val kucene = ByteArrayDirectory()
+            val lucene = ByteBuffersDirectory()
+            ZipInputStream(javaClass.getResourceAsStream("/lucene-ancient/$file")!!).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (entry.isDirectory) continue
+                    val bytes = zip.readBytes()
+                    kucene.createOutput(entry.name).use { it.writeBytes(bytes) }
+                    lucene.createOutput(entry.name, IOContext.DEFAULT).use { it.writeBytes(bytes, 0, bytes.size) }
+                }
+            }
+            val lErr = runCatching { DirectoryReader.open(lucene).close() }.exceptionOrNull()
+            val lErr8 = runCatching { DirectoryReader.open(DirectoryReader.listCommits(lucene).last(), 8, null).close() }.exceptionOrNull()
+            val kErr = runCatching { Lucene10IndexReader.open(kucene).close() }.exceptionOrNull()
+            val kErr8 = runCatching { Lucene10IndexReader.open(kucene, 8).close() }.exceptionOrNull()
+            if ((lErr is org.apache.lucene.index.IndexFormatTooOldException) != (kErr is IndexFormatTooOldException)) failures += "$file default: Lucene $lErr, Kucene $kErr"
+            if ((lErr8 is org.apache.lucene.index.IndexFormatTooOldException) != (kErr8 is IndexFormatTooOldException)) failures += "$file min 8: Lucene $lErr8, Kucene $kErr8"
+            if (lErr == null || lErr8 == null) failures += "$file: Lucene opened it"
+        }
+        assertEquals(emptyList(), failures, failures.joinToString("\n"))
+    }
+
+    private fun readOne(name: String, kucene: ByteArrayDirectory, lucene: ByteBuffersDirectory) {
+        run {
             DirectoryReader.open(DirectoryReader.listCommits(lucene).last(), 8, null).use { lReader ->
                 Lucene10IndexReader.open(kucene, 8).use { kIndex ->
                     val kReader = kIndex.asStoreReader()

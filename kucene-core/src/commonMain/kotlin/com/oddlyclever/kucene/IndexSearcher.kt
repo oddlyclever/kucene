@@ -13,6 +13,7 @@ import com.oddlyclever.kucene.store.index.StoredValue
 import com.oddlyclever.kucene.store.index.TermsEnum
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * Evaluates Kucene [Query] trees against any [IndexReader] (whether backed by [InMemoryIndex.asReader], an
@@ -1216,16 +1217,47 @@ public class IndexSearcher(
     internal fun scoreKnn(query: Query, k: Int, filter: Query?, parentsFilter: Query? = null): Map<Int, Double> {
         val filterDocs = filter?.let { scoreQuery(it).keys }
         val parentDocs = parentsFilter?.let { scoreQuery(it).keys.sorted() }
-        val merged = ArrayList<Pair<Int, Float>>()
+        val totalMaxDoc = leaves.sumOf { it.reader.maxDoc }
+        data class LeafState(
+            val ctx: LeafReaderContext,
+            val accepted: Set<Int>?,
+            val parents: IntArray?,
+            val perLeafTopK: Int,
+            var hits: List<Pair<Int, Float>>,
+        )
+        val states = ArrayList<LeafState>(leaves.size)
         for (ctx in leaves) {
             val end = ctx.docBase + ctx.reader.maxDoc
             val accepted = filterDocs?.let { all ->
                 all.filter { it >= ctx.docBase && it < end }.map { it - ctx.docBase }.toHashSet()
             }
             val parents = parentDocs?.let { all -> all.filter { it >= ctx.docBase && it < end }.map { it - ctx.docBase }.toIntArray() }
-            for ((doc, score) in KnnSearch.searchLeaf(ctx.reader, query, accepted, parents)) merged += (ctx.docBase + doc) to score
+            val perLeafTopK = if (parents == null && leaves.size > 1 && totalMaxDoc > 0) {
+                val p = ctx.reader.maxDoc.toDouble() / totalMaxDoc.toDouble()
+                maxOf(1, (k * p + 16.0 * sqrt(k * p * (1.0 - p))).toInt())
+            } else {
+                k
+            }
+            val hits = KnnSearch.searchLeaf(ctx.reader, query, accepted, parents, perLeafTopK)
+            states += LeafState(ctx, accepted, parents, perLeafTopK, hits)
         }
-        val top = merged.sortedWith(compareByDescending<Pair<Int, Float>> { it.second }.thenBy { it.first }).take(k)
+        val comparator = compareByDescending<Pair<Int, Float>> { it.second }.thenBy { it.first }
+        if (parentsFilter == null && leaves.size > 1) {
+            val phase1 = ArrayList<Pair<Int, Float>>()
+            for (s in states) for ((doc, score) in s.hits) phase1 += (s.ctx.docBase + doc) to score
+            val topPhase1 = phase1.sortedWith(comparator).take(k)
+            if (topPhase1.isNotEmpty()) {
+                val minTopKScore = topPhase1.last().second
+                for (s in states) {
+                    if (s.perLeafTopK < k && s.hits.isNotEmpty() && s.hits.last().second >= minTopKScore) {
+                        s.hits = KnnSearch.searchLeaf(s.ctx.reader, query, s.accepted, s.parents, k)
+                    }
+                }
+            }
+        }
+        val merged = ArrayList<Pair<Int, Float>>()
+        for (s in states) for ((doc, score) in s.hits) merged += (s.ctx.docBase + doc) to score
+        val top = merged.sortedWith(comparator).take(k)
         return LinkedHashMap<Int, Double>().apply { for ((doc, score) in top) put(doc, score.toDouble()) }
     }
 

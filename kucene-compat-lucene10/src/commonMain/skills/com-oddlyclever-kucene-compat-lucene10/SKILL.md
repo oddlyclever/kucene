@@ -7,9 +7,12 @@ description: >-
   open: add, update and delete documents, commit, merge segments, index
   sorting, facets and taxonomy, and vectors. Use instead of running a JVM
   Lucene just to read or produce index files, for example to ship a prebuilt
-  search index inside a mobile or web app. Reads segments from every Lucene
-  10.x release, appends to indexes written by Lucene 9.9 or later, and reads
-  Lucene 8.x indexes read-only, as Lucene 10.6's backward codecs do.
+  search index inside a mobile or web app. Reads, appends to, merges and
+  upgrades indexes written by every Lucene 9.x and 10.x release (including
+  quantized KNN vector scoring for `Lucene99HnswScalarQuantizedVectorsFormat`,
+  `Lucene102HnswBinaryQuantizedVectorsFormat`, and
+  `Lucene104HnswScalarQuantizedVectorsFormat`), and reads Lucene 8.x indexes
+  read-only, as Lucene 10.6's backward codecs do.
 license: Apache-2.0
 metadata:
   version: "0.0.1-SNAPSHOT"
