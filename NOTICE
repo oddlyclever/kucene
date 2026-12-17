@@ -86,6 +86,36 @@ that these notices refer to are reproduced in LICENSE-THIRD-PARTY.
   - Word-break and character-class tables in kucene-analysis are derived from
     Unicode data such as the Unicode Character Database.
     See https://www.unicode.org/copyright.html
+  - The normalization tables in kucene-analysis-icu are generated from ICU 77's
+    normalization data files (nfc.txt, nfkc.txt, nfkc_cf.txt, nfkc_scf.txt),
+    Copyright Unicode, Inc. and others, and from the UTR #30 character folding
+    files Apache Lucene ships in lucene/analysis/icu/src/data/utr30/, which
+    originate in the draft of Unicode Technical Report #30 and are Copyright
+    Unicode, Inc. The source files are kept, unmodified and with their
+    notices, in kucene-analysis-icu/src/jvmTest/resources/icu-data/.
+  - kucene-analysis-icu-dictionaries carries ICU 77's word dictionaries
+    (thaidict, laodict, khmerdict, burmesedict, cjdict), Copyright Unicode,
+    Inc. and others, encoded from the files in ICU4J 77.1.
+  - The script and segmentation tables in kucene-analysis-icu are generated
+    from the Unicode Character Database 16.0.0 (Scripts.txt and
+    ScriptExtensions.txt, kept in the same directory), Copyright Unicode, Inc.
+    See https://www.unicode.org/copyright.html
+  - kucene-analysis-icu-collation carries ICU 77's collation data (the root
+    collation coll/ucadata.icu, and the %%CollationBin tailoring binaries and
+    Sequence rule strings of the coll/ locale bundles), Copyright Unicode, Inc.
+    and others, encoded from the files in ICU4J 77.1. The collation code in
+    kucene-analysis-icu is ported from ICU4J 77.1's com.ibm.icu.impl.coll, its
+    CharsTrieBuilder, StringTrieBuilder and CanonicalIterator, Copyright
+    Unicode, Inc. and others, under the Unicode License v3, and its canonical
+    start-set table is generated from ICU4J 77.1's normalization data.
+  - kucene-analysis-icu-translit carries ICU 77's transliteration rule and
+    alias bundles (translit/root.res) and compressed Unicode Character Database
+    16.0.0 character names, and kucene-analysis-icu carries compressed UCD
+    16.0.0 property and case-mapping tables, Copyright Unicode, Inc. and
+    others, derived from ICU4J 77.1 under the Unicode License v3. The
+    transliteration engine in kucene-analysis-icu follows ICU4J 77.1's
+    com.ibm.icu.text.Transliterator architecture, Copyright Unicode, Inc. and
+    others, under the Unicode License v3.
 
 --------------------------------------------------------------------------------
 Porter stemming algorithm

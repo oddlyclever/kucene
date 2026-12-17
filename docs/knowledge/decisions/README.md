@@ -16,3 +16,4 @@ One hard-to-reverse choice per record, with the forces behind it and the alterna
 | [ADR-0010](ADR-0010-opennlp-analysis-architecture.md) | Pure-Kotlin OpenNLP model inference and pipeline architecture for kucene-analysis-opennlp | accepted |
 | [ADR-0011](ADR-0011-near-real-time-replication.md) | Near-real-time replication in kucene-replicator | accepted |
 | [ADR-0012](ADR-0012-read-lucene-8-indexes.md) | Read Lucene 8.x indexes in kucene-compat-lucene10 | accepted |
+| [ADR-0013](ADR-0013-icu-analysis-on-unicode-16-data.md) | ICU analysis on Kucene's own Unicode 16 data | accepted |
