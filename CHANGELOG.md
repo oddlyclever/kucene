@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- **Breaking:** `Lucene10IndexWriter` merges as Lucene's `IndexWriter` does: Lucene 10.6's `TieredMergePolicy` is ported and is the default `mergePolicy`, segments are sized in bytes after deletes, small segments merge on commit, a merged segment takes the place of the first segment it replaces, and whether it is a compound file is decided by the policy after it is written. `TieredSegmentMergePolicy` and the `segmentsPerTier`, `maxMergeAtOnce` and `floorSegmentDocs` config parameters are gone: configure `TieredMergePolicy` instead (ADR-0015).
+- `MergePolicy` gains Lucene's `MergeContext` overloads, `useCompoundFile(infos, mergedInfo, mergeContext)`, `size` and `isMerged`; the taxonomy writer uses `LogByteSizeMergePolicy`, as Lucene's `DirectoryTaxonomyWriter` does, and `IndexRearranger` writes with `NoMergePolicy`, as Lucene's does.
 - **Breaking:** `LiveIndexWriterConfig.getMergedSegmentWarmer` / `setMergedSegmentWarmer` take Lucene's `IndexWriter.IndexReaderWarmer` (a `SimpleMergedSegmentWarmer` still converts), and the writer now calls it on every merged segment before swapping it in.
 - A merge moves the writer's near-real-time version on, so `openReader` returns a new version after one.
 - **Breaking:** `IndexReader.close()` is final and releases the opener's reference, as in Lucene; readers override `doClose()` instead. `MultiReader` and `ParallelCompositeReader` hold a reference to sub-readers they don't own.

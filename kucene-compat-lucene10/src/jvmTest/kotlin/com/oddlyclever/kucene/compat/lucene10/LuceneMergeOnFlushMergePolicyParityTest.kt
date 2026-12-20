@@ -26,7 +26,7 @@ class LuceneMergeOnFlushMergePolicyParityTest {
         val lRoot = createTempDirectory("lucene-moflush")
         try {
             val kDir = openFileSystemDirectory(kRoot.toString())
-            val kPolicy = MergeOnFlushMergePolicy(TieredSegmentMergePolicy()).apply {
+            val kPolicy = MergeOnFlushMergePolicy(TieredMergePolicy()).apply {
                 setSmallSegmentThresholdMB(100.0)
             }
             Lucene10IndexWriter(

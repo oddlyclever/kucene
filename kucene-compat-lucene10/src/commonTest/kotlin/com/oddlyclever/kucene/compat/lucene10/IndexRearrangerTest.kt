@@ -24,8 +24,9 @@ class IndexRearrangerTest {
     )
 
     private fun buildOrdSampleIndex(dir: ByteArrayDirectory) {
-        // Mirrors Apache Lucene's TestIndexRearranger: 3 segments of 2 docs each, odd ords deleted.
-        Lucene10IndexWriter(dir, ordConfig()).use { w ->
+        // Mirrors Apache Lucene's TestIndexRearranger: 3 segments of 2 docs each, odd ords deleted. No merges, or
+        // TieredMergePolicy would merge the half-deleted segments away.
+        Lucene10IndexWriter(dir, ordConfig().copy(mergePolicy = NoMergePolicy.INSTANCE)).use { w ->
             for (i in 0 until 6) {
                 val fields = ArrayList<IndexableField>()
                 fields += IndexableField.DocValue.numeric("ord", i.toLong())
@@ -183,7 +184,7 @@ class IndexRearrangerTest {
 
         // Shape index: 3 segments with specific key sets and deletes in seg0 & seg2.
         val shapeDir = ByteArrayDirectory()
-        Lucene10IndexWriter(shapeDir).use { w ->
+        Lucene10IndexWriter(shapeDir, Lucene10IndexWriterConfig(mergePolicy = NoMergePolicy.INSTANCE)).use { w ->
             addDoc(w, "doc-a", "search")
             addDoc(w, "doc-b", "search")
             w.commit()
@@ -273,7 +274,7 @@ class IndexRearrangerTest {
             BinaryDocValueSelector("pk", listOf("k$i".encodeToByteArray()))
         }
         val output = ByteArrayDirectory()
-        // Default segmentsPerTier is 10; 12 segments must all remain distinct.
+        // The rearranger never merges, so 12 selectors give 12 segments.
         IndexRearranger(input, output, Lucene10IndexWriterConfig(), selectors).execute()
 
         Lucene10IndexReader.open(output).use { reader ->

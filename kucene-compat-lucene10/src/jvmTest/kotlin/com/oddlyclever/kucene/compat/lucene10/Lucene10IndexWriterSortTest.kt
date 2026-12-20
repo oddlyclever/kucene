@@ -58,7 +58,7 @@ class Lucene10IndexWriterSortTest {
             IndexSortField.Basic("price", SortType.Long, reverse = true),
             IndexSortField.Basic("cat", SortType.String, missing = SortMissingValue.StringLast),
         )
-        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 40, segmentsPerTier = 2, floorSegmentDocs = 40, indexSort = sort)).use { w ->
+        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 40, indexSort = sort, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()))).use { w ->
             for (i in 0 until 400) w.addDocument(Lucene10Document(buildList {
                 add(IndexableField.Indexed.keyword("id", "$i"))
                 add(IndexableField.Stored("price", StoredValue.LongValue((i * 37L) % 50)))

@@ -111,7 +111,7 @@ class LuceneFloat16VectorParityTest {
         val kDir = ByteArrayDirectory()
         val luceneDir = ByteBuffersDirectory()
 
-        Lucene10IndexWriter(kDir, Lucene10IndexWriterConfig(maxBufferedDocs = 30, segmentsPerTier = 2)).use { kw ->
+        Lucene10IndexWriter(kDir, Lucene10IndexWriterConfig(maxBufferedDocs = 30, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()))).use { kw ->
             IndexWriter(luceneDir, IndexWriterConfig().setMaxBufferedDocs(50)).use { lw ->
                 var idx = 0
                 for (p in 0 until 40) {
@@ -264,7 +264,7 @@ class LuceneFloat16VectorParityTest {
         val v2 = Float16.fromFloatArray(floatArrayOf(0f, 1f, 0f, 0f))
         val v3 = Float16.fromFloatArray(floatArrayOf(0f, 0f, 1f, 0f))
 
-        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 2, segmentsPerTier = 2, indexSort = sort)).use { w ->
+        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 2, indexSort = sort, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()))).use { w ->
             w.addDocument(
                 Lucene10Document(
                     listOf(

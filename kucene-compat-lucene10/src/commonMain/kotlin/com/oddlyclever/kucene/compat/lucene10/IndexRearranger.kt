@@ -54,7 +54,8 @@ public open class IndexRearranger(
     }
 
     private fun createRearrangedIndex() {
-        Lucene10IndexWriter(output, config).use { writer ->
+        // As Lucene's IndexRearranger: no merges, so each output segment keeps its selected documents.
+        Lucene10IndexWriter(output, config.copy(mergePolicy = NoMergePolicy.INSTANCE)).use { writer ->
             writer.disableAutoMerges = true
             Lucene10IndexReader.open(input).use { reader ->
                 val inputSegments = ArrayList<Pair<Int, Lucene10LeafReader>>(reader.segments.size)
@@ -109,7 +110,8 @@ public open class IndexRearranger(
 
     private fun applyDeletes() {
         val selector = deletedDocsSelector ?: return
-        Lucene10IndexWriter(output, config).use { writer ->
+        // As Lucene's IndexRearranger: no merges, so each output segment keeps its selected documents.
+        Lucene10IndexWriter(output, config.copy(mergePolicy = NoMergePolicy.INSTANCE)).use { writer ->
             writer.disableAutoMerges = true
             val deletesPerSegment = writer.openReader().use { reader ->
                 reader.segments.map { seg ->

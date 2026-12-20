@@ -275,9 +275,7 @@ class LuceneTermVectorsMergeTest {
             kDir,
             Lucene10IndexWriterConfig(
                 maxBufferedDocs = 50,
-                segmentsPerTier = 2,
-                maxMergeAtOnce = 2,
-                floorSegmentDocs = 5,
+                mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()).setMaxMergeAtOnce(2),
             ),
         ).use { w ->
             val beforeSegments = w.segmentCount

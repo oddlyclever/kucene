@@ -58,7 +58,7 @@ class KnnByteVectorParityTest {
 
     private fun kuceneIndex(): ByteArrayDirectory {
         val dir = ByteArrayDirectory()
-        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 300, segmentsPerTier = 2)).use { w ->
+        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 300, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()))).use { w ->
             for ((i, v) in vectors.withIndex()) w.addDocument(Lucene10Document(listOf(
                 IndexableField.Indexed.keyword("id", "$i"),
                 IndexableField.Stored("id", StoredValue.Text("$i")),

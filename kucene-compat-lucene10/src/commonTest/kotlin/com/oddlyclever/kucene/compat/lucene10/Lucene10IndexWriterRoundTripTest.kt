@@ -19,7 +19,7 @@ class Lucene10IndexWriterRoundTripTest {
     @Test
     fun writesMergesDeletesAndReopens() {
         val dir = ByteArrayDirectory()
-        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 20, segmentsPerTier = 2, floorSegmentDocs = 20)).use { w ->
+        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 20, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()))).use { w ->
             for (i in 0 until 300) w.addDocument(doc(i))
             for (i in 0 until 300 step 10) w.deleteDocuments(Term("id", "$i"))
             w.commit()
@@ -38,8 +38,9 @@ class Lucene10IndexWriterRoundTripTest {
             assertEquals(ids.map { it.toLong() }, rank.values.toList())
         }
         val segment = com.oddlyclever.kucene.compat.lucene.SegmentInfos.readLatestCommit(dir, Lucene104Codec.segmentInfoReader).segments.single().info
-        val cfs = com.oddlyclever.kucene.compat.lucene.Lucene90CompoundFormat.open(dir, segment)
-        cfs.use {
+        // TieredMergePolicy, like Lucene's, leaves a merged segment above 10% of the index out of a compound file.
+        kotlin.test.assertFalse(segment.isCompoundFile)
+        dir.let {
             val graph = com.oddlyclever.kucene.compat.lucene.Lucene99HnswVectorsFormat.read(it, segment, Lucene104Codec.VECTORS_SUFFIX).values.single()!!
             assertEquals(270, graph.nodesByLevel[0].size)
             kotlin.test.assertTrue(graph.neighbors[0].all { n -> n.isNotEmpty() })

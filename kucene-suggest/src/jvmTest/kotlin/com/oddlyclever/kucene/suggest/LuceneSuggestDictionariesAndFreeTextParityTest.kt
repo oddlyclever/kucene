@@ -85,7 +85,7 @@ class LuceneSuggestDictionariesAndFreeTextParityTest {
         }
 
         val kuceneDir = ByteArrayDirectory()
-        Lucene10IndexWriter(kuceneDir, Lucene10IndexWriterConfig(maxBufferedDocs = 2)).use { w ->
+        Lucene10IndexWriter(kuceneDir, Lucene10IndexWriterConfig(maxBufferedDocs = 2, mergePolicy = com.oddlyclever.kucene.compat.lucene10.NoMergePolicy.INSTANCE)).use { w ->
             for (i in docs.indices) {
                 val (id, text, weight) = docs[i]
                 val toks = StandardAnalyzer.tokenize("body", text).map {

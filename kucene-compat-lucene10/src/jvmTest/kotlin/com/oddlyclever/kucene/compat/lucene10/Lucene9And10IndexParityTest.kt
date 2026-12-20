@@ -59,9 +59,9 @@ class Lucene9And10IndexParityTest {
     }
 
     /**
-     * Force-merging every 9.x and 10.0-10.5 index into one Lucene 10.6 segment gives the same index in Kucene as in
-     * Lucene, and Lucene opens Kucene's result. Both merge with `LogDocMergePolicy`, which keeps segments in index
-     * order so doc ids line up; a single old segment, which Lucene rewrites, Kucene rewrites with `upgrade()`.
+     * Force-merging every 9.x and 10.0-10.5 index into one Lucene 10.6 segment, with both writers' default merge policy
+     * (`TieredMergePolicy`), gives the same index in Kucene as in Lucene, doc ids included, and Lucene opens Kucene's
+     * result.
      */
     @Test
     fun mergesEveryLucene9And10IndexLikeLucene() {
@@ -77,14 +77,12 @@ class Lucene9And10IndexParityTest {
                 }
                 val lConfig = org.apache.lucene.index.IndexWriterConfig(null)
                 if (parentField != null) lConfig.setParentField(parentField)
-                lConfig.setMergePolicy(org.apache.lucene.index.LogDocMergePolicy())
                 org.apache.lucene.index.IndexWriter(lucene, lConfig).use { it.forceMerge(1) }
                 val luceneCodecs = DirectoryReader.open(lucene).use { r ->
                     r.leaves().map { (it.reader() as org.apache.lucene.index.SegmentReader).segmentInfo.info.codec.name }
                 }
-                Lucene10IndexWriter(kucene, Lucene10IndexWriterConfig(parentField = parentField, mergePolicy = LogDocMergePolicy())).use { w ->
+                Lucene10IndexWriter(kucene, Lucene10IndexWriterConfig(parentField = parentField)).use { w ->
                     w.forceMerge(1)
-                    if (luceneCodecs.all { it == "Lucene104" }) w.upgrade()
                     w.commit()
                 }
                 val copy = ByteBuffersDirectory()

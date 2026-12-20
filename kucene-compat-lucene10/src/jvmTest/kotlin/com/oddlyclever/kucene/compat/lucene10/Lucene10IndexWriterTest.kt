@@ -92,7 +92,7 @@ class Lucene10IndexWriterTest {
         val dir = ByteArrayDirectory()
         val expected = HashSet<Int>()
         val updated = HashSet<Int>()
-        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 100, segmentsPerTier = 3, floorSegmentDocs = 100)).use { w ->
+        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 100, mergePolicy = TieredMergePolicy().setSegmentsPerTier(3.toDouble()))).use { w ->
             for (i in 0 until 2500) {
                 w.addDocument(doc(i))
                 expected += i
@@ -183,7 +183,7 @@ class Lucene10IndexWriterTest {
         val random = kotlin.random.Random(5)
         val vectors = List(5000) { FloatArray(16) { random.nextFloat() } }
         val dir = ByteArrayDirectory()
-        val config = if (merged) Lucene10IndexWriterConfig(maxBufferedDocs = 400, segmentsPerTier = 3, floorSegmentDocs = 400) else Lucene10IndexWriterConfig(maxBufferedDocs = 10_000)
+        val config = if (merged) Lucene10IndexWriterConfig(maxBufferedDocs = 400, mergePolicy = TieredMergePolicy().setSegmentsPerTier(3.toDouble())) else Lucene10IndexWriterConfig(maxBufferedDocs = 10_000)
         Lucene10IndexWriter(dir, config).use { w ->
             for ((i, v) in vectors.withIndex()) w.addDocument(Lucene10Document(listOf(
                 IndexableField.Stored("id", StoredValue.IntValue(i)),

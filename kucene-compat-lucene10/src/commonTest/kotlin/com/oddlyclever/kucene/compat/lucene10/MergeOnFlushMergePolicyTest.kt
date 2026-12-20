@@ -14,7 +14,7 @@ class MergeOnFlushMergePolicyTest {
     @Test
     fun mergesSmallSegmentsOnCommitAndSkipsLargeSegments() {
         val dir = ByteArrayDirectory()
-        val policy = MergeOnFlushMergePolicy(TieredSegmentMergePolicy(), dir)
+        val policy = MergeOnFlushMergePolicy(TieredMergePolicy(), dir)
         assertEquals(100.0, policy.getSmallSegmentThresholdMB(), 1e-6)
         assertFailsWith<IllegalArgumentException> { policy.setSmallSegmentThresholdMB(-1.0) }
         assertFailsWith<IllegalArgumentException> { policy.setSmallSegmentThresholdMB(Double.NaN) }

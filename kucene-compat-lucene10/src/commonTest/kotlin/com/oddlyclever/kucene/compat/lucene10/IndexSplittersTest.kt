@@ -19,7 +19,7 @@ class IndexSplittersTest {
         // Two segments so IndexSplitter can list/split/remove segments cleanly, plus 1 deleted doc.
         Lucene10IndexWriter(
             dir,
-            Lucene10IndexWriterConfig(segmentsPerTier = 10, maxMergeAtOnce = 10),
+            Lucene10IndexWriterConfig(mergePolicy = TieredMergePolicy().setSegmentsPerTier(10.toDouble()).setMaxMergeAtOnce(10)),
         ).use { w ->
             fun add(id: String, num: Int, v: FloatArray) {
                 w.addDocument(

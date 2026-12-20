@@ -29,8 +29,6 @@ class BPReorderingMergePolicyTest {
         )
         val config = Lucene10IndexWriterConfig(
             maxBufferedDocs = docsPerSegment,
-            segmentsPerTier = 10,
-            maxMergeAtOnce = 10,
             indexSort = indexSort,
             mergePolicy = mergePolicy,
         )
@@ -90,7 +88,7 @@ class BPReorderingMergePolicyTest {
     @Test
     fun validatesConfigurationThresholds() {
         val policy = BPReorderingMergePolicy(
-            delegate = TieredSegmentMergePolicy(),
+            delegate = TieredMergePolicy(),
             reorderer = BPIndexReorderer(),
         )
         assertFailsWith<IllegalArgumentException> { policy.setMinNaturalMergeNumDocs(0) }
@@ -114,7 +112,7 @@ class BPReorderingMergePolicyTest {
             setMaxIters(20)
         }
         val highThresholdPolicy = BPReorderingMergePolicy(
-            delegate = TieredSegmentMergePolicy(segmentsPerTier = 2, maxMergeAtOnce = 4, floorSegmentDocs = 10),
+            delegate = TieredMergePolicy().setSegmentsPerTier(2.0).setMaxMergeAtOnce(4),
             reorderer = reorderer,
         ).apply {
             setMinNaturalMergeNumDocs(100)
@@ -123,9 +121,6 @@ class BPReorderingMergePolicyTest {
             naturalSkippedDir,
             Lucene10IndexWriterConfig(
                 maxBufferedDocs = 16,
-                segmentsPerTier = 2,
-                maxMergeAtOnce = 4,
-                floorSegmentDocs = 10,
                 mergePolicy = highThresholdPolicy,
             ),
         ).use { writer ->
@@ -150,7 +145,7 @@ class BPReorderingMergePolicyTest {
         // Force merge ignores minNaturalMergeNumDocs (even Int.MAX_VALUE) and reorders.
         val forcedDir = ByteArrayDirectory()
         val forcedPolicy = BPReorderingMergePolicy(
-            delegate = TieredSegmentMergePolicy(),
+            delegate = TieredMergePolicy(),
             reorderer = BPIndexReorderer().apply {
                 setMinDocFreq(2)
                 setMinPartitionSize(4)
@@ -170,7 +165,7 @@ class BPReorderingMergePolicyTest {
 
         // Baseline non-reordered index has higher sum of log gaps than BP-reordered index.
         val baselineDir = ByteArrayDirectory()
-        writeTwoSegmentClusteredIndex(baselineDir, 32, TieredSegmentMergePolicy()).use { writer ->
+        writeTwoSegmentClusteredIndex(baselineDir, 32, TieredMergePolicy()).use { writer ->
             writer.forceMerge(1)
             writer.commit()
         }
@@ -181,7 +176,7 @@ class BPReorderingMergePolicyTest {
     fun skipsReorderingCleanlyOnLowRamBudgetOrIndexSort() {
         val lowRamDir = ByteArrayDirectory()
         val lowRamPolicy = BPReorderingMergePolicy(
-            delegate = TieredSegmentMergePolicy(),
+            delegate = TieredMergePolicy(),
             reorderer = BPIndexReorderer().apply {
                 setMinDocFreq(1)
                 setMinPartitionSize(4)
@@ -200,7 +195,7 @@ class BPReorderingMergePolicyTest {
         val sortedDir = ByteArrayDirectory()
         val indexSort = listOf(IndexSortField.Basic("sort_id", SortType.Long, reverse = false, SortMissingValue.LongValue(0L)))
         val sortedPolicy = BPReorderingMergePolicy(
-            delegate = TieredSegmentMergePolicy(),
+            delegate = TieredMergePolicy(),
             reorderer = BPIndexReorderer().apply {
                 setMinDocFreq(1)
                 setMinPartitionSize(4)

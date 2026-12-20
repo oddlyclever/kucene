@@ -24,7 +24,7 @@ Lucene ships the evidence: `lucene/backward-codecs/src/test/org/apache/lucene/ba
 
 - The README's claim of class-by-class coverage has a documented exception: backward codecs are covered by these tests rather than by same-named classes.
 - Indexes written with Lucene's test-only `Asserting` codec (some 10.4+ int7 HNSW samples) are refused, as Lucene 10.6 without its test framework refuses them.
-- Merge order outside upgrades still follows Kucene's built-in policy unless a `MergePolicy` is configured; the merge tests pin both sides to `LogDocMergePolicy`.
+- Merges outside upgrades use the writer's default `TieredMergePolicy`, Lucene's own since ADR-0015, so the force-merge tests run both writers with their defaults.
 
 ## Alternatives rejected
 

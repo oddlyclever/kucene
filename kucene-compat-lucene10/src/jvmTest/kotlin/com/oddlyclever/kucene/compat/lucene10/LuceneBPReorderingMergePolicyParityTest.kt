@@ -43,7 +43,7 @@ class LuceneBPReorderingMergePolicyParityTest {
             // Build 2-segment index and forceMerge(1) in Kucene with BPReorderingMergePolicy.
             val kDir = openFileSystemDirectory(kRoot.toString())
             val kPolicy = BPReorderingMergePolicy(
-                delegate = TieredSegmentMergePolicy(),
+                delegate = TieredMergePolicy(),
                 reorderer = BPIndexReorderer().apply {
                     setMinDocFreq(2)
                     setMinPartitionSize(4)

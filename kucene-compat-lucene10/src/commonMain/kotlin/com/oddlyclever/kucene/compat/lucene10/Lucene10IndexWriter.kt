@@ -173,9 +173,6 @@ public class Term(public val field: String, public val bytes: ByteArray) {
  * Settings for a [Lucene10IndexWriter].
  *
  * @property maxBufferedDocs documents held in memory before they are flushed as a segment.
- * @property segmentsPerTier how many similar-sized segments may accumulate before they are merged.
- * @property maxMergeAtOnce the most segments one merge combines.
- * @property floorSegmentDocs segments smaller than this count as this size when grouping by size.
  * @property useCompoundFile whether new segments pack their files into `.cfs`/`.cfe`.
  * @property hnswMaxConn the HNSW `M` vector fields' graphs are built with.
  * @property hnswBeamWidth the HNSW beam width (efConstruction) vector fields' graphs are built with.
@@ -185,29 +182,24 @@ public class Term(public val field: String, public val bytes: ByteArray) {
  * @property softDeletesField the numeric doc-values field that marks a document soft-deleted, as Lucene's
  * `IndexWriterConfig.setSoftDeletesField`; [Lucene10IndexWriter.softUpdateDocument] sets it on the documents
  * it replaces. Merges drop soft-deleted documents.
- * @property mergePolicy optional custom [MergePolicy] (such as [BPReorderingMergePolicy]) controlling
- * segment merge selection and optional document reordering during merges.
+ * @property mergePolicy the [MergePolicy] choosing which segments merge, and when merged segments use compound
+ * files; [TieredMergePolicy] by default, as Lucene's `IndexWriterConfig`, so merges match Lucene's for the same
+ * segments. Wrap it (for example in [BPReorderingMergePolicy]) to reorder documents during merges.
  */
 public data class Lucene10IndexWriterConfig(
     public val maxBufferedDocs: Int = 1_000,
-    public val segmentsPerTier: Int = 10,
-    public val maxMergeAtOnce: Int = 10,
-    public val floorSegmentDocs: Int = 1_000,
     public val useCompoundFile: Boolean = true,
     public val hnswMaxConn: Int = HnswGraphBuilder.DEFAULT_MAX_CONN,
     public val hnswBeamWidth: Int = HnswGraphBuilder.DEFAULT_BEAM_WIDTH,
     public val indexSort: List<IndexSortField>? = null,
     public val softDeletesField: String? = null,
-    public val mergePolicy: MergePolicy? = null,
+    public val mergePolicy: MergePolicy = TieredMergePolicy(),
     public val indexCreatedVersionMajor: Int = 10,
     public val parentField: String? = null,
     public val maxDocValuesOverlays: Int = 0,
 ) {
     init {
         require(maxBufferedDocs >= 1) { "maxBufferedDocs must be >= 1" }
-        require(segmentsPerTier >= 2) { "segmentsPerTier must be >= 2" }
-        require(maxMergeAtOnce >= 2) { "maxMergeAtOnce must be >= 2" }
-        require(floorSegmentDocs >= 1) { "floorSegmentDocs must be >= 1" }
         require(indexCreatedVersionMajor >= 7) { "indexCreatedVersionMajor must be >= 7" }
         require(maxDocValuesOverlays >= 0) { "maxDocValuesOverlays must be >= 0" }
     }
@@ -648,52 +640,57 @@ public class Lucene10IndexWriter(
         maybeMerge()
     }
 
-    /** Runs merges until no size tier holds more than [Lucene10IndexWriterConfig.segmentsPerTier] segments. */
+    /**
+     * Runs the natural merges the merge policy asks for, every merge of each specification in order, until it asks
+     * for none, as Lucene's `IndexWriter.maybeMerge` does with a serial merge scheduler.
+     */
     public fun maybeMerge() {
         if (disableAutoMerges) return
         writePendingUpdates()
-        val policy = config.mergePolicy
-        if (policy != null) {
-            while (true) {
-                val mergeable = infos.segments.filter { canMerge(it) }
-                val mergeableInfos = mergeableSegmentInfos(mergeable)
-                val spec = policy.findMerges(MergeTrigger.EXPLICIT, mergeableInfos)
-                val nextMerge = spec?.merges?.firstOrNull() ?: return
-                if (nextMerge.segments.size < 2 && nextMerge.segments.all { deletedCount(it) == 0 }) return
-                val active = resolveActiveSegments(nextMerge.segments)
-                if (active.isEmpty()) return
-                merge(active, oneMerge = nextMerge)
-            }
-        }
-        while (true) {
-            val merge = findMerge() ?: return
-            merge(merge)
-        }
+        runMerges { infos, ctx -> config.mergePolicy.findMerges(MergeTrigger.EXPLICIT, infos, ctx) }
     }
 
     /**
-     * Merges segments selected by `findForcedDeletesMerges` (or any segment with deletions when no
-     * custom policy is configured) to reclaim deleted documents.
+     * Runs the merges the merge policy's `findForcedDeletesMerges` asks for, to reclaim deleted documents, as
+     * Lucene's `IndexWriter.forceMergeDeletes`.
      */
     public fun forceMergeDeletes() {
         checkOpen()
         flush()
         writePendingUpdates()
-        val policy = config.mergePolicy
-        if (policy != null) {
-            while (true) {
-                val mergeable = infos.segments.filter { canMerge(it) }
-                val mergeableInfos = mergeableSegmentInfos(mergeable)
-                val spec = policy.findForcedDeletesMerges(mergeableInfos)
-                val nextMerge = spec?.merges?.firstOrNull() ?: return
-                val active = resolveActiveSegments(nextMerge.segments)
-                if (active.isEmpty()) return
-                merge(active, oneMerge = nextMerge)
+        runMerges { infos, ctx -> config.mergePolicy.findForcedDeletesMerges(infos, ctx) }
+    }
+
+    /** The writer's view for merge policies: deletes to reclaim and on-disk sizes of its segments. */
+    private val mergeContext: MergePolicy.MergeContext = object : MergePolicy.MergeContext {
+        override fun numDeletedDocs(info: SegmentCommitInfo): Int = deletedCount(info)
+
+        override fun numDeletesToMerge(info: SegmentCommitInfo): Int = deletedCount(info)
+
+        override fun getInfoStream(): com.oddlyclever.kucene.store.InfoStream = com.oddlyclever.kucene.store.InfoStream.NO_OUTPUT
+
+        override fun getMergingSegments(): Set<SegmentCommitInfo> = emptySet()
+
+        override fun sizeInBytes(info: SegmentCommitInfo): Long = info.sizeInBytes(dir)
+    }
+
+    /**
+     * Asks [find] for merges over the mergeable segments and runs every merge it returns, in order, then asks again,
+     * until it returns none. Merges whose segments are gone, or that would rewrite one segment with nothing to
+     * reclaim, are skipped.
+     */
+    private fun runMerges(find: (SegmentInfos, MergePolicy.MergeContext) -> MergePolicy.MergeSpecification?) {
+        while (true) {
+            val mergeable = infos.segments.filter { canMerge(it) }
+            val spec = find(mergeableSegmentInfos(mergeable), mergeContext) ?: return
+            var ran = false
+            for (oneMerge in spec.merges) {
+                val active = resolveActiveSegments(oneMerge.segments)
+                if (active.isEmpty() || active.size != oneMerge.segments.size) continue
+                merge(active, oneMerge = oneMerge)
+                ran = true
             }
-        }
-        val withDeletes = infos.segments.filter { canMerge(it) && deletedCount(it) > 0 }
-        if (withDeletes.isNotEmpty()) {
-            merge(withDeletes)
+            if (!ran) return
         }
     }
 
@@ -703,39 +700,38 @@ public class Lucene10IndexWriter(
         deleteUnreferenced()
     }
 
-    /** Merges segments until at most [maxNumSegments] remain (counting only those that can be merged). */
+    /**
+     * Merges segments until at most [maxNumSegments] remain (counting only those that can be merged), as Lucene's
+     * `IndexWriter.forceMerge`: the merge policy's `findForcedMerges` sees the segments present when it was called as
+     * originals and the segments it produced as merged, and every merge of each specification runs in order.
+     */
     public fun forceMerge(maxNumSegments: Int = 1) {
         require(maxNumSegments >= 1) { "maxNumSegments must be >= 1" }
         flush()
         writePendingUpdates()
-        val policy = config.mergePolicy
-        if (policy != null) {
-            while (true) {
-                val mergeable = infos.segments.filter { canMerge(it) }
-                val mergeableInfos = mergeableSegmentInfos(mergeable)
-                val segmentsToMerge = mergeableInfos.segments.associateWith { true }
-                val spec = policy.findForcedMerges(mergeableInfos, maxNumSegments, segmentsToMerge)
-                val nextMerge = spec?.merges?.firstOrNull()
-                if (nextMerge != null) {
-                    val active = resolveActiveSegments(nextMerge.segments)
-                    if (active.isEmpty()) return
-                    merge(active, oneMerge = nextMerge)
-                } else {
-                    if (maxNumSegments == 1 && mergeable.size == 1 && deletedCount(mergeable[0]) > 0) {
-                        merge(mergeable)
-                    }
-                    return
-                }
-            }
-        }
+        val originals = infos.segments.map { it.info.name }.toSet()
+        val produced = HashSet<String>()
         while (true) {
             val mergeable = infos.segments.filter { canMerge(it) }
-            if (mergeable.size <= maxNumSegments) {
-                if (maxNumSegments == 1 && mergeable.size == 1 && deletedCount(mergeable[0]) > 0) merge(mergeable)
-                return
+            val mergeableInfos = mergeableSegmentInfos(mergeable)
+            val segmentsToMerge = LinkedHashMap<SegmentCommitInfo, Boolean>()
+            for (sci in mergeableInfos.segments) {
+                when (sci.info.name) {
+                    in originals -> segmentsToMerge[sci] = true
+                    in produced -> segmentsToMerge[sci] = false
+                }
             }
-            val smallest = mergeable.sortedBy { it.info.maxDoc - deletedCount(it) }
-            merge(smallest.take(minOf(config.maxMergeAtOnce, mergeable.size - maxNumSegments + 1)))
+            val spec = config.mergePolicy.findForcedMerges(mergeableInfos, maxNumSegments, segmentsToMerge, mergeContext) ?: return
+            var ran = false
+            for (oneMerge in spec.merges) {
+                val active = resolveActiveSegments(oneMerge.segments)
+                if (active.isEmpty() || active.size != oneMerge.segments.size) continue
+                val before = infos.segments.map { it.info.name }.toSet()
+                merge(active, oneMerge = oneMerge)
+                produced += infos.segments.map { it.info.name }.filter { it !in before }
+                ran = true
+            }
+            if (!ran) return
         }
     }
 
@@ -779,13 +775,14 @@ public class Lucene10IndexWriter(
         flush()
         writePendingUpdates()
         val policy = config.mergePolicy
-        if (policy != null && !disableAutoMerges) {
+        if (!disableAutoMerges) {
             if (policy is MergeOnFlushMergePolicy && policy.attachedDir == null) {
                 policy.attachedDir = dir
             }
+            // Lucene's merge-on-commit: the full-flush merges (by default, natural merges of segments under the
+            // policy's full-flush size) run before the commit point is written.
             val mergeable = infos.segments.filter { canMerge(it) }
-            val mergeableInfos = mergeableSegmentInfos(mergeable)
-            val fullFlushSpec = policy.findFullFlushMerges(MergeTrigger.COMMIT, mergeableInfos)
+            val fullFlushSpec = policy.findFullFlushMerges(MergeTrigger.COMMIT, mergeableSegmentInfos(mergeable), mergeContext)
             if (fullFlushSpec != null) {
                 for (oneMerge in fullFlushSpec.merges) {
                     val active = resolveActiveSegments(oneMerge.segments)
@@ -1027,7 +1024,7 @@ public class Lucene10IndexWriter(
         replacing: List<SegmentCommitInfo> = emptyList(),
         customNewToOld: IntArray? = null,
         extraDiagnostics: Map<String, String> = emptyMap(),
-        useCompoundFileOverride: Boolean? = null,
+        compoundDecider: ((SegmentInfo) -> Boolean)? = null,
     ) {
         val parts = if (customNewToOld != null) permuteParts(unsorted, customNewToOld) else sortParts(unsorted)
         val name = infos.newSegmentName()
@@ -1037,7 +1034,8 @@ public class Lucene10IndexWriter(
             dir = dir,
             name = name,
             data = data,
-            useCompoundFile = useCompoundFileOverride ?: config.useCompoundFile,
+            useCompoundFile = config.useCompoundFile,
+            compoundDecider = compoundDecider,
             indexSort = indexSort,
             extraDiagnostics = extraDiagnostics,
         )
@@ -1046,7 +1044,7 @@ public class Lucene10IndexWriter(
         if (replacing.isEmpty()) {
             infos.segments += sci
         } else {
-            val at = infos.segments.indexOf(replacing.first())
+            val at = replacing.minOf { infos.segments.indexOf(it) }
             infos.segments.removeAll(replacing.toSet())
             infos.segments.add(minOf(at, infos.segments.size), sci)
             for (r in replacing) {
@@ -1238,23 +1236,6 @@ public class Lucene10IndexWriter(
         in Lucene104Codec.OLDER_READABLE -> true
         in Lucene104Codec.LUCENE90_READABLE -> true
         else -> false
-    }
-
-    private fun findMerge(): List<SegmentCommitInfo>? {
-        val mergeable = infos.segments.filter { canMerge(it) }
-        if (mergeable.size < 2) return null
-        // Group segments into size tiers by powers of segmentsPerTier, from the floor size up.
-        val byTier = mergeable.groupBy { sci ->
-            var size = maxOf(config.floorSegmentDocs, sci.info.maxDoc - deletedCount(sci)).toDouble()
-            var tier = 0
-            while (size >= config.floorSegmentDocs.toDouble() * config.segmentsPerTier) {
-                size /= config.segmentsPerTier
-                tier++
-            }
-            tier
-        }
-        val full = byTier.entries.sortedBy { it.key }.firstOrNull { it.value.size > config.segmentsPerTier } ?: return null
-        return full.value.sortedBy { it.info.maxDoc - deletedCount(it) }.take(config.maxMergeAtOnce)
     }
 
     /**
@@ -1459,23 +1440,18 @@ public class Lucene10IndexWriter(
                 null
             }
             val mergeDiagnostics = mapOf("source" to "merge") + (oneMerge?.diagnostics() ?: emptyMap())
-            val candidateEstimate = SegmentInfo(
-                name = "_merged",
-                id = IndexFileNames.randomId(),
-                version = LuceneVersion.LUCENE_10_6_0,
-                minVersion = LuceneVersion.LUCENE_10_6_0,
-                maxDoc = merged.maxDoc,
-                isCompoundFile = config.useCompoundFile,
-                diagnostics = mapOf("sizeInBytes" to segments.sumOf { runCatching { it.sizeInBytes(dir) }.getOrDefault(merged.maxDoc.toLong() * 512L) }.toString()),
-            )
-            val useCfsForMerge = config.useCompoundFile &&
-                (config.mergePolicy?.useCompoundFile(infos, candidateEstimate, dir) ?: true)
+            // As Lucene's mergeMiddle: the merged segment is written, then the policy decides from its size, against
+            // the index as it stands, whether to pack it into a compound file.
+            val currentInfos = mergeableSegmentInfos(infos.segments.toList())
+            val decideCompound: (SegmentInfo) -> Boolean = { written ->
+                config.useCompoundFile && config.mergePolicy.useCompoundFile(currentInfos, SegmentCommitInfo(written), mergeContext)
+            }
             addSegment(
                 unsorted = merged,
                 replacing = segments,
                 customNewToOld = customNewToOld,
                 extraDiagnostics = mergeDiagnostics,
-                useCompoundFileOverride = useCfsForMerge,
+                compoundDecider = decideCompound,
             )
         }
     }

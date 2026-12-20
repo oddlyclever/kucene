@@ -11,3 +11,4 @@ Investigations: the question, the trail of options compared and ruled out, what 
 | [RAD-0005](RAD-0005-icu-analysis.md) | How should Kucene port Lucene's ICU analysis module, given the Unicode version gap? |
 | [RAD-0006](RAD-0006-icu-collation.md) | How does Kucene produce ICU collation keys byte for byte without ICU4J? |
 | [RAD-0007](RAD-0007-icu-transliteration.md) | How should Kucene port Apache Lucene 10.6.0's `ICUTransformFilter` and `ICUTransformFilterFactory` in pure Kotlin Multiplatform? |
+| [RAD-0008](RAD-0008-flush-points-and-ram-buffer.md) | What would exact Lucene 10.6.0 flush-point parity require, and can Kotlin RAM accounting reproduce it deterministically? |

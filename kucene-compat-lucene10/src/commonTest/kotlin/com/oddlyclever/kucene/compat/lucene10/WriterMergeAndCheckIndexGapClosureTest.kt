@@ -90,8 +90,10 @@ class WriterMergeAndCheckIndexGapClosureTest {
         val sis = SegmentInfos.readLatestCommit(dir, Lucene104Codec.segmentInfoReader)
         assertEquals(9, sis.indexCreatedVersionMajor)
         assertEquals(1, sis.size())
-        // noCFSRatio = 0.0 caused the merged segment not to pack into .cfs
-        assertFalse(sis.segments.single().info.isCompoundFile)
+        // The fully deleted segment is dropped, and forceMerge(1) leaves the one remaining segment alone, as Lucene's
+        // TieredMergePolicy does for a single original segment without deletes; flushed segments follow
+        // useCompoundFile, not noCFSRatio, so it stays a compound file.
+        assertTrue(sis.segments.single().info.isCompoundFile)
         Lucene10IndexReader.open(dir).use { r ->
             assertEquals("_parent", r.segments.single().fieldInfos.getParentField())
         }

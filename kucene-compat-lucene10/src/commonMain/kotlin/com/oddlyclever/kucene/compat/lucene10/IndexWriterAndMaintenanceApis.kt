@@ -37,7 +37,7 @@ public open class LiveIndexWriterConfig {
     private var openModeValue: IndexWriterConfig.OpenMode = IndexWriterConfig.OpenMode.CREATE_OR_APPEND
     private var ramBufferSizeMBValue: Double = DEFAULT_RAM_BUFFER_SIZE_MB
     private var maxBufferedDocsValue: Int = 1_000
-    private var mergePolicyValue: MergePolicy = TieredSegmentMergePolicy()
+    private var mergePolicyValue: MergePolicy = TieredMergePolicy()
     private var mergeSchedulerValue: MergeScheduler = ConcurrentMergeScheduler()
     private var deletionPolicyValue: IndexDeletionPolicy = KeepOnlyLastCommitDeletionPolicy()
     private var infoStreamValue: InfoStream = InfoStream.getDefault()

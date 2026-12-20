@@ -617,13 +617,11 @@ public open class DirectoryTaxonomyWriter(
         }
         indexEpoch = loadedEpoch
 
-        // Prevent merges from coalescing non-adjacent segments and scrambling ordinal doc IDs.
+        // As Lucene's DirectoryTaxonomyWriter: a LogByteSizeMergePolicy only merges adjacent segments, so ordinal
+        // doc ids keep their order.
         writer = Lucene10IndexWriter(
             dir = directory,
-            config = Lucene10IndexWriterConfig(
-                segmentsPerTier = Int.MAX_VALUE / 2,
-                maxMergeAtOnce = Int.MAX_VALUE / 2,
-            ),
+            config = Lucene10IndexWriterConfig(mergePolicy = LogByteSizeMergePolicy()),
         )
 
         if (size == 0) {

@@ -213,7 +213,8 @@ public object Lucene104Codec {
 
     /**
      * Writes [data] as segment [name] (with a fresh random id) and returns its commit entry, to add to a
-     * `SegmentInfos` and commit. Files are packed into a compound file when [useCompoundFile]. With a
+     * `SegmentInfos` and commit. Files are packed into a compound file when [useCompoundFile] and, if given,
+     * [compoundDecider] agrees once it sees the written (non-compound) segment, as Lucene decides for merged segments. With a
      * [vectorQuantization], vectors are written as `Lucene104HnswScalarQuantizedVectorsFormat` with that
      * encoding instead of plain `Lucene99HnswVectorsFormat`. An [indexSort] is recorded in the segment
      * info; the caller must already have ordered [data]'s documents by it. Optional [extraDiagnostics]
@@ -227,6 +228,7 @@ public object Lucene104Codec {
         vectorQuantization: ScalarEncoding? = null,
         indexSort: List<IndexSortField>? = null,
         extraDiagnostics: Map<String, String> = emptyMap(),
+        compoundDecider: ((SegmentInfo) -> Boolean)? = null,
     ): SegmentCommitInfo {
         val vectorsFormat = if (vectorQuantization != null) Lucene104HnswScalarQuantizedVectorsFormat.NAME else "Lucene99HnswVectorsFormat"
         val vectorsSuffix = if (vectorQuantization != null) Lucene104HnswScalarQuantizedVectorsFormat.SUFFIX else VECTORS_SUFFIX
@@ -297,7 +299,7 @@ public object Lucene104Codec {
         }
         val written = (dir.listAll().toSet() - before)
         val siName = IndexFileNames.segmentFileName(name, "", Lucene99SegmentInfoFormat.SI_EXTENSION)
-        if (useCompoundFile) {
+        if (useCompoundFile && (compoundDecider?.invoke(segment.copy(files = written)) ?: true)) {
             Lucene90CompoundFormat.write(dir, segment.copy(files = written))
             for (f in written) dir.deleteFile(f)
             segment = segment.copy(isCompoundFile = true, files = setOf("$name.cfs", "$name.cfe", siName))

@@ -16,6 +16,9 @@ import com.oddlyclever.kucene.store.index.LeafReader
  * `org.apache.lucene.index.MergeTrigger`.
  */
 public enum class MergeTrigger {
+    /** Triggered after a segment is flushed. */
+    SEGMENT_FLUSH,
+
     /** Merge requested explicitly by caller or writer maintenance. */
     EXPLICIT,
 
@@ -71,6 +74,14 @@ public abstract class MergePolicy public constructor() {
 
         /** Returns the set of currently merging segments. */
         public fun getMergingSegments(): Set<SegmentCommitInfo>
+
+        /**
+         * The bytes [info]'s files take on disk, like Lucene's `SegmentCommitInfo.sizeInBytes()`. Kucene's segment
+         * infos do not carry their directory, so the writer supplies sizes through its context; the default estimates
+         * from a `sizeInBytes` diagnostic, or 512 bytes a document.
+         */
+        public fun sizeInBytes(info: SegmentCommitInfo): Long =
+            info.info.diagnostics["sizeInBytes"]?.toLongOrNull() ?: (info.info.maxDoc.toLong() * 512L)
     }
 
     /** Tracks pause durations and abort state for an active [OneMerge]. */
@@ -236,6 +247,73 @@ public abstract class MergePolicy public constructor() {
     /** Determines merges triggered on full flush. */
     public open fun findFullFlushMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos): MergeSpecification? = null
 
+    /**
+     * Natural merges for [segmentInfos], with [mergeContext] supplying deletes and sizes, as Lucene's
+     * `findMerges(MergeTrigger, SegmentInfos, MergeContext)`. Defaults to the context-free overload.
+     */
+    public open fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergeSpecification? =
+        findMerges(mergeTrigger, segmentInfos)
+
+    /** Forced merges to at most [maxSegmentCount] segments, as Lucene's context-taking `findForcedMerges`. */
+    public open fun findForcedMerges(
+        segmentInfos: SegmentInfos,
+        maxSegmentCount: Int,
+        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+        mergeContext: MergeContext,
+    ): MergeSpecification? = findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge)
+
+    /** Merges that expunge deletes, as Lucene's context-taking `findForcedDeletesMerges`. */
+    public open fun findForcedDeletesMerges(segmentInfos: SegmentInfos, mergeContext: MergeContext): MergeSpecification? =
+        findForcedDeletesMerges(segmentInfos)
+
+    /**
+     * Merges to run on a full flush (commit or near-real-time reader), as Lucene's context-taking
+     * `findFullFlushMerges`: the context-free overload's answer if it gives one, else the natural merges whose every
+     * segment is smaller than [maxFullFlushMergeSize].
+     */
+    public open fun findFullFlushMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergeSpecification? {
+        findFullFlushMerges(mergeTrigger, segmentInfos)?.let { return it }
+        val mergeSpec = findMerges(mergeTrigger, segmentInfos, mergeContext) ?: return null
+        var newMergeSpec: MergeSpecification? = null
+        for (oneMerge in mergeSpec.merges) {
+            if (oneMerge.segments.all { size(it, mergeContext) < maxFullFlushMergeSize() }) {
+                (newMergeSpec ?: MergeSpecification().also { newMergeSpec = it }).add(oneMerge)
+            }
+        }
+        return newMergeSpec
+    }
+
+    /** The largest segment full-flush merges include, as Lucene's `maxFullFlushMergeSize` (`0`: none). */
+    protected open fun maxFullFlushMergeSize(): Long = 0L
+
+    /**
+     * Whether [mergedInfo] should be a compound file, as Lucene's `useCompoundFile(SegmentInfos, SegmentCommitInfo,
+     * MergeContext)`: never at a no-CFS ratio of 0, never above the maximum CFS segment size, always at a ratio of 1,
+     * and otherwise only when it is at most that ratio of the index's total size.
+     */
+    public open fun useCompoundFile(infos: SegmentInfos, mergedInfo: SegmentCommitInfo, mergeContext: MergeContext): Boolean {
+        if (getNoCFSRatio() == 0.0) return false
+        val mergedInfoSize = size(mergedInfo, mergeContext)
+        if (mergedInfoSize > maxCFSSegmentSizeBytes) return false
+        if (getNoCFSRatio() >= 1.0) return true
+        var totalSize = 0L
+        for (info in infos.segments) totalSize += size(info, mergeContext)
+        return mergedInfoSize <= getNoCFSRatio() * totalSize
+    }
+
+    /** [info]'s size in bytes, prorated by its share of live documents, as Lucene's `MergePolicy.size`. */
+    protected open fun size(info: SegmentCommitInfo, mergeContext: MergeContext): Long {
+        val byteSize = mergeContext.sizeInBytes(info)
+        val delCount = mergeContext.numDeletesToMerge(info)
+        val maxDoc = info.info.maxDoc
+        val delRatio = if (maxDoc <= 0) 0.0 else delCount.toDouble() / maxDoc.toDouble()
+        return if (maxDoc <= 0) byteSize else (byteSize * (1.0 - delRatio)).toLong()
+    }
+
+    /** Whether [info] needs no forced merge: no deletes and already in the compound format the policy wants. */
+    protected fun isMerged(infos: SegmentInfos, info: SegmentCommitInfo, mergeContext: MergeContext): Boolean =
+        mergeContext.numDeletesToMerge(info) == 0 && useCompoundFile(infos, info, mergeContext) == info.info.isCompoundFile
+
     /** Returns maximum compound-file size ratio relative to total index size (`0.0..1.0`). */
     public open fun getNoCFSRatio(): Double = noCFSRatio
 
@@ -325,6 +403,25 @@ public open class FilterMergePolicy(
     override fun findForcedDeletesMerges(segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? =
         delegate.findForcedDeletesMerges(segmentInfos)
 
+    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        delegate.findMerges(mergeTrigger, segmentInfos, mergeContext)
+
+    override fun findForcedMerges(
+        segmentInfos: SegmentInfos,
+        maxSegmentCount: Int,
+        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+        mergeContext: MergeContext,
+    ): MergePolicy.MergeSpecification? = delegate.findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge, mergeContext)
+
+    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        delegate.findForcedDeletesMerges(segmentInfos, mergeContext)
+
+    override fun findFullFlushMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        delegate.findFullFlushMerges(mergeTrigger, segmentInfos, mergeContext)
+
+    override fun useCompoundFile(infos: SegmentInfos, mergedInfo: SegmentCommitInfo, mergeContext: MergeContext): Boolean =
+        delegate.useCompoundFile(infos, mergedInfo, mergeContext)
+
     override fun findFullFlushMerges(
         mergeTrigger: MergeTrigger,
         segmentInfos: SegmentInfos,
@@ -353,149 +450,7 @@ public open class FilterMergePolicy(
         delegate.keepFullyDeletedSegment(readerSupplier)
 }
 
-/** Lucene-named typealias for [TieredSegmentMergePolicy]. */
-public typealias TieredMergePolicy = TieredSegmentMergePolicy
 
-/**
- * Default logarithmic-by-doc-count tiered [MergePolicy] matching [Lucene10IndexWriter]'s built-in
- * tiering rules and Lucene 10.6 `TieredMergePolicy` configuration knobs, suitable for wrapping with
- * [BPReorderingMergePolicy].
- */
-public open class TieredSegmentMergePolicy(
-    public var segmentsPerTier: Int = 10,
-    public var maxMergeAtOnce: Int = 10,
-    public var floorSegmentDocs: Int = 1_000,
-) : MergePolicy() {
-    /** Holds score and explanation for one candidate merge, matching `TieredMergePolicy.MergeScore`. */
-    public abstract class MergeScore protected constructor() {
-        /** Returns the candidate score (lower is preferred). */
-        public abstract fun getScore(): Double
-
-        /** Returns a human-readable explanation of the score. */
-        public abstract fun getExplanation(): String
-    }
-
-    private var maxMergedSegmentBytes: Long = 5L * 1024L * 1024L * 1024L
-    private var floorSegmentBytes: Long = 16L * 1024L * 1024L
-    private var deletesPctAllowed: Double = 20.0
-    private var forceMergeDeletesPctAllowed: Double = 10.0
-    private var targetSearchConcurrency: Int = 1
-
-    init {
-        require(segmentsPerTier >= 2) { "segmentsPerTier must be >= 2 (got $segmentsPerTier)" }
-        require(maxMergeAtOnce >= 2) { "maxMergeAtOnce must be >= 2 (got $maxMergeAtOnce)" }
-        require(floorSegmentDocs >= 1) { "floorSegmentDocs must be >= 1 (got $floorSegmentDocs)" }
-        setNoCFSRatio(DEFAULT_NO_CFS_RATIO)
-    }
-
-    /** Sets maximum target merged segment size in MiB (`>= 0`). */
-    public fun setMaxMergedSegmentMB(v: Double): TieredSegmentMergePolicy = apply {
-        require(v >= 0.0) { "maxMergedSegmentMB must be >= 0 (got $v)" }
-        val bytes = v * 1024.0 * 1024.0
-        maxMergedSegmentBytes = if (bytes >= Long.MAX_VALUE.toDouble()) Long.MAX_VALUE else bytes.toLong()
-    }
-
-    /** Returns maximum target merged segment size in MiB. */
-    public fun getMaxMergedSegmentMB(): Double = maxMergedSegmentBytes.toDouble() / (1024.0 * 1024.0)
-
-    /** Sets maximum allowed deleted-doc percentage (`(0, 50]`). */
-    public fun setDeletesPctAllowed(v: Double): TieredSegmentMergePolicy = apply {
-        require(v > 0.0 && v <= 50.0) { "deletesPctAllowed must be in (0, 50] (got $v)" }
-        deletesPctAllowed = v
-    }
-
-    /** Returns maximum allowed deleted-doc percentage (`20.0` default). */
-    public fun getDeletesPctAllowed(): Double = deletesPctAllowed
-
-    /** Sets floor segment size threshold in MiB (`> 0`). */
-    public fun setFloorSegmentMB(v: Double): TieredSegmentMergePolicy = apply {
-        require(v > 0.0) { "floorSegmentMB must be > 0 (got $v)" }
-        val bytes = v * 1024.0 * 1024.0
-        floorSegmentBytes = if (bytes >= Long.MAX_VALUE.toDouble()) Long.MAX_VALUE else bytes.toLong()
-    }
-
-    /** Returns floor segment size threshold in MiB. */
-    public fun getFloorSegmentMB(): Double = floorSegmentBytes.toDouble() / (1024.0 * 1024.0)
-
-    /** Sets delete percentage threshold for `findForcedDeletesMerges` (`[0, 100]`). */
-    public fun setForceMergeDeletesPctAllowed(v: Double): TieredSegmentMergePolicy = apply {
-        require(v in 0.0..100.0) { "forceMergeDeletesPctAllowed must be in [0, 100] (got $v)" }
-        forceMergeDeletesPctAllowed = v
-    }
-
-    /** Returns delete percentage threshold for `findForcedDeletesMerges` (`10.0` default). */
-    public fun getForceMergeDeletesPctAllowed(): Double = forceMergeDeletesPctAllowed
-
-    /** Sets target search concurrency segment budget (`>= 1`). */
-    public fun setTargetSearchConcurrency(concurrency: Int): TieredSegmentMergePolicy = apply {
-        require(concurrency >= 1) { "targetSearchConcurrency must be >= 1 (got $concurrency)" }
-        targetSearchConcurrency = concurrency
-    }
-
-    /** Returns configured target search concurrency (`1` default). */
-    public fun getTargetSearchConcurrency(): Int = targetSearchConcurrency
-
-    private fun liveDocsCount(sci: SegmentCommitInfo): Int = sci.info.maxDoc - sci.delCount
-
-    private fun segmentBytesEstimate(sci: SegmentCommitInfo): Long =
-        sci.info.diagnostics["sizeInBytes"]?.toLongOrNull() ?: (sci.info.maxDoc.toLong() * 512L)
-
-    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? {
-        val segments = segmentInfos.segments
-        if (segments.size < 2) return null
-        val eligible = segments.filter { segmentBytesEstimate(it) <= maxMergedSegmentBytes / 2 || it.delCount > 0 }
-        val pool = if (eligible.size >= 2) eligible else segments
-        val byTier = pool.groupBy { sci ->
-            var size = maxOf(floorSegmentDocs, liveDocsCount(sci)).toDouble()
-            var tier = 0
-            while (size >= floorSegmentDocs.toDouble() * segmentsPerTier) {
-                size /= segmentsPerTier
-                tier++
-            }
-            tier
-        }
-        val full = byTier.entries.sortedBy { it.key }.firstOrNull { it.value.size > segmentsPerTier } ?: return null
-        val selected = full.value.sortedBy { liveDocsCount(it) }.take(maxMergeAtOnce)
-        if (selected.isEmpty()) return null
-        return MergePolicy.MergeSpecification().apply { add(MergePolicy.OneMerge(selected)) }
-    }
-
-    override fun findForcedMerges(
-        segmentInfos: SegmentInfos,
-        maxSegmentCount: Int,
-        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
-    ): MergePolicy.MergeSpecification? {
-        require(maxSegmentCount >= 1) { "maxSegmentCount must be >= 1 (got $maxSegmentCount)" }
-        val segments = segmentInfos.segments
-        val elig = segments.filter { segmentsToMerge[it] == true }
-        if (elig.isEmpty()) return null
-        if (elig.size <= maxSegmentCount) {
-            if (maxSegmentCount == 1 && elig.size == 1 && elig[0].delCount > 0) {
-                return MergePolicy.MergeSpecification().apply { add(MergePolicy.OneMerge(listOf(elig[0]))) }
-            }
-            return null
-        }
-        val smallest = elig.sortedBy { liveDocsCount(it) }
-        val takeCount = minOf(maxMergeAtOnce, elig.size - maxSegmentCount + 1).coerceAtLeast(2)
-        val batch = smallest.take(takeCount)
-        return MergePolicy.MergeSpecification().apply { add(MergePolicy.OneMerge(batch)) }
-    }
-
-    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? {
-        val withDeletes = segmentInfos.segments.filter { sci ->
-            sci.info.maxDoc > 0 && (sci.delCount * 100.0 / sci.info.maxDoc) > forceMergeDeletesPctAllowed
-        }
-        if (withDeletes.isEmpty()) return null
-        return MergePolicy.MergeSpecification().apply {
-            add(MergePolicy.OneMerge(withDeletes.take(maxMergeAtOnce)))
-        }
-    }
-
-    public companion object {
-        /** Default maximum total index fraction eligible for compound files (`0.1`). */
-        public const val DEFAULT_NO_CFS_RATIO: Double = 0.1
-    }
-}
 
 /**
  * [FilterMergePolicy] that reorders merged segments using a [BPIndexReorderer] when the merged
@@ -617,6 +572,23 @@ public class BPReorderingMergePolicy(
     ): MergePolicy.MergeSpecification? =
         maybeReorder(super.findFullFlushMerges(mergeTrigger, segmentInfos), forced = false, segmentInfos = segmentInfos)
 
+    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        maybeReorder(super.findMerges(mergeTrigger, segmentInfos, mergeContext), forced = false, segmentInfos = segmentInfos)
+
+    override fun findForcedMerges(
+        segmentInfos: SegmentInfos,
+        maxSegmentCount: Int,
+        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+        mergeContext: MergeContext,
+    ): MergePolicy.MergeSpecification? =
+        maybeReorder(super.findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge, mergeContext), forced = true, segmentInfos = segmentInfos)
+
+    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        maybeReorder(super.findForcedDeletesMerges(segmentInfos, mergeContext), forced = true, segmentInfos = segmentInfos)
+
+    override fun findFullFlushMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        maybeReorder(super.findFullFlushMerges(mergeTrigger, segmentInfos, mergeContext), forced = false, segmentInfos = segmentInfos)
+
     public companion object {
         /** Diagnostic key added to merged segment infos indicating whether BP reordering ran. */
         public const val REORDERED: String = "bp.reordered"
@@ -672,6 +644,9 @@ public open class MergeOnFlushMergePolicy(
         }
         return null
     }
+
+    override fun findFullFlushMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        findFullFlushMerges(mergeTrigger, segmentInfos)
 
     private fun computeSizeBytes(sci: SegmentCommitInfo): Long {
         if (sizeBytesOf != null) return sizeBytesOf.invoke(sci)

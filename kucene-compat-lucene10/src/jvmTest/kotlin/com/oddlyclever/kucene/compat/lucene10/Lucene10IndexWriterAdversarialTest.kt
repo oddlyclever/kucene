@@ -118,7 +118,7 @@ class Lucene10IndexWriterAdversarialTest {
         val dir = ByteArrayDirectory()
         Lucene10IndexWriter(
             dir,
-            Lucene10IndexWriterConfig(maxBufferedDocs = 2, segmentsPerTier = 2, maxMergeAtOnce = 4, floorSegmentDocs = 2),
+            Lucene10IndexWriterConfig(maxBufferedDocs = 2, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()).setMaxMergeAtOnce(4)),
         ).use { w ->
             // Flush 3 segments: _0 (a1, a2), _1 (b1, b2), _2 (c1, c2)
             w.addDocument(doc("a1", "seg0", "t0"))
@@ -138,7 +138,7 @@ class Lucene10IndexWriterAdversarialTest {
         // Reopen, forceMerge(1) on all-deleted segments, then add live doc and delete-all-and-merge via maybeMerge
         Lucene10IndexWriter(
             dir,
-            Lucene10IndexWriterConfig(maxBufferedDocs = 2, segmentsPerTier = 2, maxMergeAtOnce = 4, floorSegmentDocs = 2),
+            Lucene10IndexWriterConfig(maxBufferedDocs = 2, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()).setMaxMergeAtOnce(4)),
         ).use { w ->
             w.forceMerge(1)
             assertEquals(0, w.numDocs)
@@ -267,7 +267,7 @@ class Lucene10IndexWriterAdversarialTest {
         )
         Lucene10IndexWriter(
             dir,
-            Lucene10IndexWriterConfig(maxBufferedDocs = 4, segmentsPerTier = 2, maxMergeAtOnce = 3, floorSegmentDocs = 4, indexSort = sort),
+            Lucene10IndexWriterConfig(maxBufferedDocs = 4, indexSort = sort, mergePolicy = TieredMergePolicy().setSegmentsPerTier(2.toDouble()).setMaxMergeAtOnce(3)),
         ).use { w ->
             for (i in 0 until 24) {
                 w.addDocument(Lucene10Document(buildList {

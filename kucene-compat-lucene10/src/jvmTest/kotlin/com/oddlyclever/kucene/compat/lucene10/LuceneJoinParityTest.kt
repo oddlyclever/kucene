@@ -142,7 +142,7 @@ class LuceneJoinParityTest {
         fun tokens(text: String) = text.split(" ").mapIndexed { i, t -> TokenOccurrence(t.encodeToByteArray(), i, 0, t.length) }
         val dir = ByteArrayDirectory()
         val childCounts = ArrayList<Int>()
-        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 7, segmentsPerTier = 2, floorSegmentDocs = 1)).use { w ->
+        Lucene10IndexWriter(dir, Lucene10IndexWriterConfig(maxBufferedDocs = 7, mergePolicy = TieredMergePolicy().setSegmentsPerTier(4.0).setFloorSegmentMB(0.0001))).use { w ->
             for (b in 0 until 50) {
                 val children = 1 + random.nextInt(5)
                 childCounts += children
