@@ -172,7 +172,13 @@ public class Term(public val field: String, public val bytes: ByteArray) {
 /**
  * Settings for a [Lucene10IndexWriter].
  *
- * @property maxBufferedDocs documents held in memory before they are flushed as a segment.
+ * @property maxBufferedDocs documents held in memory before they are flushed as a segment, or [DISABLE_AUTO_FLUSH]
+ * (the default, as in Lucene) to flush by [ramBufferSizeMB] alone. At least 2 when enabled, as Lucene requires.
+ * @property ramBufferSizeMB megabytes of buffered documents that trigger a flush, or `-1.0` ([DISABLE_AUTO_FLUSH])
+ * to flush by [maxBufferedDocs] alone; 16 by default, as in Lucene. The writer counts its buffered documents with
+ * fixed object-size constants ([Lucene10IndexWriter.ramBytesUsed]), so the same documents flush at the same points on
+ * every platform, but not at exactly the documents where Lucene, whose estimate depends on the JVM, would flush.
+ * Whichever limit is reached first flushes; at least one must be enabled.
  * @property useCompoundFile whether new segments pack their files into `.cfs`/`.cfe`.
  * @property hnswMaxConn the HNSW `M` vector fields' graphs are built with.
  * @property hnswBeamWidth the HNSW beam width (efConstruction) vector fields' graphs are built with.
@@ -187,7 +193,8 @@ public class Term(public val field: String, public val bytes: ByteArray) {
  * segments. Wrap it (for example in [BPReorderingMergePolicy]) to reorder documents during merges.
  */
 public data class Lucene10IndexWriterConfig(
-    public val maxBufferedDocs: Int = 1_000,
+    public val maxBufferedDocs: Int = DISABLE_AUTO_FLUSH,
+    public val ramBufferSizeMB: Double = DEFAULT_RAM_BUFFER_SIZE_MB,
     public val useCompoundFile: Boolean = true,
     public val hnswMaxConn: Int = HnswGraphBuilder.DEFAULT_MAX_CONN,
     public val hnswBeamWidth: Int = HnswGraphBuilder.DEFAULT_BEAM_WIDTH,
@@ -199,9 +206,21 @@ public data class Lucene10IndexWriterConfig(
     public val maxDocValuesOverlays: Int = 0,
 ) {
     init {
-        require(maxBufferedDocs >= 1) { "maxBufferedDocs must be >= 1" }
+        require(maxBufferedDocs == DISABLE_AUTO_FLUSH || maxBufferedDocs >= 2) { "maxBufferedDocs must at least be 2 when enabled" }
+        require(ramBufferSizeMB == DISABLE_AUTO_FLUSH.toDouble() || ramBufferSizeMB > 0.0) { "ramBufferSize should be > 0.0 MB when enabled" }
+        require(maxBufferedDocs != DISABLE_AUTO_FLUSH || ramBufferSizeMB != DISABLE_AUTO_FLUSH.toDouble()) {
+            "at least one of ramBufferSize and maxBufferedDocs must be enabled"
+        }
         require(indexCreatedVersionMajor >= 7) { "indexCreatedVersionMajor must be >= 7" }
         require(maxDocValuesOverlays >= 0) { "maxDocValuesOverlays must be >= 0" }
+    }
+
+    public companion object {
+        /** Disables a flush trigger ([maxBufferedDocs] or [ramBufferSizeMB]), as Lucene's `IndexWriterConfig.DISABLE_AUTO_FLUSH`. */
+        public const val DISABLE_AUTO_FLUSH: Int = -1
+
+        /** Lucene's default flush threshold, 16 MB of buffered documents. */
+        public const val DEFAULT_RAM_BUFFER_SIZE_MB: Double = 16.0
     }
 }
 
@@ -228,6 +247,7 @@ public class Lucene10IndexWriter(
     private val fieldNumbers = LinkedHashMap<String, FieldInfo>()
     private val buffered = ArrayList<Lucene10Document>()
     private val bufferedDeleted = ArrayList<Boolean>()
+    private var bufferedBytes = 0L
     private val liveDocs = HashMap<String, LiveDocs>()
     private val dirtyLiveDocs = LinkedHashSet<String>()
 
@@ -354,13 +374,31 @@ public class Lucene10IndexWriter(
         }
     }
 
-    /** Adds [document], flushing a segment when [Lucene10IndexWriterConfig.maxBufferedDocs] are buffered. */
+    /**
+     * Adds [document], flushing a segment when [Lucene10IndexWriterConfig.maxBufferedDocs] documents or
+     * [Lucene10IndexWriterConfig.ramBufferSizeMB] megabytes are buffered.
+     */
     public fun addDocument(document: Lucene10Document) {
         checkOpen()
         buffered += document
         bufferedDeleted += false
+        bufferedBytes += BufferedRam.document(document)
         changeVersion++
-        if (buffered.size >= config.maxBufferedDocs) flush()
+        maybeFlush()
+    }
+
+    /**
+     * Estimated bytes held by buffered documents, counted from the documents themselves with fixed object-size
+     * constants so the figure, and so the flush points, are the same on every platform.
+     */
+    public val ramBytesUsed: Long get() = bufferedBytes
+
+    /** Flushes once the buffer reaches either configured limit, checked after each document or block, as Lucene's `FlushByRamOrCountsPolicy` does. */
+    private fun maybeFlush() {
+        val byCount = config.maxBufferedDocs != Lucene10IndexWriterConfig.DISABLE_AUTO_FLUSH && buffered.size >= config.maxBufferedDocs
+        val byRam = config.ramBufferSizeMB != Lucene10IndexWriterConfig.DISABLE_AUTO_FLUSH.toDouble() &&
+            bufferedBytes >= (config.ramBufferSizeMB * 1024.0 * 1024.0).toLong()
+        if (byCount || byRam) flush()
     }
 
     /**
@@ -374,9 +412,10 @@ public class Lucene10IndexWriter(
         for (document in documents) {
             buffered += document
             bufferedDeleted += false
+            bufferedBytes += BufferedRam.document(document)
         }
         if (documents.isNotEmpty()) changeVersion++
-        if (buffered.size >= config.maxBufferedDocs) flush()
+        maybeFlush()
     }
 
     /** Deletes every document, flushed or buffered, whose field contains one of [terms]. */
@@ -411,6 +450,7 @@ public class Lucene10IndexWriter(
         checkOpen()
         buffered.clear()
         bufferedDeleted.clear()
+        bufferedBytes = 0L
         liveDocs.clear()
         dirtyLiveDocs.clear()
         pendingUpdates.clear()
@@ -636,6 +676,7 @@ public class Lucene10IndexWriter(
         val docs = buffered.filterIndexed { i, _ -> !bufferedDeleted[i] }
         buffered.clear()
         bufferedDeleted.clear()
+        bufferedBytes = 0L
         if (docs.isNotEmpty()) addSegment(buildSegment(docs))
         maybeMerge()
     }

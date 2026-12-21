@@ -1,6 +1,6 @@
 # Flush points and RAM buffer accounting in IndexWriter
 
-RAD-0008 · 2026-12-18 · Status: open
+RAD-0008 · 2026-12-18 · Status: concluded, see [ADR-0016](../decisions/ADR-0016-flush-by-ram-like-lucene.md)
 Measured against: Apache Lucene 10.6.0 (`lucene-core` sources); Kucene `develop` at `efdbd4d`
 
 ## Question

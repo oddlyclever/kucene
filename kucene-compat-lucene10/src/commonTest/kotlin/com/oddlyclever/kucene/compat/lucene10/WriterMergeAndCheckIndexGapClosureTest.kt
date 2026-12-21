@@ -48,7 +48,7 @@ class WriterMergeAndCheckIndexGapClosureTest {
             .setReaderPooling(false)
             .setMaxFullFlushMergeWaitMillis(250L)
             .setCheckPendingFlushUpdate(false)
-            .setMaxBufferedDocs(1)
+            .setMaxBufferedDocs(2)
             .setMergePolicy(tiered)
 
         assertEquals(9, cfg.getIndexCreatedVersionMajor())
@@ -90,10 +90,9 @@ class WriterMergeAndCheckIndexGapClosureTest {
         val sis = SegmentInfos.readLatestCommit(dir, Lucene104Codec.segmentInfoReader)
         assertEquals(9, sis.indexCreatedVersionMajor)
         assertEquals(1, sis.size())
-        // The fully deleted segment is dropped, and forceMerge(1) leaves the one remaining segment alone, as Lucene's
-        // TieredMergePolicy does for a single original segment without deletes; flushed segments follow
-        // useCompoundFile, not noCFSRatio, so it stays a compound file.
-        assertTrue(sis.segments.single().info.isCompoundFile)
+        // forceMerge(1) rewrites the one segment to drop its deleted document; noCFSRatio = 0.0 keeps the merged
+        // segment out of a compound file.
+        assertFalse(sis.segments.single().info.isCompoundFile)
         Lucene10IndexReader.open(dir).use { r ->
             assertEquals("_parent", r.segments.single().fieldInfos.getParentField())
         }

@@ -36,7 +36,7 @@ public open class LiveIndexWriterConfig {
 
     private var openModeValue: IndexWriterConfig.OpenMode = IndexWriterConfig.OpenMode.CREATE_OR_APPEND
     private var ramBufferSizeMBValue: Double = DEFAULT_RAM_BUFFER_SIZE_MB
-    private var maxBufferedDocsValue: Int = 1_000
+    private var maxBufferedDocsValue: Int = DISABLE_AUTO_FLUSH
     private var mergePolicyValue: MergePolicy = TieredMergePolicy()
     private var mergeSchedulerValue: MergeScheduler = ConcurrentMergeScheduler()
     private var deletionPolicyValue: IndexDeletionPolicy = KeepOnlyLastCommitDeletionPolicy()
@@ -149,16 +149,30 @@ public open class LiveIndexWriterConfig {
     /** Returns maximum buffered RAM threshold in megabytes before flushing. */
     public fun getRAMBufferSizeMB(): Double = ramBufferSizeMBValue
 
-    /** Updates RAM buffer threshold in megabytes (`DISABLE_AUTO_FLUSH` disables). */
+    /**
+     * Updates RAM buffer threshold in megabytes (`DISABLE_AUTO_FLUSH` disables). Refuses a value of 0 or less, and
+     * disabling it while [getMaxBufferedDocs] is disabled too, as Lucene does.
+     */
     public open fun setRAMBufferSizeMB(ramBufferSizeMB: Double): LiveIndexWriterConfig = apply {
+        require(ramBufferSizeMB == DISABLE_AUTO_FLUSH.toDouble() || ramBufferSizeMB > 0.0) { "ramBufferSize should be > 0.0 MB when enabled" }
+        require(ramBufferSizeMB != DISABLE_AUTO_FLUSH.toDouble() || maxBufferedDocsValue != DISABLE_AUTO_FLUSH) {
+            "at least one of ramBufferSize and maxBufferedDocs must be enabled"
+        }
         ramBufferSizeMBValue = ramBufferSizeMB
     }
 
     /** Returns maximum buffered documents per segment before flushing. */
     public fun getMaxBufferedDocs(): Int = maxBufferedDocsValue
 
-    /** Sets maximum buffered documents per segment before flushing. */
+    /**
+     * Sets maximum buffered documents per segment before flushing (`DISABLE_AUTO_FLUSH`, the default, disables).
+     * Refuses fewer than 2, and disabling it while [getRAMBufferSizeMB] is disabled too, as Lucene does.
+     */
     public open fun setMaxBufferedDocs(maxBufferedDocs: Int): LiveIndexWriterConfig = apply {
+        require(maxBufferedDocs == DISABLE_AUTO_FLUSH || maxBufferedDocs >= 2) { "maxBufferedDocs must at least be 2 when enabled" }
+        require(maxBufferedDocs != DISABLE_AUTO_FLUSH || ramBufferSizeMBValue != DISABLE_AUTO_FLUSH.toDouble()) {
+            "at least one of ramBufferSize and maxBufferedDocs must be enabled"
+        }
         maxBufferedDocsValue = maxBufferedDocs
     }
 
@@ -256,7 +270,8 @@ public open class LiveIndexWriterConfig {
 
     /** Converts this configuration into a [Lucene10IndexWriterConfig]. */
     public fun toLucene10Config(): Lucene10IndexWriterConfig = Lucene10IndexWriterConfig(
-        maxBufferedDocs = maxBufferedDocsValue.coerceAtLeast(1),
+        maxBufferedDocs = maxBufferedDocsValue,
+        ramBufferSizeMB = ramBufferSizeMBValue,
         useCompoundFile = useCompoundFileValue,
         indexSort = indexSortValue,
         softDeletesField = softDeletesFieldValue,
@@ -269,6 +284,9 @@ public open class LiveIndexWriterConfig {
     public companion object {
         /** Sentinel disabling auto flush thresholds (`-1`). */
         public const val DISABLE_AUTO_FLUSH: Int = -1
+
+        /** Default buffered-document flush trigger: disabled, so documents flush by RAM (`-1`). */
+        public const val DEFAULT_MAX_BUFFERED_DOCS: Int = DISABLE_AUTO_FLUSH
 
         /** Default RAM flush buffer limit in megabytes (`16.0`). */
         public const val DEFAULT_RAM_BUFFER_SIZE_MB: Double = 16.0
@@ -648,6 +666,9 @@ public open class IndexWriter(
 
     /** Returns the count of documents currently buffered in RAM before flushing. */
     public fun numRamDocs(): Int = delegate.numRamDocs
+
+    /** Returns the estimated bytes of buffered documents, the figure `setRAMBufferSizeMB` flushes on; see [Lucene10IndexWriter.ramBytesUsed]. */
+    public fun ramBytesUsed(): Long = delegate.ramBytesUsed
 
     /** Returns estimated pending document count queued in RAM buffers. */
     public fun getPendingNumDocs(): Long = delegate.numRamDocs.toLong()
