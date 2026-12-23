@@ -93,3 +93,7 @@ This is the first release (`0.0.1-SNAPSHOT`), so nothing has moved within Kucene
 ## What it is not for
 
 It is a search library, not a search server: there is no network API, clustering or replication. It does not persist the in-memory index by itself; durable indexes come from the Lucene or native format modules.
+
+## Coming from Lucene
+
+Where this module names or shapes an API differently from Apache Lucene, `docs/lucene-migration.md` in the repository names the Lucene class or method each Kucene API replaces, and `com.oddlyclever:kucene-lucene-api` offers Lucene-named aliases (`Term`, `BytesRef`, `SortField.Type`, `IOContext`). ADR-0017 lists what Kucene cannot do.

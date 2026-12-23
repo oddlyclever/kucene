@@ -42,6 +42,9 @@ import com.oddlyclever.kucene.store.Float16
 import com.oddlyclever.kucene.store.index.BitSet
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.FieldInfos as StoreFieldInfos
+import com.oddlyclever.kucene.store.index.IndexCommit
+import com.oddlyclever.kucene.store.index.IndexDeletionPolicy
+import com.oddlyclever.kucene.store.index.KeepOnlyLastCommitDeletionPolicy
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.NumericDocValues
 import com.oddlyclever.kucene.store.index.StoredDocument
@@ -191,6 +194,9 @@ public class Term(public val field: String, public val bytes: ByteArray) {
  * @property mergePolicy the [MergePolicy] choosing which segments merge, and when merged segments use compound
  * files; [TieredMergePolicy] by default, as Lucene's `IndexWriterConfig`, so merges match Lucene's for the same
  * segments. Wrap it (for example in [BPReorderingMergePolicy]) to reorder documents during merges.
+ * @property deletionPolicy decides which earlier commits are deleted, as Lucene's `IndexWriterConfig.setIndexDeletionPolicy`:
+ * the writer calls its `onInit` with every commit when it opens and its `onCommit` after each commit, and keeps the
+ * files of every commit the policy leaves undeleted. [KeepOnlyLastCommitDeletionPolicy] by default.
  */
 public data class Lucene10IndexWriterConfig(
     public val maxBufferedDocs: Int = DISABLE_AUTO_FLUSH,
@@ -204,6 +210,7 @@ public data class Lucene10IndexWriterConfig(
     public val indexCreatedVersionMajor: Int = 10,
     public val parentField: String? = null,
     public val maxDocValuesOverlays: Int = 0,
+    public val deletionPolicy: IndexDeletionPolicy = KeepOnlyLastCommitDeletionPolicy(),
 ) {
     init {
         require(maxBufferedDocs == DISABLE_AUTO_FLUSH || maxBufferedDocs >= 2) { "maxBufferedDocs must at least be 2 when enabled" }
@@ -255,6 +262,34 @@ public class Lucene10IndexWriter(
     private val pendingUpdates = LinkedHashMap<String, LinkedHashMap<String, HashMap<Int, IndexableField.DocValue>>>()
     private val newFiles = LinkedHashSet<String>()
 
+    /**
+     * Commits the deletion policy has kept, oldest first, as Lucene's `IndexFileDeleter` tracks them: their files are
+     * never deleted.
+     */
+    private val commits = ArrayList<CommitPoint>()
+
+    /** A commit as the deletion policy sees it, like Lucene's `IndexFileDeleter.CommitPoint`. */
+    private inner class CommitPoint(infos: SegmentInfos) : IndexCommit() {
+        private val segmentsFile = infos.segmentsFileName!!
+        private val files = infos.files(true).toSet()
+        private val gen = infos.generation
+        private val userData = infos.userData.toMap()
+        private val segmentCount = infos.size()
+        private var deleted = false
+
+        override fun getSegmentsFileName(): String = segmentsFile
+        override fun getFileNames(): Collection<String> = files
+        override fun getDirectory(): Directory = dir
+        override fun delete() {
+            deleted = true
+        }
+        override fun isDeleted(): Boolean = deleted
+        override fun getSegmentCount(): Int = segmentCount
+        override fun getGeneration(): Long = gen
+        override fun getUserData(): Map<String, String> = userData
+        override fun toString(): String = "IndexFileDeleter.CommitPoint($segmentsFile)"
+    }
+
     /** Files held by [incRefDeleter], by name, with how many holders each has. */
     private val heldFiles = HashMap<String, Int>()
 
@@ -302,6 +337,16 @@ public class Lucene10IndexWriter(
                 }
             }
         }
+        for (name in dir.listAll().filter { it.startsWith(IndexFileNames.SEGMENTS + "_") }.sortedBy { SegmentInfos.generationFromSegmentsFileName(it) }) {
+            commits += CommitPoint(SegmentInfos.readCommit(dir, name, Lucene104Codec.segmentInfoReader))
+        }
+        try {
+            config.deletionPolicy.onInit(commits.toList())
+        } catch (e: Throwable) {
+            lock.close()
+            throw e
+        }
+        commits.removeAll { it.isDeleted() }
         val existingSort = infos.segments.firstNotNullOfOrNull { it.info.indexSort }
         indexSort = when {
             config.indexSort == null -> existingSort
@@ -311,6 +356,8 @@ public class Lucene10IndexWriter(
                 throw IllegalArgumentException("cannot change the index sort from $existingSort to ${config.indexSort}")
             }
         }
+        // As Lucene's IndexFileDeleter at startup: commits the policy deleted, and files no commit uses, go now.
+        deleteUnreferenced()
     }
 
     /** Live documents in committed or flushed segments plus buffered documents not yet deleted. */
@@ -445,6 +492,58 @@ public class Lucene10IndexWriter(
         if (anyDeleted) changeVersion++
     }
 
+    /**
+     * Deletes every document, flushed or buffered, that matches one of [queries], as Lucene's
+     * `IndexWriter.deleteDocuments(Query...)`; a [com.oddlyclever.kucene.MatchAllDocsQuery] deletes everything, as
+     * [deleteAll] does. Buffered documents are flushed first so the queries can see them, which can end a segment
+     * sooner than Lucene would (see ADR-0016 on flush points); which documents are deleted is the same.
+     */
+    public fun deleteDocuments(vararg queries: com.oddlyclever.kucene.Query) {
+        checkOpen()
+        if (queries.any { it == com.oddlyclever.kucene.MatchAllDocsQuery }) {
+            deleteAll()
+            return
+        }
+        if (queries.isEmpty()) return
+        flush()
+        writePendingUpdates()
+        val segments = infos.segments.toList()
+        if (segments.isEmpty()) return
+        val matched = Array(segments.size) { ArrayList<Int>() }
+        nrtSnapshotReader().asStoreReader().use { reader ->
+            val searcher = com.oddlyclever.kucene.IndexSearcher(reader)
+            for (query in queries) {
+                searcher.search(query, object : com.oddlyclever.kucene.Collector {
+                    override fun scoreMode(): com.oddlyclever.kucene.ScoreMode = com.oddlyclever.kucene.ScoreMode.COMPLETE_NO_SCORES
+                    override fun getLeafCollector(context: com.oddlyclever.kucene.store.index.LeafReaderContext): com.oddlyclever.kucene.LeafCollector =
+                        object : com.oddlyclever.kucene.LeafCollector {
+                            override fun setScorer(scorer: com.oddlyclever.kucene.Scorable) {}
+                            override fun collect(doc: Int) {
+                                matched[context.ord] += doc
+                            }
+                        }
+                })
+            }
+        }
+        var anyDeleted = false
+        for ((i, sci) in segments.withIndex()) {
+            if (matched[i].isEmpty()) continue
+            withSegment(sci) { seg ->
+                val live = liveDocsOf(sci, seg)
+                var changed = false
+                for (doc in matched[i]) if (live.isLive(doc)) {
+                    live.delete(doc)
+                    changed = true
+                }
+                if (changed) {
+                    dirtyLiveDocs += sci.info.name
+                    anyDeleted = true
+                }
+            }
+        }
+        if (anyDeleted) changeVersion++
+    }
+
     /** Removes all documents (buffered and flushed) from the index until the next [commit] or [rollback]. */
     public fun deleteAll() {
         checkOpen()
@@ -528,6 +627,16 @@ public class Lucene10IndexWriter(
             updateDocValue(term, update)
         }
     }
+
+    /** Deletes the documents matching [query] and adds [documents] as one block, as Lucene's `updateDocuments(Query, ...)`. */
+    public fun updateDocuments(query: com.oddlyclever.kucene.Query, documents: List<Lucene10Document>) {
+        deleteDocuments(query)
+        addDocuments(documents)
+    }
+
+    /** Whether the writer has deletions: buffered deleted documents, pending deletes, or segments with deletions. */
+    public fun hasDeletions(): Boolean =
+        bufferedDeleted.any { it } || dirtyLiveDocs.isNotEmpty() || infos.segments.any { deletedCount(it) > 0 || it.softDelCount > 0 }
 
     /** Replaces all documents matching [term] with a contiguous block [documents]. */
     public fun updateDocuments(term: Term, documents: List<Lucene10Document>) {
@@ -849,6 +958,9 @@ public class Lucene10IndexWriter(
         infos.commit(dir, SegmentInfos.VERSION_10_6, LuceneVersion.LUCENE_10_6_0)
         committedInfos = infos.segments.toList()
         newFiles.clear()
+        commits += CommitPoint(infos)
+        config.deletionPolicy.onCommit(commits.toList())
+        commits.removeAll { it.isDeleted() }
         deleteUnreferenced()
         return infos.generation
     }
@@ -877,6 +989,11 @@ public class Lucene10IndexWriter(
             if (readerChangeVersion >= 0) infos.changed()
             readerChangeVersion = changeVersion
         }
+        return nrtSnapshotReader()
+    }
+
+    /** A point-in-time reader over the writer's current segments and pending deletes, without flushing. */
+    private fun nrtSnapshotReader(): Lucene10IndexReader {
         val snapshot = SegmentInfos(infos.indexCreatedVersionMajor).also {
             it.segments += infos.segments
             it.version = infos.version
@@ -1895,8 +2012,10 @@ public class Lucene10IndexWriter(
 
     private fun deleteUnreferenced() {
         val keep = HashSet(liveFileNames())
-        // Files held for replication stay until released (incRefDeleter / decRefDeleter).
+        // Files held for replication stay until released (incRefDeleter / decRefDeleter), and every commit the
+        // deletion policy kept stays whole.
         keep += heldFiles.keys
+        for (commit in commits) keep += commit.getFileNames()
         for (file in dir.listAll()) {
             if (file in keep) continue
             val isIndexFile = file.startsWith("_") || file.startsWith(SegmentInfos_SEGMENTS) || file.startsWith("pending_segments")

@@ -272,6 +272,7 @@ public open class LiveIndexWriterConfig {
     public fun toLucene10Config(): Lucene10IndexWriterConfig = Lucene10IndexWriterConfig(
         maxBufferedDocs = maxBufferedDocsValue,
         ramBufferSizeMB = ramBufferSizeMBValue,
+        deletionPolicy = deletionPolicyValue,
         useCompoundFile = useCompoundFileValue,
         indexSort = indexSortValue,
         softDeletesField = softDeletesFieldValue,
@@ -467,7 +468,7 @@ public open class IndexWriter(
         public val numDocs: Int,
     )
 
-    private val delegate: Lucene10IndexWriter
+    internal val delegate: Lucene10IndexWriter
     private var commitUserData: Map<String, String> = emptyMap()
     private var preparedSeq: Long = -1L
     private var seqNo: Long = 0L
@@ -548,6 +549,63 @@ public open class IndexWriter(
     public fun updateDocuments(term: Term, columnBatch: com.oddlyclever.kucene.document.column.ColumnBatch): Long =
         updateDocuments(term, converter.convert(columnBatch))
 
+    /** Atomically deletes the documents matching [query] and indexes [docs], as Lucene's `updateDocuments(Query, ...)`. */
+    public fun updateDocuments(query: com.oddlyclever.kucene.Query, docs: Iterable<Lucene10Document>): Long {
+        delegate.updateDocuments(query, docs.toList())
+        uncommitted = true
+        return ++seqNo
+    }
+
+    /** Atomically deletes the documents matching [query] and adds those of [columnBatch], as Lucene's `updateDocuments(Query, ColumnBatch)`. */
+    public fun updateDocuments(query: com.oddlyclever.kucene.Query, columnBatch: com.oddlyclever.kucene.document.column.ColumnBatch): Long =
+        updateDocuments(query, converter.convert(columnBatch))
+
+    /**
+     * Deletes [reader]'s document [docID], as Lucene's `tryDeleteDocument`: returns the operation's sequence number, or
+     * `-1` when the document's segment was merged away and nothing was deleted.
+     */
+    public fun tryDeleteDocument(reader: Lucene10IndexReader, docID: Int): Long {
+        if (delegate.tryDeleteDocument(reader, docID) < 0) return -1L
+        uncommitted = true
+        return ++seqNo
+    }
+
+    /**
+     * Updates numeric or binary doc values on [reader]'s document [docID], as Lucene's `tryUpdateDocValue`: returns the
+     * operation's sequence number, or `-1` when the document's segment was merged away.
+     */
+    public fun tryUpdateDocValue(reader: Lucene10IndexReader, docID: Int, vararg updates: IndexableField.DocValue): Long {
+        if (delegate.tryUpdateDocValue(reader, docID, *updates) < 0) return -1L
+        uncommitted = true
+        return ++seqNo
+    }
+
+    /** Sets sorted-numeric doc values field [field] to the single [value] on documents matching [term], as Lucene's `updateSortedNumericDocValue`. */
+    public fun updateSortedNumericDocValue(term: Term, field: String, value: Long): Long {
+        delegate.updateSortedNumericDocValue(term, field, value)
+        uncommitted = true
+        return ++seqNo
+    }
+
+    /** Whether the index has deletions not yet merged away, as Lucene's `IndexWriter.hasDeletions`. */
+    public fun hasDeletions(): Boolean = delegate.hasDeletions()
+
+    /** Returns the configured analyzer, as Lucene's `IndexWriter.getAnalyzer`. */
+    public fun getAnalyzer(): com.oddlyclever.kucene.Analyzer = cfg.getAnalyzer()
+
+    /** Returns the configured info stream, as Lucene's `IndexWriter.getInfoStream`. */
+    public fun getInfoStream(): InfoStream = cfg.getInfoStream()
+
+    /** Merges down to [maxNumSegments], as Lucene's `forceMerge(int, boolean)`; merges always run before returning, so [doWait] has no effect. */
+    public fun forceMerge(maxNumSegments: Int, @Suppress("UNUSED_PARAMETER") doWait: Boolean) {
+        forceMerge(maxNumSegments)
+    }
+
+    /** Raises the segment-name counter to at least [newCounter], as Lucene's `advanceSegmentInfosCounter(long)`. */
+    public fun advanceSegmentInfosCounter(newCounter: Long) {
+        while (delegate.segmentInfosCounter < newCounter) delegate.advanceSegmentInfosCounter()
+    }
+
     /** Soft-deletes documents matching [term] via [softDeletes] and indexes [doc]. */
     public fun softUpdateDocument(
         term: Term,
@@ -594,6 +652,13 @@ public open class IndexWriter(
     /** Deletes documents matching any of [terms]. */
     public fun deleteDocuments(vararg terms: Term): Long {
         delegate.deleteDocuments(*terms)
+        uncommitted = true
+        return ++seqNo
+    }
+
+    /** Deletes every document matching one of [queries], as Lucene's `IndexWriter.deleteDocuments(Query...)`; see [Lucene10IndexWriter.deleteDocuments]. */
+    public fun deleteDocuments(vararg queries: com.oddlyclever.kucene.Query): Long {
+        delegate.deleteDocuments(*queries)
         uncommitted = true
         return ++seqNo
     }

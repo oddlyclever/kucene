@@ -262,6 +262,22 @@ public object TokenSources {
     ): List<Token> = analyzer.tokenize(field, text)
 
     /**
+     * Analyzes the stored value of [field] in [doc] using [analyzer], matching Apache Lucene's
+     * deprecated `TokenSources.getTokenStream(Document, String, Analyzer)`.
+     *
+     * @throws IllegalArgumentException if [doc] does not contain a stored value for [field].
+     */
+    public fun getTokenStream(
+        doc: StoredDocument,
+        field: String,
+        analyzer: Analyzer,
+    ): List<Token> {
+        val text = doc.get(field)
+            ?: throw IllegalArgumentException("Field '$field' does not exist in document")
+        return getTokenStream(field, text, analyzer)
+    }
+
+    /**
      * Returns tokens for document [docId] and [field] in [reader] from term vectors if present
      * (throwing [IllegalArgumentException] if the term vector lacks offsets), or else analyzes
      * the stored field text loaded from [reader].

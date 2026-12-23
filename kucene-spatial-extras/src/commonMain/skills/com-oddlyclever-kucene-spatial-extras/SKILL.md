@@ -28,7 +28,7 @@ val args = SpatialArgs(SpatialOperation.Intersects, sf.circle(-73.98, 40.75, 0.2
 val hits = searcher.search(strategy.makeQuery(args), 10)
 ```
 
-For exact polygon filtering, combine `RecursivePrefixTreeStrategy` with `SerializedDVStrategy` inside `CompositeSpatialStrategy`, or index 4-field boxes with `BBoxStrategy` and rank via `makeOverlapRatioValueSource(...)`. For time ranges, index `UtcDateTime` or `[YYYY-MM TO YYYY-MM]` shapes from `DateRangePrefixTree.INSTANCE` with `NumberRangePrefixTreeStrategy`.
+For exact polygon filtering, combine `RecursivePrefixTreeStrategy` with `SerializedDVStrategy` inside `CompositeSpatialStrategy`, or index 4-field boxes with `BBoxStrategy` and rank via `makeOverlapRatioValueSource(...)`. For time ranges, index `UtcDateTime` or `[YYYY-MM TO YYYY-MM]` shapes from `DateRangePrefixTree.INSTANCE` with `NumberRangePrefixTreeStrategy` (and aggregate counts with `calcFacets(...)` returning `Facets` / `FacetParentVal`).
 
 ## Invariants and traps
 

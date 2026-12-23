@@ -359,6 +359,12 @@ public class Geo3dShapeFactory(
 
     override fun normY(y: Double): Double = y
 
+    /** Returns [z] unchanged, matching Apache Lucene's `Geo3dShapeFactory.normZ(double)`. */
+    public fun normZ(z: Double): Double = z
+
+    /** Returns [distance] unchanged, matching Apache Lucene's `Geo3dShapeFactory.normDist(double)`. */
+    public fun normDist(distance: Double): Double = distance
+
     override fun verifyX(x: Double) {
         require(x in -180.0..180.0) { "Longitude $x out of [-180, 180]" }
     }
@@ -366,6 +372,9 @@ public class Geo3dShapeFactory(
     override fun verifyY(y: Double) {
         require(y in -90.0..90.0) { "Latitude $y out of [-90, 90]" }
     }
+
+    /** No-op Z-coordinate check, matching Apache Lucene's `Geo3dShapeFactory.verifyZ(double)`. */
+    public fun verifyZ(v: Double) {}
 
     override fun pointXY(x: Double, y: Double): Point {
         val nx = normX(x)
@@ -377,6 +386,20 @@ public class Geo3dShapeFactory(
             nx * DistanceUtils.DEGREES_TO_RADIANS,
         )
         return Geo3dPointShape(pt, context)
+    }
+
+    /**
+     * Constructs a 3D point shape from Cartesian coordinates `(x, y, z)`, matching Apache Lucene's
+     * `Geo3dShapeFactory.pointXYZ(double, double, double)`.
+     */
+    public fun pointXYZ(x: Double, y: Double, z: Double): Point {
+        val point = GeoPoint(x, y, z)
+        val pointShape = GeoPointShapeFactory.makeGeoPointShape(
+            planetModel,
+            point.getLatitude(),
+            point.getLongitude(),
+        )
+        return Geo3dPointShape(pointShape, context)
     }
 
     override fun rect(minX: Double, maxX: Double, minY: Double, maxY: Double): Rectangle {

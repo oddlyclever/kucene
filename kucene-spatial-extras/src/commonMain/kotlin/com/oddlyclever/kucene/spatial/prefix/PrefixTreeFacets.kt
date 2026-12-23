@@ -1,6 +1,7 @@
 package com.oddlyclever.kucene.spatial.prefix
 
 import com.oddlyclever.kucene.spatial.prefix.tree.Cell
+import com.oddlyclever.kucene.spatial.prefix.tree.NumberRangePrefixTree
 import com.oddlyclever.kucene.spatial.shape.Rectangle
 import com.oddlyclever.kucene.spatial.shape.Shape
 import com.oddlyclever.kucene.spatial.shape.SpatialRelation
@@ -64,7 +65,11 @@ public object PrefixTreeFacetCounter {
         facetVisitor: FacetVisitor,
     ) {
         val grid = strategy.grid
-        val effectiveShape = queryShape ?: strategy.getSpatialContext().getWorldBounds()
+        val effectiveShape = queryShape ?: if (grid is NumberRangePrefixTree) {
+            grid.getWorldCell().getShape()
+        } else {
+            strategy.getSpatialContext().getWorldBounds()
+        }
         val te = context.reader.terms(strategy.getFieldName())?.iterator() ?: return
         var thisTerm = te.next() ?: return
         var indexedCell: Cell = grid.readCell(thisTerm, null)
@@ -80,6 +85,14 @@ public object PrefixTreeFacetCounter {
                 count++
             }
             return count
+        }
+
+        if (grid is NumberRangePrefixTree) {
+            val worldLeaf = grid.getWorldCell().apply { setLeaf() }
+            if (te.seekCeil(worldLeaf.getTokenStringWithLeaf()) == SeekStatus.FOUND) {
+                val cnt = countDocs()
+                if (cnt > 0) facetVisitor.visit(worldLeaf, cnt)
+            }
         }
 
         fun visitCellTree(cell: Cell) {

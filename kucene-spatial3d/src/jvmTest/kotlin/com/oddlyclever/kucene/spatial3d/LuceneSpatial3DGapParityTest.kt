@@ -17,6 +17,7 @@
 package com.oddlyclever.kucene.spatial3d
 
 import com.oddlyclever.kucene.spatial3d.geom.DistanceStyle
+import com.oddlyclever.kucene.spatial3d.geom.GeoAreaFactory
 import com.oddlyclever.kucene.spatial3d.geom.GeoBBoxFactory
 import com.oddlyclever.kucene.spatial3d.geom.GeoCircleFactory
 import com.oddlyclever.kucene.spatial3d.geom.GeoCompositePolygon
@@ -35,6 +36,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import org.apache.lucene.spatial3d.Geo3DDocValuesField as JGeo3DDocValuesField
 import org.apache.lucene.spatial3d.geom.DistanceStyle as JDistanceStyle
+import org.apache.lucene.spatial3d.geom.GeoAreaFactory as JGeoAreaFactory
 import org.apache.lucene.spatial3d.geom.GeoBBoxFactory as JGeoBBoxFactory
 import org.apache.lucene.spatial3d.geom.GeoCircleFactory as JGeoCircleFactory
 import org.apache.lucene.spatial3d.geom.GeoCompositePolygon as JGeoCompositePolygon
@@ -183,6 +185,30 @@ class LuceneSpatial3DGapParityTest {
         for ((kb, jb) in kBoxes) {
             assertEquals(jComposite.intersects(jb), kComposite.intersects(kb))
             assertEquals(jComposite.getRelationship(jb), kComposite.getRelationship(kb))
+        }
+    }
+
+    @Test
+    fun geoAreaFactoryMatchesLucene106() {
+        for ((km, jm) in listOf(PlanetModel.WGS84 to JPlanetModel.WGS84, PlanetModel.SPHERE to JPlanetModel.SPHERE)) {
+            val kLatLon = GeoAreaFactory.makeGeoArea(km, 0.4, -0.1, -0.3, 0.5)
+            val jLatLon = JGeoAreaFactory.makeGeoArea(jm, 0.4, -0.1, -0.3, 0.5)
+            val kXyz = GeoAreaFactory.makeGeoArea(km, 0.5, 1.0, -0.5, 0.5, -0.5, 0.5)
+            val jXyz = JGeoAreaFactory.makeGeoArea(jm, 0.5, 1.0, -0.5, 0.5, -0.5, 0.5)
+            val kShapes = listOf(
+                GeoCircleFactory.makeGeoCircle(km, 0.1, 0.1, 0.2),
+                GeoBBoxFactory.makeGeoBBox(km, 0.2, 0.0, -0.1, 0.2),
+                GeoCircleFactory.makeGeoCircle(km, -0.8, 1.5, 0.1),
+            )
+            val jShapes = listOf(
+                JGeoCircleFactory.makeGeoCircle(jm, 0.1, 0.1, 0.2),
+                JGeoBBoxFactory.makeGeoBBox(jm, 0.2, 0.0, -0.1, 0.2),
+                JGeoCircleFactory.makeGeoCircle(jm, -0.8, 1.5, 0.1),
+            )
+            for ((ks, js) in kShapes.zip(jShapes)) {
+                assertEquals(jLatLon.getRelationship(js), kLatLon.getRelationship(ks))
+                assertEquals(jXyz.getRelationship(js), kXyz.getRelationship(ks))
+            }
         }
     }
 }

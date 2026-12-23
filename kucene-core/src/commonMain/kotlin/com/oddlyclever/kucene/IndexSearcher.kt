@@ -261,9 +261,29 @@ public class IndexSearcher(
     }
 
     /**
+     * Searches [reader] for [query] and returns up to [topN] [FieldDoc] hits ordered by [sort], as Lucene's
+     * `IndexSearcher.search(Query, int, Sort, boolean)`: each hit carries its sort values, and its score only when
+     * [doDocScores] is set, even when [sort] sorts by score; otherwise the score is `NaN`, as in Lucene.
+     */
+    public fun search(query: Query, topN: Int, sort: Sort, doDocScores: Boolean): TopFieldDocs {
+        val docs = searchFieldDocs(query, topN, sort)
+        return if (doDocScores) docs else docs.copy(fieldDocs = docs.fieldDocs.map { it.copy(score = Float.NaN) })
+    }
+
+    /**
+     * Returns up to [topN] [FieldDoc] hits after [after] in [sort] order, as Lucene's
+     * `IndexSearcher.searchAfter(ScoreDoc, Query, int, Sort, boolean)`; scores as in [search] with `doDocScores`.
+     */
+    public fun searchAfter(after: FieldDoc, query: Query, topN: Int, sort: Sort, doDocScores: Boolean): TopFieldDocs {
+        val docs = searchAfterFieldDocs(after, query, topN, sort)
+        return if (doDocScores) docs else docs.copy(fieldDocs = docs.fieldDocs.map { it.copy(score = Float.NaN) })
+    }
+
+    /**
      * Searches [reader] for [query] and returns up to [topN] [FieldDoc] hits ordered by [sort]
-     * with each hit's extracted sort field values populated, matching Apache Lucene's
-     * `IndexSearcher.search(query, n, sort)` returning `TopFieldDocs`.
+     * with each hit's extracted sort field values and its score populated; Lucene's
+     * `IndexSearcher.search(query, n, sort)` leaves the score `NaN`, as [search] with
+     * `doDocScores = false` does.
      */
     public fun searchFieldDocs(query: Query, topN: Int = 10, sort: Sort): TopFieldDocs {
         checkClauseCount(query)
@@ -2021,6 +2041,13 @@ public class IndexSearcher(
         if (df == 0) return null
         return TermStatistics(term, df.toLong(), globalTotalTermFreq(field, term))
     }
+
+    /**
+     * Term statistics from aggregated [docFreq] and [totalTermFreq], as Lucene's
+     * `IndexSearcher.termStatistics(Term, int, long)`.
+     */
+    public fun termStatistics(field: String, term: String, docFreq: Int, totalTermFreq: Long): TermStatistics =
+        TermStatistics(term, docFreq.toLong(), totalTermFreq)
 
     /** The reader this searcher searches, matching Lucene's `IndexSearcher.getIndexReader`. */
     public fun getIndexReader(): IndexReader = reader

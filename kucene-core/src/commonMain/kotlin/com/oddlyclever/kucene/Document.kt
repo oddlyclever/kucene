@@ -39,22 +39,37 @@ public sealed interface Field {
 /** A text field that is analysed into terms and indexed with token positions. */
 public data class TextField(
     override val name: String,
-    override val value: String,
+    override var value: String,
     override val stored: Boolean = false,
-) : Field
+) : Field {
+    /** Changes the value, as Lucene's `Field.setStringValue`, so one instance can be reused across documents. */
+    public fun setStringValue(value: String) {
+        this.value = value
+    }
+}
 
 /** An exact-match string field indexed as a single un-tokenised term. */
 public data class StringField(
     override val name: String,
-    override val value: String,
+    override var value: String,
     override val stored: Boolean = true,
-) : Field
+) : Field {
+    /** Changes the value, as Lucene's `Field.setStringValue`, so one instance can be reused across documents. */
+    public fun setStringValue(value: String) {
+        this.value = value
+    }
+}
 
 /** A value stored with the document for retrieval without indexing. */
 public data class StoredField(
     override val name: String,
-    override val value: String,
+    override var value: String,
 ) : Field {
+    /** Changes the value, as Lucene's `Field.setStringValue`, so one instance can be reused across documents. */
+    public fun setStringValue(value: String) {
+        this.value = value
+    }
+
     override val stored: Boolean = true
 }
 
@@ -63,8 +78,13 @@ public data class StoredField(
  */
 public data class IntPointField(
     override val name: String,
-    public val pointValue: Int,
+    public var pointValue: Int,
 ) : Field {
+    /** Changes the value, as Lucene's `Field.setIntValue`, so one instance can be reused across documents. */
+    public fun setIntValue(value: Int) {
+        this.pointValue = value
+    }
+
     override val value: String get() = pointValue.toString()
     override val stored: Boolean = false
 }
@@ -74,8 +94,13 @@ public data class IntPointField(
  */
 public data class LongPointField(
     override val name: String,
-    public val pointValue: Long,
+    public var pointValue: Long,
 ) : Field {
+    /** Changes the value, as Lucene's `Field.setLongValue`, so one instance can be reused across documents. */
+    public fun setLongValue(value: Long) {
+        this.pointValue = value
+    }
+
     override val value: String get() = pointValue.toString()
     override val stored: Boolean = false
 }
@@ -85,8 +110,13 @@ public data class LongPointField(
  */
 public data class DoublePointField(
     override val name: String,
-    public val pointValue: Double,
+    public var pointValue: Double,
 ) : Field {
+    /** Changes the value, as Lucene's `Field.setDoubleValue`, so one instance can be reused across documents. */
+    public fun setDoubleValue(value: Double) {
+        this.pointValue = value
+    }
+
     override val value: String get() = pointValue.toString()
     override val stored: Boolean = false
 }
@@ -137,8 +167,13 @@ public open class PackedPointField(
  */
 public data class SortedNumericDocValuesField(
     override val name: String,
-    public val numericValue: Long,
+    public var numericValue: Long,
 ) : Field {
+    /** Changes the value, as Lucene's `Field.setLongValue`, so one instance can be reused across documents. */
+    public fun setLongValue(value: Long) {
+        this.numericValue = value
+    }
+
     override val value: String get() = numericValue.toString()
     override val stored: Boolean = false
 
@@ -167,8 +202,13 @@ public data class SortedNumericDocValuesField(
 
 public data class NumericDocValuesField(
     override val name: String,
-    public val numericValue: Long,
+    public var numericValue: Long,
 ) : Field {
+    /** Changes the value, as Lucene's `Field.setLongValue`, so one instance can be reused across documents. */
+    public fun setLongValue(value: Long) {
+        this.numericValue = value
+    }
+
     override val value: String get() = numericValue.toString()
     override val stored: Boolean = false
 
@@ -200,8 +240,10 @@ public data class NumericDocValuesField(
  */
 public data class DoubleDocValuesField(
     override val name: String,
-    public val doubleValue: Double,
+    public var doubleValue: Double,
 ) : Field {
+    // The `doubleValue` property's setter is Lucene's `setDoubleValue` on the JVM.
+
     override val value: String get() = doubleValue.toString()
     override val stored: Boolean = false
 }
@@ -212,8 +254,10 @@ public data class DoubleDocValuesField(
  */
 public data class FloatDocValuesField(
     override val name: String,
-    public val floatValue: Float,
+    public var floatValue: Float,
 ) : Field {
+    // The `floatValue` property's setter is Lucene's `setFloatValue` on the JVM.
+
     override val value: String get() = floatValue.toString()
     override val stored: Boolean = false
 }
@@ -327,16 +371,48 @@ public open class BinaryDocValuesField(
 }
 
 /**
- * A unit of indexing and search: an immutable ordered collection of named [fields], matching the
- * read/iteration surface of Apache Lucene's `org.apache.lucene.document.Document`.
- *
- * Because [Document] is an immutable Kotlin data class, Lucene's in-place mutators (`add`,
- * `clear`, `removeField`, `removeFields`) are intentionally omitted; construct updated documents
- * with `copy(fields = ...)` instead.
+ * A unit of indexing and search: an ordered collection of named [fields], as Apache Lucene's
+ * `org.apache.lucene.document.Document`, including its mutators ([add], [removeField], [removeFields], [clear]).
+ * Two documents are equal when they hold equal fields in the same order.
  */
-public data class Document(
-    public val fields: List<Field> = emptyList(),
+public class Document(
+    fields: List<Field> = emptyList(),
 ) : Iterable<Field> {
+    private val fieldList: MutableList<Field> = fields.toMutableList()
+
+    /** The document's fields, in the order they were added. */
+    public val fields: List<Field> get() = fieldList
+
+    /** Adds [field] at the end, as Lucene's `Document.add`. */
+    public fun add(field: Field) {
+        fieldList += field
+    }
+
+    /** Removes the first field named [name], if any, as Lucene's `Document.removeField`. */
+    public fun removeField(name: String) {
+        val i = fieldList.indexOfFirst { it.name == name }
+        if (i >= 0) fieldList.removeAt(i)
+    }
+
+    /** Removes every field named [name], as Lucene's `Document.removeFields`. */
+    public fun removeFields(name: String) {
+        fieldList.removeAll { it.name == name }
+    }
+
+    /** Removes every field, as Lucene's `Document.clear`. */
+    public fun clear() {
+        fieldList.clear()
+    }
+
+    /** A new document with [fields], by default this one's. */
+    public fun copy(fields: List<Field> = this.fields): Document = Document(fields)
+
+    override fun equals(other: Any?): Boolean = other is Document && fields == other.fields
+
+    override fun hashCode(): Int = fields.hashCode()
+
+    override fun toString(): String = "Document<${fields.joinToString(" ")}>"
+
     override fun iterator(): Iterator<Field> = fields.iterator()
 
     /** Returns the first [Field] matching [name], or `null` if absent, matching Lucene's `getField`. */

@@ -439,6 +439,14 @@ public object PackedInts {
         }
     }
 
+    /** Returns the minimum number of bits (`1..32`) needed to represent non-negative [v]. */
+    public fun bitsRequired(v: Int): Int {
+        if (v < 0) {
+            throw IllegalArgumentException("v must be >= 0 (got $v)")
+        }
+        return unsignedBitsRequired(v)
+    }
+
     /** Returns the minimum number of bits (`1..64`) needed to represent non-negative [v]. */
     public fun bitsRequired(v: Long): Int {
         if (v < 0L) {
@@ -446,6 +454,9 @@ public object PackedInts {
         }
         return unsignedBitsRequired(v)
     }
+
+    /** Returns the minimum number of bits (`1..32`) needed to represent unsigned 32-bit [bits]. */
+    public fun unsignedBitsRequired(bits: Int): Int = maxOf(1, 32 - bits.countLeadingZeroBits())
 
     /** Returns the minimum number of bits (`1..64`) needed to represent unsigned 64-bit [bits]. */
     public fun unsignedBitsRequired(bits: Long): Int = maxOf(1, 64 - bits.countLeadingZeroBits())

@@ -43,6 +43,10 @@ public class CustomAnalyzer internal constructor(
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
 
+    override fun getPositionIncrementGap(fieldName: String): Int = positionIncrementGap
+
+    override fun getOffsetGap(fieldName: String): Int = offsetGap
+
     /** Returns the configured [CharFilterFactory] chain backing this analyzer. */
     public fun getCharFilterFactories(): List<CharFilterFactory> = charFilterFactoryList
 

@@ -679,3 +679,17 @@ public open class MergeOnFlushMergePolicy(
         }
     }
 }
+
+/**
+ * The [MergePolicy.MergeContext] a policy's context-free `find*` overloads use: deletes from each segment's own delete
+ * count, sizes from [MergePolicy.MergeContext.sizeInBytes]'s estimate, and no segments merging.
+ */
+internal object DefaultMergeContext : MergePolicy.MergeContext {
+    override fun numDeletedDocs(info: SegmentCommitInfo): Int = info.delCount
+
+    override fun numDeletesToMerge(info: SegmentCommitInfo): Int = info.delCount
+
+    override fun getInfoStream(): com.oddlyclever.kucene.store.InfoStream = com.oddlyclever.kucene.store.InfoStream.NO_OUTPUT
+
+    override fun getMergingSegments(): Set<SegmentCommitInfo> = emptySet()
+}

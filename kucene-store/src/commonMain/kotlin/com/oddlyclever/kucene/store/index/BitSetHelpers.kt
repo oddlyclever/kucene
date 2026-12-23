@@ -20,17 +20,17 @@ public class FixedBits(
      *
      * @throws IllegalArgumentException if [target] has set bits beyond `length - offset`.
      */
-    public fun applyMask(target: FixedBitSet, offset: Int) {
-        val len = minOf(target.length, bitSet.length - offset)
+    override fun applyMask(bitSet: FixedBitSet, offset: Int) {
+        val len = minOf(bitSet.length, this.bitSet.length - offset)
         if (len > 0) {
             for (i in 0 until len) {
-                if (!bitSet.get(offset + i)) {
-                    target.clear(i)
+                if (!this.bitSet.get(offset + i)) {
+                    bitSet.clear(i)
                 }
             }
         }
-        if (len < target.length) {
-            val stray = target.nextSetBit(maxOf(0, len))
+        if (len < bitSet.length) {
+            val stray = bitSet.nextSetBit(maxOf(0, len))
             require(stray < 0) { "Some bits are set beyond the end of live docs" }
         }
     }

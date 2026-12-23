@@ -15,6 +15,9 @@ import com.oddlyclever.kucene.Token
 public class ASCIIFoldingFilter(
     private val preserveOriginal: Boolean = false,
 ) : TokenFilter {
+    /** Returns `true` if original tokens are preserved alongside folded forms, matching Lucene's `ASCIIFoldingFilter.isPreserveOriginal`. */
+    public fun isPreserveOriginal(): Boolean = preserveOriginal
+
     override fun filter(tokens: List<Token>): List<Token> {
         val out = ArrayList<Token>(tokens.size)
         for (token in tokens) {

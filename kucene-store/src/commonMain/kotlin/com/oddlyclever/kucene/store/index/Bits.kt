@@ -10,6 +10,26 @@ public interface Bits {
     /** Returns `true` if bit [index] is set. */
     public fun get(index: Int): Boolean
 
+    /**
+     * Clears bits in [bitSet] whose corresponding index `offset + i` is clear in this [Bits],
+     * matching Apache Lucene's `Bits.applyMask`.
+     *
+     * @throws IllegalArgumentException if [bitSet] contains set bits at or beyond `length - offset`.
+     */
+    public fun applyMask(bitSet: FixedBitSet, offset: Int) {
+        var i = bitSet.nextSetBit(0)
+        while (i >= 0 && i != DocIdSetIterator.NO_MORE_DOCS) {
+            val target = offset + i
+            if (target < 0 || target >= length) {
+                throw IllegalArgumentException("Some bits are set beyond the end of live docs")
+            }
+            if (!get(target)) {
+                bitSet.clear(i)
+            }
+            i = if (i + 1 >= bitSet.length) -1 else bitSet.nextSetBit(i + 1)
+        }
+    }
+
     /** [Bits] instance where every bit in `0 until length` is set. */
     public class MatchAllBits(override val length: Int) : Bits {
         override fun get(index: Int): Boolean = true
@@ -113,7 +133,7 @@ public abstract class BitSet : Bits {
      *
      * @throws IllegalArgumentException if [bitSet] contains set bits at or beyond `length - offset`.
      */
-    public open fun applyMask(bitSet: FixedBitSet, offset: Int) {
+    public override fun applyMask(bitSet: FixedBitSet, offset: Int) {
         var i = bitSet.nextSetBit(0)
         while (i >= 0) {
             val target = offset + i
@@ -289,6 +309,13 @@ public class FixedBitSet : BitSet {
         words.fill(0L)
     }
 
+    /** Flips (inverts) bit [index]. */
+    public fun flip(index: Int) {
+        require(index in 0 until numBits) { "index out of bounds: $index (numBits=$numBits)" }
+        val wordNum = index ushr 6
+        words[wordNum] = words[wordNum] xor (1L shl (index and 63))
+    }
+
     /** Flips (inverts) all bits in `[startIndex, endIndex)`. */
     public fun flip(startIndex: Int, endIndex: Int) {
         require(startIndex in 0..numBits) { "startIndex out of bounds: $startIndex (numBits=$numBits)" }
@@ -316,6 +343,31 @@ public class FixedBitSet : BitSet {
         for (w in words) {
             count += w.countOneBits()
         }
+        return count
+    }
+
+    /**
+     * Returns the number of set bits in `[startIndex, endIndex)`, matching Apache Lucene's
+     * `FixedBitSet.cardinality(int, int)`.
+     */
+    public fun cardinality(startIndex: Int, endIndex: Int): Int {
+        require(startIndex in 0..numBits) { "startIndex out of bounds: $startIndex (numBits=$numBits)" }
+        require(endIndex in 0..numBits) { "endIndex out of bounds: $endIndex (numBits=$numBits)" }
+        require(startIndex <= endIndex) { "startIndex ($startIndex) must be <= endIndex ($endIndex)" }
+        if (startIndex == endIndex) return 0
+
+        val startWord = startIndex ushr 6
+        val endWord = (endIndex - 1) ushr 6
+        val startMask = -1L shl (startIndex and 63)
+        val endMask = -1L ushr (-endIndex and 63)
+        if (startWord == endWord) {
+            return (words[startWord] and startMask and endMask).countOneBits()
+        }
+        var count = (words[startWord] and startMask).countOneBits()
+        for (i in startWord + 1 until endWord) {
+            count += words[i].countOneBits()
+        }
+        count += (words[endWord] and endMask).countOneBits()
         return count
     }
 
@@ -479,6 +531,18 @@ public class FixedBitSet : BitSet {
         }
         for (i in otherWords.indices) {
             words[i] = words[i] xor otherWords[i]
+        }
+    }
+
+    /**
+     * Bitwise XOR in place for every doc ID emitted by [iter], matching Apache Lucene's
+     * `FixedBitSet.xor(DocIdSetIterator)`.
+     */
+    public fun xor(iter: DocIdSetIterator) {
+        var doc = iter.nextDoc()
+        while (doc != DocIdSetIterator.NO_MORE_DOCS) {
+            flip(doc)
+            doc = iter.nextDoc()
         }
     }
 
@@ -664,7 +728,12 @@ public class FixedBitSet : BitSet {
             return result
         }
 
-        private fun andRange(
+        /**
+         * Performs an in-place bitwise AND of [lengthInitial] bits from [source] starting at
+         * [sourceFromInitial] into [dest] starting at [destFromInitial], matching Apache Lucene's
+         * `FixedBitSet.andRange`.
+         */
+        public fun andRange(
             source: FixedBitSet,
             sourceFromInitial: Int,
             dest: FixedBitSet,

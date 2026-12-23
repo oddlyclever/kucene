@@ -42,3 +42,4 @@ include(":kucene-analysis-icu-translit") // ICU built-in transliteration rules a
 include(":kucene-analysis-icu") // ICU normalization, UTR #30 search folding and script-aware tokenization
 include(":kucene-analysis-opennlp") // OpenNLP sentence detection, tokenization, POS tagging, chunking, lemmatization, and NER
 include(":kucene-replicator") // near-real-time segment replication from a primary to replicas
+include(":kucene-lucene-api") // Lucene-named aliases (Term, BytesRef, SortField.Type, IOContext) to ease porting Lucene code

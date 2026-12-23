@@ -56,6 +56,42 @@ public open class QueryVisitor {
     }
 }
 
+/**
+ * Visits a [CompiledAutomaton] on [field] for [parent] using [visitor], matching Apache Lucene's
+ * `CompiledAutomaton.visit(QueryVisitor, Query, String)`.
+ */
+public fun CompiledAutomaton.visit(visitor: QueryVisitor, parent: Query, field: String) {
+    if (!visitor.acceptField(field)) return
+    when (type) {
+        CompiledAutomaton.AUTOMATON_TYPE.NONE -> Unit
+        CompiledAutomaton.AUTOMATON_TYPE.SINGLE -> {
+            val singleBytes = term
+            if (singleBytes != null) {
+                visitor.consumeTerms(parent, QueryTerm(field, singleBytes.decodeToString()))
+            }
+        }
+        CompiledAutomaton.AUTOMATON_TYPE.ALL -> {
+            visitor.consumeTermsMatching(parent, field) { true }
+        }
+        CompiledAutomaton.AUTOMATON_TYPE.NORMAL -> {
+            val runnable = getByteRunnable()
+            if (runnable == null) {
+                visitor.visitLeaf(parent)
+            } else {
+                visitor.consumeTermsMatching(parent, field) { text ->
+                    var state = 0
+                    val bytes = text.encodeToByteArray()
+                    for (b in bytes) {
+                        state = runnable.step(state, b.toInt() and 0xFF)
+                        if (state == -1) return@consumeTermsMatching false
+                    }
+                    runnable.isAccept(state)
+                }
+            }
+        }
+    }
+}
+
 private fun Query.visitFieldLeaf(field: String, visitor: QueryVisitor) {
     if (visitor.acceptField(field)) visitor.visitLeaf(this)
 }
@@ -238,21 +274,7 @@ internal fun Query.visitBuiltIn(visitor: QueryVisitor): Unit = when (this) {
     is PrefixQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field) { it.startsWith(prefix) } else Unit
     is WildcardQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field) { matchesWildcardPattern(it, pattern) } else Unit
     is RegexpQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field, ::matches) else Unit
-    is AutomatonQuery -> if (visitor.acceptField(field)) {
-        when (compiled.type) {
-            CompiledAutomaton.AUTOMATON_TYPE.NONE -> Unit
-            CompiledAutomaton.AUTOMATON_TYPE.SINGLE -> {
-                val singleBytes = compiled.term
-                if (singleBytes != null) {
-                    visitor.consumeTerms(this, QueryTerm(field, singleBytes.decodeToString()))
-                } else {
-                    Unit
-                }
-            }
-            CompiledAutomaton.AUTOMATON_TYPE.ALL,
-            CompiledAutomaton.AUTOMATON_TYPE.NORMAL -> visitor.visitLeaf(this)
-        }
-    } else Unit
+    is AutomatonQuery -> compiled.visit(visitor, this, field)
     is FuzzyQuery -> visitFieldLeaf(field, visitor)
     is TermRangeQuery -> if (visitor.acceptField(field)) {
         visitor.consumeTermsMatching(this, field) { matchesTermRange(it, lowerTerm, upperTerm, includeLower, includeUpper) }

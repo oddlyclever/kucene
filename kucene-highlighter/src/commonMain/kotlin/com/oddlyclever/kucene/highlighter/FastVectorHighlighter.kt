@@ -1706,6 +1706,26 @@ public class FastVectorHighlighter(
     }
 
     /**
+     * Returns the single best highlighted fragment for [fieldName] using explicit builders, tags,
+     * and [encoder], matching Apache Lucene's 10-argument `FastVectorHighlighter.getBestFragment`.
+     */
+    public fun getBestFragment(
+        fieldQuery: FieldQuery,
+        reader: IndexReader,
+        docId: Int,
+        fieldName: String,
+        fragCharSize: Int,
+        fragListBuilder: FragListBuilder,
+        fragmentsBuilder: FragmentsBuilder,
+        preTags: Array<String>,
+        postTags: Array<String>,
+        encoder: Encoder,
+    ): String? {
+        val fieldFragList = getFieldFragList(fragListBuilder, fieldQuery, reader, docId, fieldName, fragCharSize)
+        return fragmentsBuilder.createFragment(reader, docId, fieldName, fieldFragList, preTags, postTags, encoder)
+    }
+
+    /**
      * Returns up to [maxNumFragments] fragments scanning [matchedFields] for matches and rendering
      * snippets from [storedField].
      */

@@ -469,13 +469,4 @@ public open class TieredMergePolicy : MergePolicy() {
     }
 
     /** Context for callers that pass none: no segments merging, deletes from the commit, sizes estimated. */
-    private object DefaultMergeContext : MergeContext {
-        override fun numDeletedDocs(info: SegmentCommitInfo): Int = info.delCount
-
-        override fun numDeletesToMerge(info: SegmentCommitInfo): Int = info.delCount
-
-        override fun getInfoStream(): com.oddlyclever.kucene.store.InfoStream = com.oddlyclever.kucene.store.InfoStream.NO_OUTPUT
-
-        override fun getMergingSegments(): Set<SegmentCommitInfo> = emptySet()
-    }
 }

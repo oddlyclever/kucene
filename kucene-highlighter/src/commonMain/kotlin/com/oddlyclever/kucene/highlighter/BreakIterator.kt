@@ -96,6 +96,20 @@ public class WholeBreakIterator : BreakIterator {
     override fun next(): Int =
         if (currentPos == end) BreakIterator.DONE else last()
 
+    /** Advances [n] boundaries forward (or backward if negative) and returns [current], matching Lucene's `WholeBreakIterator.next(int)`. */
+    public fun next(n: Int): Int {
+        if (n < 0) {
+            for (i in 0 until -n) {
+                previous()
+            }
+        } else {
+            for (i in 0 until n) {
+                next()
+            }
+        }
+        return current()
+    }
+
     override fun previous(): Int =
         if (currentPos == start) BreakIterator.DONE else first()
 
@@ -154,6 +168,20 @@ public class CustomSeparatorBreakIterator(
     override fun next(): Int {
         if (charPos == textValue.length) return BreakIterator.DONE
         return advanceForward()
+    }
+
+    /** Advances [n] boundaries forward (or backward if negative) and returns [current], matching Lucene's `CustomSeparatorBreakIterator.next(int)`. */
+    public fun next(n: Int): Int {
+        if (n < 0) {
+            for (i in 0 until -n) {
+                previous()
+            }
+        } else {
+            for (i in 0 until n) {
+                next()
+            }
+        }
+        return current()
     }
 
     private fun advanceForward(): Int {

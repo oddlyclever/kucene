@@ -106,7 +106,27 @@ public data class HunspellDictEntry(
     public val root: String,
     public val morphologicalData: String,
     public val flags: String = "",
-)
+) {
+    /**
+     * Returns all values tagged with [key] (for example `"po:"` or `"st:"`) in
+     * [morphologicalData], with the [key] prefix stripped, matching Apache Lucene's
+     * `DictEntry.getMorphologicalValues(String)`.
+     */
+    public fun getMorphologicalValues(key: String): List<String> {
+        if (morphologicalData.isBlank()) return emptyList()
+        val result = ArrayList<String>()
+        for (token in morphologicalData.trim().split(WHITESPACE_REGEX)) {
+            if (token.startsWith(key)) {
+                result.add(token.substring(key.length))
+            }
+        }
+        return result
+    }
+
+    private companion object {
+        private val WHITESPACE_REGEX = Regex("\\s+")
+    }
+}
 
 /**
  * Morphological decomposition of a non-compound word returned by [Hunspell.analyzeSimpleWord].

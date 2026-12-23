@@ -696,6 +696,9 @@ public data class BooleanQuery(
 ) : Query, Iterable<BooleanClause> {
     /** Iterates over [clauses] in declaration order, matching Lucene's `BooleanQuery.iterator`. */
     override fun iterator(): Iterator<BooleanClause> = clauses.iterator()
+
+    /** The queries of the clauses with [occur], in order, as Lucene's `BooleanQuery.getClauses(Occur)`. */
+    public fun getClauses(occur: Occur): List<Query> = clauses.filter { it.occur == occur }.map { it.query }
     init {
         require(minimumNumberShouldMatch >= 0) { "minimumNumberShouldMatch must be >= 0, got $minimumNumberShouldMatch" }
         if (clauses.size > IndexSearcher.maxClauseCount) throw IndexSearcher.TooManyClauses()

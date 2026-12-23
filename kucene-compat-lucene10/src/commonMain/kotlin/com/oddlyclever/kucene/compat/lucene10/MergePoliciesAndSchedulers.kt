@@ -280,8 +280,10 @@ public class NoMergeScheduler private constructor() : MergeScheduler() {
 }
 
 /**
- * Abstract logarithmic-base merge policy grouping similarly sized contiguous segments into merges of
- * size [mergeFactor], matching Apache Lucene's `org.apache.lucene.index.LogMergePolicy`.
+ * Merges segments of roughly equal size, measured on a log scale, as Lucene 10.6's
+ * `org.apache.lucene.index.LogMergePolicy` does: a port of its natural, forced and forced-deletes merge selection,
+ * checked against Lucene's by `LuceneLogMergePolicyParityTest`. Segments merge in index order, `mergeFactor` at a
+ * time, so documents keep their relative order.
  */
 public abstract class LogMergePolicy protected constructor() : MergePolicy() {
     private var mergeFactorValue: Int = DEFAULT_MERGE_FACTOR
@@ -293,98 +295,137 @@ public abstract class LogMergePolicy protected constructor() : MergePolicy() {
         setNoCFSRatio(DEFAULT_NO_CFS_RATIO)
     }
 
-    /** Segments smaller than this size merge immediately as minimum-tier segments. */
+    /** Segments smaller than this merge as if they were this size, the lowest level. */
     protected var minMergeSize: Long = 0L
 
-    /** Maximum size eligible for natural (non-forced) merges. */
-    protected var maxMergeSize: Long = Long.MAX_VALUE
+    /** Segments, and merges, larger than this are left out of natural merges. */
+    protected var maxMergeSize: Long = 0L
 
-    /** Maximum size eligible for forced merges. */
+    /** Segments larger than this are left out of forced merges. */
     protected var maxMergeSizeForForcedMerge: Long = Long.MAX_VALUE
 
-    /** Returns the number of segments merged at once per logarithmic tier. */
+    /** Returns the number of segments merged at once (`10` by default). */
     public fun getMergeFactor(): Int = mergeFactorValue
 
-    /** Sets the number of segments merged at once per logarithmic tier (`>= 2`). */
+    /** Sets the number of segments merged at once; at least 2. */
     public fun setMergeFactor(mergeFactor: Int) {
         require(mergeFactor >= 2) { "mergeFactor cannot be less than 2" }
         this.mergeFactorValue = mergeFactor
     }
 
-    /** Returns the document limit above which a segment is never selected for natural merges. */
+    /** Returns the most documents a natural merge may produce. */
     public fun getMaxMergeDocs(): Int = maxMergeDocsValue
 
-    /** Sets the maximum document count for naturally mergeable segments. */
+    /** Sets the most documents a natural merge may produce. */
     public fun setMaxMergeDocs(maxMergeDocs: Int) {
         this.maxMergeDocsValue = maxMergeDocs
     }
 
-    /** Returns whether segment sizes are discounted proportionally to deleted document counts. */
+    /** Returns whether deleted documents are subtracted from a segment's size. */
     public fun getCalibrateSizeByDeletes(): Boolean = calibrateSizeByDeletesValue
 
-    /** Sets whether deleted documents discount a segment's estimated merge size. */
+    /** Sets whether deleted documents are subtracted from a segment's size (`true` by default). */
     public fun setCalibrateSizeByDeletes(calibrateSizeByDeletes: Boolean) {
         this.calibrateSizeByDeletesValue = calibrateSizeByDeletes
     }
 
-    /** Returns target search concurrency (`1` default), matching `LogMergePolicy.getTargetSearchConcurrency`. */
+    /** Returns the search concurrency natural merges keep the index split for (`1` by default). */
     public fun getTargetSearchConcurrency(): Int = targetSearchConcurrencyValue
 
-    /** Sets target search concurrency (`>= 1`), matching `LogMergePolicy.setTargetSearchConcurrency`. */
+    /** Sets the search concurrency natural merges keep the index split for: no merge exceeds 1/N of the documents. */
     public fun setTargetSearchConcurrency(targetSearchConcurrency: Int) {
         require(targetSearchConcurrency >= 1) { "targetSearchConcurrency must be >= 1 (got $targetSearchConcurrency)" }
         this.targetSearchConcurrencyValue = targetSearchConcurrency
     }
 
-    /** Computes the sizing metric for [info] (byte size or doc count depending on subclass). */
-    protected abstract fun size(info: SegmentCommitInfo): Long
+    /** [info]'s size as this policy measures it: bytes or documents. */
+    abstract override fun size(info: SegmentCommitInfo, mergeContext: MergeContext): Long
 
-    /** Computes logarithmic tier size adjustment (optionally discounted by deletions). */
-    protected fun effectiveSize(info: SegmentCommitInfo): Long {
-        val raw = size(info)
-        if (!calibrateSizeByDeletesValue || info.info.maxDoc == 0) return raw
-        val liveRatio = (info.info.maxDoc - info.delCount).toDouble() / info.info.maxDoc.toDouble()
-        return (raw.toDouble() * liveRatio).toLong()
+    /** [info]'s document count, less deletes when [getCalibrateSizeByDeletes]. */
+    protected fun sizeDocs(info: SegmentCommitInfo, mergeContext: MergeContext): Long =
+        if (calibrateSizeByDeletesValue) info.info.maxDoc - mergeContext.numDeletesToMerge(info).toLong() else info.info.maxDoc.toLong()
+
+    /** [info]'s byte size, prorated for deletes when [getCalibrateSizeByDeletes]. */
+    protected fun sizeBytes(info: SegmentCommitInfo, mergeContext: MergeContext): Long =
+        if (calibrateSizeByDeletesValue) super.size(info, mergeContext) else mergeContext.sizeInBytes(info)
+
+    /** Whether no more than [maxNumSegments] segments are to be merged and a lone original one is already merged. */
+    protected fun isMerged(
+        infos: SegmentInfos,
+        maxNumSegments: Int,
+        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+        mergeContext: MergeContext,
+    ): Boolean {
+        var numToMerge = 0
+        var mergeInfo: SegmentCommitInfo? = null
+        var segmentIsOriginal = false
+        var i = 0
+        while (i < infos.segments.size && numToMerge <= maxNumSegments) {
+            val info = infos.segments[i]
+            val isOriginal = segmentsToMerge[info]
+            if (isOriginal != null) {
+                segmentIsOriginal = isOriginal
+                numToMerge++
+                mergeInfo = info
+            }
+            i++
+        }
+        return numToMerge <= maxNumSegments && (numToMerge != 1 || !segmentIsOriginal || isMerged(infos, mergeInfo!!, mergeContext))
     }
 
-    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? {
-        val segments = segmentInfos.segments
-        if (segments.size < mergeFactorValue) return null
-        val levels = segments.map { info ->
-            val s = effectiveSize(info).coerceAtLeast(1L)
-            if (s < minMergeSize) {
-                ln(maxOf(1L, minMergeSize).toDouble()) / ln(mergeFactorValue.toDouble())
-            } else {
-                ln(s.toDouble()) / ln(mergeFactorValue.toDouble())
+    override fun maxFullFlushMergeSize(): Long = minMergeSize
+
+    private fun findForcedMergesSizeLimit(infos: SegmentInfos, lastIn: Int, mergeContext: MergeContext): MergeSpecification? {
+        var last = lastIn
+        val spec = MergeSpecification()
+        val segments = infos.segments
+        var start = last - 1
+        while (start >= 0) {
+            val info = segments[start]
+            if (size(info, mergeContext) > maxMergeSizeForForcedMerge || sizeDocs(info, mergeContext) > maxMergeDocsValue) {
+                if (last - start - 1 > 1 || (start != last - 1 && !isMerged(infos, segments[start + 1], mergeContext))) {
+                    spec.add(OneMerge(segments.subList(start + 1, last).toList()))
+                }
+                last = start
+            } else if (last - start == mergeFactorValue) {
+                spec.add(OneMerge(segments.subList(start, last).toList()))
+                last = start
             }
+            --start
         }
-        val spec = MergePolicy.MergeSpecification()
-        var start = 0
-        while (start < segments.size) {
-            var maxLevel = levels[start]
-            var i = start + 1
-            while (i < segments.size) {
-                if (levels[i] > maxLevel) maxLevel = levels[i]
-                i++
-            }
-            val levelBottom = maxLevel - LEVEL_LOG_SPAN
-            var upto = segments.size - 1
-            while (upto >= start && levels[upto] < levelBottom) {
-                upto--
-            }
-            var end = start + mergeFactorValue
-            while (start + mergeFactorValue <= upto + 1 && end <= upto + 1) {
-                val slice = segments.subList(start, end)
-                val eligible = slice.all {
-                    effectiveSize(it) <= maxMergeSize && it.info.maxDoc <= maxMergeDocsValue
+        if (last > 0 && (++start + 1 < last || !isMerged(infos, segments[start], mergeContext))) {
+            spec.add(OneMerge(segments.subList(start, last).toList()))
+        }
+        return if (spec.merges.isEmpty()) null else spec
+    }
+
+    private fun findForcedMergesMaxNumSegments(infos: SegmentInfos, maxNumSegments: Int, lastIn: Int, mergeContext: MergeContext): MergeSpecification? {
+        var last = lastIn
+        val spec = MergeSpecification()
+        val segments = infos.segments
+        while (last - maxNumSegments + 1 >= mergeFactorValue) {
+            spec.add(OneMerge(segments.subList(last - mergeFactorValue, last).toList()))
+            last -= mergeFactorValue
+        }
+        if (spec.merges.isEmpty()) {
+            if (maxNumSegments == 1) {
+                if (last > 1 || !isMerged(infos, segments[0], mergeContext)) {
+                    spec.add(OneMerge(segments.subList(0, last).toList()))
                 }
-                if (eligible) {
-                    spec.add(MergePolicy.OneMerge(slice.toList()))
+            } else if (last > maxNumSegments) {
+                val finalMergeSize = last - maxNumSegments + 1
+                var bestSize = 0L
+                var bestStart = 0
+                for (i in 0 until last - finalMergeSize + 1) {
+                    var sumSize = 0L
+                    for (j in 0 until finalMergeSize) sumSize += size(segments[j + i], mergeContext)
+                    if (i == 0 || (sumSize < 2 * size(segments[i - 1], mergeContext) && sumSize < bestSize)) {
+                        bestStart = i
+                        bestSize = sumSize
+                    }
                 }
-                start = end
-                end = start + mergeFactorValue
+                spec.add(OneMerge(segments.subList(bestStart, bestStart + finalMergeSize).toList()))
             }
-            start = maxOf(start + 1, upto + 1)
         }
         return if (spec.merges.isEmpty()) null else spec
     }
@@ -393,45 +434,162 @@ public abstract class LogMergePolicy protected constructor() : MergePolicy() {
         segmentInfos: SegmentInfos,
         maxSegmentCount: Int,
         segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
-    ): MergePolicy.MergeSpecification? {
-        require(maxSegmentCount >= 1) { "maxNumSegments must be >= 1" }
-        val elig = segmentInfos.segments.filter { segmentsToMerge[it] == true }
-        if (elig.isEmpty()) return null
-        if (elig.size <= maxSegmentCount) {
-            if (maxSegmentCount == 1 && elig.size == 1 && elig[0].delCount > 0) {
-                return MergePolicy.MergeSpecification().apply { add(MergePolicy.OneMerge(listOf(elig[0]))) }
+    ): MergeSpecification? = findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge, DefaultMergeContext)
+
+    override fun findForcedMerges(
+        segmentInfos: SegmentInfos,
+        maxSegmentCount: Int,
+        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+        mergeContext: MergeContext,
+    ): MergeSpecification? {
+        if (isMerged(segmentInfos, maxSegmentCount, segmentsToMerge, mergeContext)) return null
+        var last = segmentInfos.segments.size
+        while (last > 0) {
+            val info = segmentInfos.segments[--last]
+            if (segmentsToMerge[info] != null) {
+                last++
+                break
             }
-            return null
         }
-        val spec = MergePolicy.MergeSpecification()
-        var idx = 0
-        while (idx + mergeFactorValue <= elig.size && elig.size - idx > maxSegmentCount) {
-            val takeCount = minOf(mergeFactorValue, elig.size - maxSegmentCount + 1)
-            spec.add(MergePolicy.OneMerge(elig.subList(idx, idx + takeCount).toList()))
-            idx += takeCount
+        if (last == 0) return null
+        if (maxSegmentCount == 1 && last == 1 && isMerged(segmentInfos, segmentInfos.segments[0], mergeContext)) return null
+        var anyTooLarge = false
+        for (i in 0 until last) {
+            val info = segmentInfos.segments[i]
+            if (size(info, mergeContext) > maxMergeSizeForForcedMerge || sizeDocs(info, mergeContext) > maxMergeDocsValue) {
+                anyTooLarge = true
+                break
+            }
         }
-        if (spec.merges.isEmpty() && elig.size > maxSegmentCount) {
-            val remaining = elig.size - maxSegmentCount + 1
-            spec.add(MergePolicy.OneMerge(elig.take(remaining)))
+        return if (anyTooLarge) {
+            findForcedMergesSizeLimit(segmentInfos, last, mergeContext)
+        } else {
+            findForcedMergesMaxNumSegments(segmentInfos, maxSegmentCount, last, mergeContext)
         }
-        return if (spec.merges.isEmpty()) null else spec
     }
 
-    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? {
-        val withDeletes = segmentInfos.segments.filter { it.delCount > 0 }
-        if (withDeletes.isEmpty()) return null
-        val spec = MergePolicy.MergeSpecification()
-        var idx = 0
-        while (idx < withDeletes.size) {
-            val end = minOf(withDeletes.size, idx + mergeFactorValue)
-            spec.add(MergePolicy.OneMerge(withDeletes.subList(idx, end).toList()))
-            idx = end
+    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos): MergeSpecification? =
+        findForcedDeletesMerges(segmentInfos, DefaultMergeContext)
+
+    /** Merges each run of adjacent segments with deletes, at most `mergeFactor` at a time; an empty specification when none. */
+    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos, mergeContext: MergeContext): MergeSpecification? {
+        val segments = segmentInfos.segments
+        val numSegments = segments.size
+        val spec = MergeSpecification()
+        var firstSegmentWithDeletions = -1
+        for (i in 0 until numSegments) {
+            val info = segments[i]
+            if (mergeContext.numDeletesToMerge(info) > 0) {
+                if (firstSegmentWithDeletions == -1) {
+                    firstSegmentWithDeletions = i
+                } else if (i - firstSegmentWithDeletions == mergeFactorValue) {
+                    spec.add(OneMerge(segments.subList(firstSegmentWithDeletions, i).toList()))
+                    firstSegmentWithDeletions = i
+                }
+            } else if (firstSegmentWithDeletions != -1) {
+                spec.add(OneMerge(segments.subList(firstSegmentWithDeletions, i).toList()))
+                firstSegmentWithDeletions = -1
+            }
+        }
+        if (firstSegmentWithDeletions != -1) {
+            spec.add(OneMerge(segments.subList(firstSegmentWithDeletions, numSegments).toList()))
         }
         return spec
     }
 
+    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos): MergeSpecification? =
+        findMerges(mergeTrigger, segmentInfos, DefaultMergeContext)
+
+    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergeSpecification? {
+        val infos = segmentInfos.segments
+        val numSegments = infos.size
+        val levelInfos = ArrayList<SegmentCommitInfo>(numSegments)
+        val levels = FloatArray(numSegments)
+        val norm = ln(mergeFactorValue.toDouble()).toFloat()
+        val mergingSegments = mergeContext.getMergingSegments()
+        var totalDocCount = 0
+        for (i in 0 until numSegments) {
+            val info = infos[i]
+            totalDocCount = (totalDocCount + sizeDocs(info, mergeContext)).toInt()
+            var size = size(info, mergeContext)
+            if (size < 1) size = 1
+            levelInfos += info
+            levels[i] = ln(size.toDouble()).toFloat() / norm
+        }
+        val levelFloor: Float = if (minMergeSize <= 0) 0.0f else (ln(minMergeSize.toDouble()) / norm).toFloat()
+        var spec: MergeSpecification? = null
+        val numMergeableSegments = numSegments
+        val maxLevels = FloatArray(numMergeableSegments + 1)
+        maxLevels[numMergeableSegments] = -1.0f
+        for (i in numMergeableSegments - 1 downTo 0) maxLevels[i] = maxOf(levels[i], maxLevels[i + 1])
+        var start = 0
+        while (start < numMergeableSegments) {
+            val maxLevel = maxLevels[start]
+            val levelBottom: Float = if (maxLevel > levelFloor) {
+                (maxLevel - LEVEL_LOG_SPAN).toFloat()
+            } else {
+                (maxLevel - 2 * LEVEL_LOG_SPAN).toFloat()
+            }
+            var upto = numMergeableSegments - 1
+            while (upto >= start) {
+                if (levels[upto] >= levelBottom) break
+                upto--
+            }
+            val maxMergeDocs = minOf(maxMergeDocsValue, -((-totalDocCount).floorDiv(targetSearchConcurrencyValue)))
+            var end = start + mergeFactorValue
+            while (end <= 1 + upto) {
+                var anyMerging = false
+                var mergeSize = 0L
+                var mergeDocs = 0L
+                for (i in start until end) {
+                    val info = levelInfos[i]
+                    if (info in mergingSegments) {
+                        anyMerging = true
+                        break
+                    }
+                    val segmentSize = size(info, mergeContext)
+                    val segmentDocs = sizeDocs(info, mergeContext)
+                    if (mergeSize + segmentSize > maxMergeSize || mergeDocs + segmentDocs > maxMergeDocs) {
+                        end = if (i == start) i + 1 else i
+                        break
+                    }
+                    mergeSize += segmentSize
+                    mergeDocs += segmentDocs
+                }
+                if (end - start >= mergeFactorValue && minMergeSize < maxMergeSize && mergeSize < minMergeSize && !anyMerging) {
+                    while (end < 1 + upto) {
+                        val info = levelInfos[end]
+                        if (info in mergingSegments) {
+                            anyMerging = true
+                            break
+                        }
+                        val segmentSize = size(info, mergeContext)
+                        val segmentDocs = sizeDocs(info, mergeContext)
+                        if (mergeSize + segmentSize > minMergeSize || mergeDocs + segmentDocs > maxMergeDocs) break
+                        mergeSize += segmentSize
+                        mergeDocs += segmentDocs
+                        end++
+                    }
+                }
+                if (!anyMerging && end - start > 1) {
+                    if (spec == null) spec = MergeSpecification()
+                    spec.add(OneMerge(levelInfos.subList(start, end).toList()))
+                }
+                start = end
+                end = start + mergeFactorValue
+            }
+            start = 1 + upto
+        }
+        return spec
+    }
+
+    override fun toString(): String =
+        "[${this::class.simpleName}: minMergeSize=$minMergeSize, mergeFactor=$mergeFactorValue, maxMergeSize=$maxMergeSize, " +
+            "maxMergeSizeForForcedMerge=$maxMergeSizeForForcedMerge, calibrateSizeByDeletes=$calibrateSizeByDeletesValue, " +
+            "maxMergeDocs=$maxMergeDocsValue, maxCFSSegmentSizeMB=${getMaxCFSSegmentSizeMB()}, noCFSRatio=${getNoCFSRatio()}]"
+
     public companion object {
-        /** Log-size level tolerance window used to bucket segments into tiers (`0.75`). */
+        /** How far below the largest level, in log units, a segment still counts as the same level (`0.75`). */
         public const val LEVEL_LOG_SPAN: Double = 0.75
 
         /** Default merge factor (`10`). */
@@ -446,81 +604,77 @@ public abstract class LogMergePolicy protected constructor() : MergePolicy() {
 }
 
 /**
- * [LogMergePolicy] measuring segment size by compressed byte footprint in megabytes, matching Apache
- * Lucene's `org.apache.lucene.index.LogByteSizeMergePolicy`.
+ * [LogMergePolicy] measuring segments in bytes (prorated for deletes), matching Lucene 10.6's
+ * `org.apache.lucene.index.LogByteSizeMergePolicy`: 16 MB minimum, 2 GB maximum for natural merges.
  */
 public open class LogByteSizeMergePolicy : LogMergePolicy() {
     init {
-        minMergeSize = (DEFAULT_MIN_MERGE_MB * 1024.0 * 1024.0).toLong()
-        maxMergeSize = (DEFAULT_MAX_MERGE_MB * 1024.0 * 1024.0).toLong()
-        maxMergeSizeForForcedMerge = (DEFAULT_MAX_MERGE_MB_FOR_FORCED_MERGE * 1024.0 * 1024.0).toLong()
+        minMergeSize = (DEFAULT_MIN_MERGE_MB * 1024 * 1024).toLong()
+        maxMergeSize = (DEFAULT_MAX_MERGE_MB * 1024 * 1024).toLong()
+        maxMergeSizeForForcedMerge = (DEFAULT_MAX_MERGE_MB_FOR_FORCED_MERGE * 1024 * 1024).toLong()
     }
 
-    override fun size(info: SegmentCommitInfo): Long {
-        val estBytes = info.info.diagnostics["sizeInBytes"]?.toLongOrNull()
-        return estBytes ?: (info.info.maxDoc.toLong().coerceAtLeast(1L) * 128L)
-    }
+    override fun size(info: SegmentCommitInfo, mergeContext: MergeContext): Long = sizeBytes(info, mergeContext)
 
-    /** Sets minimum segment byte threshold in megabytes below which segments merge unconditionally. */
+    /** Sets the size in megabytes below which segments count as the lowest level. */
     public fun setMinMergeMB(mb: Double) {
-        minMergeSize = (mb * 1024.0 * 1024.0).toLong()
+        minMergeSize = (mb * 1024 * 1024).toLong()
     }
 
-    /** Returns minimum segment byte threshold in megabytes. */
-    public fun getMinMergeMB(): Double = minMergeSize.toDouble() / (1024.0 * 1024.0)
+    /** Returns the size in megabytes below which segments count as the lowest level. */
+    public fun getMinMergeMB(): Double = minMergeSize.toDouble() / 1024 / 1024
 
-    /** Sets maximum segment byte threshold in megabytes eligible for natural merging. */
+    /** Sets the largest segment, and merge, in megabytes that natural merges consider. */
     public fun setMaxMergeMB(mb: Double) {
-        maxMergeSize = (mb * 1024.0 * 1024.0).toLong()
+        maxMergeSize = (mb * 1024 * 1024).toLong()
     }
 
-    /** Returns maximum segment byte threshold in megabytes eligible for natural merging. */
-    public fun getMaxMergeMB(): Double = maxMergeSize.toDouble() / (1024.0 * 1024.0)
+    /** Returns the largest segment, and merge, in megabytes that natural merges consider. */
+    public fun getMaxMergeMB(): Double = maxMergeSize.toDouble() / 1024 / 1024
 
-    /** Sets maximum segment byte threshold in megabytes allowed in forced merges. */
+    /** Sets the largest segment in megabytes that forced merges include. */
     public fun setMaxMergeMBForForcedMerge(mb: Double) {
-        maxMergeSizeForForcedMerge = (mb * 1024.0 * 1024.0).toLong()
+        maxMergeSizeForForcedMerge = (mb * 1024 * 1024).toLong()
     }
 
-    /** Returns maximum segment byte threshold in megabytes allowed in forced merges. */
-    public fun getMaxMergeMBForForcedMerge(): Double =
-        maxMergeSizeForForcedMerge.toDouble() / (1024.0 * 1024.0)
+    /** Returns the largest segment in megabytes that forced merges include. */
+    public fun getMaxMergeMBForForcedMerge(): Double = maxMergeSizeForForcedMerge.toDouble() / 1024 / 1024
 
     public companion object {
-        /** Default minimum merge size in megabytes (`1.6`). */
-        public const val DEFAULT_MIN_MERGE_MB: Double = 1.6
+        /** Default minimum merge size in megabytes (`16`). */
+        public const val DEFAULT_MIN_MERGE_MB: Double = 16.0
 
-        /** Default maximum merge size in megabytes (`2048.0`). */
+        /** Default maximum merge size in megabytes (`2048`). */
         public const val DEFAULT_MAX_MERGE_MB: Double = 2048.0
 
-        /** Default maximum merge size in megabytes for forced merges (`Long.MAX_VALUE`). */
+        /** Default maximum segment size in megabytes for forced merges (no limit). */
         public const val DEFAULT_MAX_MERGE_MB_FOR_FORCED_MERGE: Double = Long.MAX_VALUE.toDouble()
     }
 }
 
 /**
- * [LogMergePolicy] measuring segment size strictly by document count, matching Apache Lucene's
+ * [LogMergePolicy] measuring segments in documents (less deletes), matching Lucene 10.6's
  * `org.apache.lucene.index.LogDocMergePolicy`.
  */
 public open class LogDocMergePolicy : LogMergePolicy() {
     init {
         minMergeSize = DEFAULT_MIN_MERGE_DOCS.toLong()
-        maxMergeSize = DEFAULT_MAX_MERGE_DOCS.toLong()
-        maxMergeSizeForForcedMerge = DEFAULT_MAX_MERGE_DOCS.toLong()
+        maxMergeSize = Long.MAX_VALUE
+        maxMergeSizeForForcedMerge = Long.MAX_VALUE
     }
 
-    override fun size(info: SegmentCommitInfo): Long = info.info.maxDoc.toLong()
+    override fun size(info: SegmentCommitInfo, mergeContext: MergeContext): Long = sizeDocs(info, mergeContext)
 
-    /** Sets minimum document count below which segments are merged unconditionally. */
+    /** Sets the document count below which segments count as the lowest level. */
     public fun setMinMergeDocs(minMergeDocs: Int) {
         minMergeSize = minMergeDocs.toLong()
     }
 
-    /** Returns minimum document count threshold for immediate merging. */
+    /** Returns the document count below which segments count as the lowest level. */
     public fun getMinMergeDocs(): Int = minMergeSize.toInt()
 
     public companion object {
-        /** Default minimum document threshold (`1000`). */
+        /** Default minimum merge size in documents (`1000`). */
         public const val DEFAULT_MIN_MERGE_DOCS: Int = 1000
     }
 }
@@ -557,23 +711,37 @@ public open class OneMergeWrappingMergePolicy(
     }
 
     override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? =
-        wrapSpec(super.findMerges(mergeTrigger, segmentInfos))
+        findMerges(mergeTrigger, segmentInfos, DefaultMergeContext)
+
+    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        wrapSpec(super.findMerges(mergeTrigger, segmentInfos, mergeContext))
 
     override fun findForcedMerges(
         segmentInfos: SegmentInfos,
         maxSegmentCount: Int,
         segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
-    ): MergePolicy.MergeSpecification? =
-        wrapSpec(super.findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge))
+    ): MergePolicy.MergeSpecification? = findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge, DefaultMergeContext)
+
+    override fun findForcedMerges(
+        segmentInfos: SegmentInfos,
+        maxSegmentCount: Int,
+        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+        mergeContext: MergeContext,
+    ): MergePolicy.MergeSpecification? = wrapSpec(super.findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge, mergeContext))
 
     override fun findForcedDeletesMerges(segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? =
-        wrapSpec(super.findForcedDeletesMerges(segmentInfos))
+        findForcedDeletesMerges(segmentInfos, DefaultMergeContext)
+
+    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        wrapSpec(super.findForcedDeletesMerges(segmentInfos, mergeContext))
 
     override fun findFullFlushMerges(
         mergeTrigger: MergeTrigger,
         segmentInfos: SegmentInfos,
-    ): MergePolicy.MergeSpecification? =
-        wrapSpec(super.findFullFlushMerges(mergeTrigger, segmentInfos))
+    ): MergePolicy.MergeSpecification? = findFullFlushMerges(mergeTrigger, segmentInfos, DefaultMergeContext)
+
+    override fun findFullFlushMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos, mergeContext: MergeContext): MergePolicy.MergeSpecification? =
+        wrapSpec(super.findFullFlushMerges(mergeTrigger, segmentInfos, mergeContext))
 }
 
 /**
@@ -733,32 +901,47 @@ public open class TemporalMergePolicy : MergePolicy() {
 }
 
 /**
- * [FilterMergePolicy] upgrading segments written by older Lucene releases during normal or forced
- * merges, matching Apache Lucene's `org.apache.lucene.index.UpgradeIndexMergePolicy`.
+ * [FilterMergePolicy] that makes forced merges rewrite only segments written by older Lucene releases, as Lucene 10.6's
+ * `org.apache.lucene.index.UpgradeIndexMergePolicy`: the wrapped policy chooses merges among the old segments, and any
+ * it leaves out are merged together into one new segment. Natural merges are the wrapped policy's.
  */
 public open class UpgradeIndexMergePolicy(
     inPolicy: MergePolicy,
 ) : FilterMergePolicy(inPolicy) {
-    /** Returns `true` if [sci] was written by an older Lucene version and should be rewritten. */
+    /** Returns `true` if [sci] was written by a release other than Lucene 10.6 and should be rewritten. */
     protected open fun shouldUpgradeSegment(sci: SegmentCommitInfo): Boolean =
         sci.info.version != LuceneVersion.LUCENE_10_6_0
 
     override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? =
-        super.findMerges(mergeTrigger, segmentInfos)
+        findMerges(mergeTrigger, segmentInfos, DefaultMergeContext)
 
     override fun findForcedMerges(
         segmentInfos: SegmentInfos,
         maxSegmentCount: Int,
         segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+    ): MergePolicy.MergeSpecification? = findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge, DefaultMergeContext)
+
+    override fun findForcedMerges(
+        segmentInfos: SegmentInfos,
+        maxSegmentCount: Int,
+        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
+        mergeContext: MergeContext,
     ): MergePolicy.MergeSpecification? {
-        val spec = super.findForcedMerges(segmentInfos, maxSegmentCount, segmentsToMerge)
-            ?: MergePolicy.MergeSpecification()
-        val alreadyQueued = spec.merges.flatMapTo(HashSet()) { it.segments }
-        for (sci in segmentInfos.segments) {
-            if (segmentsToMerge[sci] == true && sci !in alreadyQueued && shouldUpgradeSegment(sci)) {
-                spec.add(MergePolicy.OneMerge(listOf(sci)))
-            }
+        val oldSegments = LinkedHashMap<SegmentCommitInfo, Boolean>()
+        for (si in segmentInfos.segments) {
+            val v = segmentsToMerge[si]
+            if (v != null && shouldUpgradeSegment(si)) oldSegments[si] = v
         }
-        return if (spec.merges.isEmpty()) null else spec
+        if (oldSegments.isEmpty()) return null
+        var spec = super.findForcedMerges(segmentInfos, maxSegmentCount, oldSegments, mergeContext)
+        if (spec != null) {
+            for (om in spec.merges) om.segments.forEach { oldSegments.remove(it) }
+        }
+        if (oldSegments.isNotEmpty()) {
+            val newInfos = segmentInfos.segments.filter { it in oldSegments }
+            if (spec == null) spec = MergePolicy.MergeSpecification()
+            spec.add(MergePolicy.OneMerge(newInfos))
+        }
+        return spec
     }
 }

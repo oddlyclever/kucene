@@ -295,8 +295,13 @@ public abstract class NumberRangePrefixTree protected constructor(
                 val rel = child.relate(shapeFilter ?: child)
                 if (shapeFilter == null || rel.intersects()) {
                     if (shapeFilter != null) {
-                        child.setShapeRel(rel)
-                        if (rel == SpatialRelation.WITHIN) child.setLeaf()
+                        val isExactUnit = shapeFilter is UnitNRShape && child.getLevel() == shapeFilter.getLevel()
+                        if (rel == SpatialRelation.WITHIN || isExactUnit) {
+                            child.setShapeRel(SpatialRelation.WITHIN)
+                            child.setLeaf()
+                        } else {
+                            child.setShapeRel(rel)
+                        }
                     }
                     list.add(child)
                 }

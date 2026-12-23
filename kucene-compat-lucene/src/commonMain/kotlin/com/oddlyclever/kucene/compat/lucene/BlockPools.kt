@@ -121,6 +121,28 @@ public class BytesRefBuilder {
     }
 
     /**
+     * Replaces the builder's contents with the UTF-8 encoding of `text[offset until offset + length]`,
+     * matching Apache Lucene's `BytesRefBuilder.copyChars(char[], int, int)`.
+     */
+    public fun copyChars(text: CharArray, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset + length <= text.size) {
+            "offset=$offset length=$length out of bounds for size=${text.size}"
+        }
+        copyChars(text.concatToString(offset, offset + length))
+    }
+
+    /**
+     * Replaces the builder's contents with the UTF-8 encoding of `text[offset until offset + length]`,
+     * matching Apache Lucene's `BytesRefBuilder.copyChars(CharSequence, int, int)`.
+     */
+    public fun copyChars(text: CharSequence, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset + length <= text.length) {
+            "offset=$offset length=$length out of bounds for length=${text.length}"
+        }
+        copyChars(text.subSequence(offset, offset + length))
+    }
+
+    /**
      * Returns a [BytesRef] view backed directly by this builder's buffer. Subsequent mutations
      * invalidate the returned view; use [toBytesRef] when an independent copy is needed.
      */

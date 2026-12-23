@@ -17,6 +17,7 @@ import com.oddlyclever.kucene.spatial.prefix.tree.Cell
 import com.oddlyclever.kucene.spatial.prefix.tree.DateLevel
 import com.oddlyclever.kucene.spatial.prefix.tree.DateRangePrefixTree
 import com.oddlyclever.kucene.spatial.prefix.tree.GeohashPrefixTree
+import com.oddlyclever.kucene.spatial.prefix.tree.NumberRangePrefixTree
 import com.oddlyclever.kucene.spatial.prefix.tree.PackedQuadPrefixTree
 import com.oddlyclever.kucene.spatial.prefix.tree.QuadPrefixTree
 import com.oddlyclever.kucene.spatial.prefix.tree.UtcDateTime
@@ -259,6 +260,16 @@ class SpatialExtrasTest {
             setOf("q1"),
             searchIds(searcher, strategy.makeQuery(SpatialArgs(SpatialOperation.Contains, drpt.parseShape("2020-02-15")))),
         )
+
+        val facets = strategy.calcFacets(
+            searcher.getTopReaderContext(),
+            null,
+            drpt.parseShape("2020-01") as NumberRangePrefixTree.UnitNRShape,
+            drpt.parseShape("2020-12") as NumberRangePrefixTree.UnitNRShape,
+        )
+        assertEquals(DateLevel.DAY.treeLevel, facets.detailLevel)
+        assertTrue(facets.parents.isNotEmpty())
+        assertTrue(facets.toString().startsWith("Facets: level=${facets.detailLevel} topLeaves=${facets.topLeaves}"))
     }
 
     @Test

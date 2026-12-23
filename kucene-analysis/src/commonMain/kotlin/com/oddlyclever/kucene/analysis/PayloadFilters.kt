@@ -201,17 +201,17 @@ public fun interface PayloadEncoder {
 }
 
 /** Encodes numeric strings as 4-byte big-endian floats, matching Lucene's `FloatEncoder`. */
-public object FloatEncoder : PayloadEncoder {
+public object FloatEncoder : AbstractEncoder() {
     override fun encode(text: String): ByteArray = PayloadHelper.encodeFloat(text.toFloat())
 }
 
 /** Encodes integer strings as 4-byte big-endian ints, matching Lucene's `IntegerEncoder`. */
-public object IntegerEncoder : PayloadEncoder {
+public object IntegerEncoder : AbstractEncoder() {
     override fun encode(text: String): ByteArray = PayloadHelper.encodeInt(text.toInt())
 }
 
 /** Encodes payload text as UTF-8 bytes without conversion, matching Lucene's `IdentityEncoder`. */
-public object IdentityEncoder : PayloadEncoder {
+public object IdentityEncoder : AbstractEncoder() {
     override fun encode(text: String): ByteArray = text.encodeToByteArray()
 }
 

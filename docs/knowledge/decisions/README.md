@@ -20,3 +20,4 @@ One hard-to-reverse choice per record, with the forces behind it and the alterna
 | [ADR-0014](ADR-0014-backward-codecs-by-behaviour.md) | Cover lucene-backward-codecs by behaviour, tested on Lucene's own indexes | accepted |
 | [ADR-0015](ADR-0015-lucene-tiered-merge-policy-by-default.md) | Merge with Lucene's TieredMergePolicy by default | accepted |
 | [ADR-0016](ADR-0016-flush-by-ram-like-lucene.md) | Flush by a platform-independent RAM estimate, with Lucene's defaults | accepted |
+| [ADR-0017](ADR-0017-kotlin-api-shapes-with-lucene-behaviour.md) | Keep Kotlin API shapes where they differ from Lucene's, and test the behaviour | accepted |

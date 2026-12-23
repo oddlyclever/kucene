@@ -227,8 +227,8 @@ public open class DateRangePrefixTree : NumberRangePrefixTree(
     }
 
     public companion object {
-        private const val NUM_MYEARS: Int = 600
-        private const val YEAR_BASE: Int = 300_000_000
+        private const val NUM_MYEARS: Int = 586
+        private const val YEAR_BASE: Int = 293_000_000
 
         /** Shared proleptic-Gregorian UTC singleton instance matching Lucene's `DEFAULT_CAL`. */
         public val INSTANCE: DateRangePrefixTree = DateRangePrefixTree()

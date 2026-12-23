@@ -347,6 +347,9 @@ public class MultiCollector private constructor(
 ) : Collector {
     private val cacheScores: Boolean = collectors.count { it.scoreMode().needsScores } >= 2
 
+    /** The wrapped collectors, as Lucene's `MultiCollector.getCollectors`. */
+    public fun getCollectors(): List<Collector> = collectors
+
     override fun scoreMode(): ScoreMode {
         var mode: ScoreMode? = null
         for (c in collectors) {

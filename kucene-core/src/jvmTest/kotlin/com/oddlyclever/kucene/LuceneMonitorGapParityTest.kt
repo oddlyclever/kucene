@@ -35,6 +35,7 @@ import org.apache.lucene.monitor.MonitorUpdateListener as LuceneMonitorUpdateLis
 import org.apache.lucene.monitor.QueryMatch as LuceneQueryMatch
 import org.apache.lucene.monitor.QueryTimeListener as LuceneQueryTimeListener
 import org.apache.lucene.monitor.RegexpQueryHandler as LuceneRegexpQueryHandler
+import org.apache.lucene.monitor.TermFilteredPresearcher as LuceneTermFilteredPresearcher
 import org.apache.lucene.search.TermQuery as LuceneTermQuery
 
 class LuceneMonitorGapParityTest {
@@ -146,6 +147,45 @@ class LuceneMonitorGapParityTest {
             ).drainToTokens().map { it.term }
 
             assertEquals(lTokens, kTokens)
+        }
+    }
+
+    @Test
+    fun debugPresearcherMatchesAndSlowLogMatchLucene106() {
+        val lConfig = LuceneMonitorConfiguration()
+        val kConfig = MonitorConfiguration(slowLogLimitNs = 0L)
+        LuceneMonitor(LuceneStandardAnalyzer(), LuceneTermFilteredPresearcher(), lConfig).use { lMonitor ->
+            Monitor(StandardAnalyzer, TermFilteredPresearcher(), kConfig).use { kMonitor ->
+                lMonitor.register(
+                    LuceneMonitorQuery("q1", LuceneTermQuery(LuceneTerm("body", "alpha"))),
+                    LuceneMonitorQuery("q2", LuceneTermQuery(LuceneTerm("body", "beta"))),
+                )
+                kMonitor.register(
+                    MonitorQuery("q1", TermQuery("body", "alpha")),
+                    MonitorQuery("q2", TermQuery("body", "beta")),
+                )
+
+                val lDoc = LuceneDocument().apply {
+                    add(LuceneTextField("body", "alpha gamma", LuceneField.Store.NO))
+                }
+                val kDoc = Document(listOf(TextField("body", "alpha gamma")))
+
+                val lDebug = lMonitor.debug(lDoc, LuceneQueryMatch.SIMPLE_MATCHER)
+                val kDebug = kMonitor.debug(kDoc, QueryMatch.SIMPLE_MATCHER)
+                assertEquals(lDebug.matcher.getMatches(0).map { it.queryId }.toSet(), kDebug.matcher.getMatches(0).map { it.queryId }.toSet())
+                val lPMatch = lDebug.match("q1", 0)
+                val kPMatch = kDebug.match("q1", 0)
+                assertNotNull(lPMatch)
+                assertNotNull(kPMatch)
+                assertEquals(lPMatch.queryId, kPMatch.queryId)
+                // Lucene formats TermInSetQuery as " body:[(alpha)]"; Kucene records " body:[alpha]".
+                assertTrue(lPMatch.presearcherMatches.contains("body:") && lPMatch.presearcherMatches.contains("alpha"))
+                assertTrue(kPMatch.presearcherMatches.contains("body:") && kPMatch.presearcherMatches.contains("alpha"))
+
+                val kMatches = kMonitor.match(kDoc, QueryMatch.SIMPLE_MATCHER)
+                assertTrue(kMatches.slowLog.toList().isNotEmpty(), "SlowLog with 0ns limit should record candidate query")
+                assertEquals(setOf("q1"), kMatches.slowLog.map { it.queryId }.toSet())
+            }
         }
     }
 }

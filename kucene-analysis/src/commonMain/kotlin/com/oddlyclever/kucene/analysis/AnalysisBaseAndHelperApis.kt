@@ -34,10 +34,89 @@ public abstract class AbstractAnalysisFactory(
     protected fun get(name: String, defaultVal: String? = null): String? =
         remainingArgs.remove(name) ?: defaultVal
 
+    /**
+     * Consumes and validates parameter [name] from [args] against [allowedValues]
+     * (case-sensitive), returning `null` if absent, matching Lucene's
+     * `AbstractAnalysisFactory.get(Map, String, Collection)`.
+     */
+    public fun get(
+        args: MutableMap<String, String>,
+        name: String,
+        allowedValues: Collection<String>,
+    ): String? = get(args, name, allowedValues, null, true)
+
+    /**
+     * Consumes and validates parameter [name] from [args] against [allowedValues]
+     * (case-sensitive), returning [defaultVal] if absent, matching Lucene's
+     * `AbstractAnalysisFactory.get(Map, String, Collection, String)`.
+     */
+    public fun get(
+        args: MutableMap<String, String>,
+        name: String,
+        allowedValues: Collection<String>,
+        defaultVal: String?,
+    ): String? = get(args, name, allowedValues, defaultVal, true)
+
+    /**
+     * Consumes and validates parameter [name] from [args] against [allowedValues] honoring
+     * [caseSensitive], returning [defaultVal] if absent and the supplied value when matched,
+     * matching Lucene's `AbstractAnalysisFactory.get(Map, String, Collection, String, boolean)`.
+     */
+    public fun get(
+        args: MutableMap<String, String>,
+        name: String,
+        allowedValues: Collection<String>,
+        defaultVal: String?,
+        caseSensitive: Boolean,
+    ): String? {
+        val s = args.remove(name) ?: return defaultVal
+        for (allowedValue in allowedValues) {
+            if (if (caseSensitive) s == allowedValue else s.equals(allowedValue, ignoreCase = true)) {
+                return s
+            }
+        }
+        throw IllegalArgumentException(
+            "Configuration Error: '$name' value must be one of $allowedValues",
+        )
+    }
+
     /** Consumes and returns required parameter [name]. */
     protected fun require(name: String): String =
         remainingArgs.remove(name)
             ?: throw IllegalArgumentException("Configuration Error: missing parameter '$name'")
+
+    /**
+     * Consumes and validates required parameter [name] from [args] against [allowedValues]
+     * (case-sensitive), matching Lucene's `AbstractAnalysisFactory.require(Map, String, Collection)`.
+     */
+    public fun require(
+        args: MutableMap<String, String>,
+        name: String,
+        allowedValues: Collection<String>,
+    ): String = require(args, name, allowedValues, true)
+
+    /**
+     * Consumes and validates required parameter [name] from [args] against [allowedValues] honoring
+     * [caseSensitive], returning the supplied value when matched, matching Lucene's
+     * `AbstractAnalysisFactory.require(Map, String, Collection, boolean)`.
+     */
+    public fun require(
+        args: MutableMap<String, String>,
+        name: String,
+        allowedValues: Collection<String>,
+        caseSensitive: Boolean,
+    ): String {
+        val s = args.remove(name)
+            ?: throw IllegalArgumentException("Configuration Error: missing parameter '$name'")
+        for (allowedValue in allowedValues) {
+            if (if (caseSensitive) s == allowedValue else s.equals(allowedValue, ignoreCase = true)) {
+                return s
+            }
+        }
+        throw IllegalArgumentException(
+            "Configuration Error: '$name' value must be one of $allowedValues",
+        )
+    }
 
     /** Consumes and parses integer parameter [name], returning [defaultVal] if absent. */
     protected fun getInt(name: String, defaultVal: Int): Int {
@@ -658,6 +737,9 @@ public class UAX29URLEmailTokenizerImpl(
  * `org.apache.lucene.analysis.payloads.AbstractEncoder`.
  */
 public abstract class AbstractEncoder : PayloadEncoder {
+    /** Encodes the full [buffer] by delegating to [encode]. */
+    public open fun encode(buffer: CharArray): ByteArray = encode(buffer, 0, buffer.size)
+
     /** Encodes a character-array slice by delegating to [encode]. */
     public open fun encode(buffer: CharArray, offset: Int, length: Int): ByteArray =
         encode(buffer.concatToString(offset, offset + length))

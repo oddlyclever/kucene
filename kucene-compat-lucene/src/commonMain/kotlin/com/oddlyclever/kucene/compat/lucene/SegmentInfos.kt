@@ -139,6 +139,9 @@ public class SegmentInfos(
     /** Number of segments in this commit. */
     public fun size(): Int = segments.size
 
+    /** The segment at [i], as Lucene's `SegmentInfos.info(int)`. */
+    public fun info(i: Int): SegmentCommitInfo = segments[i]
+
     /** Appends [sci] to this commit's segment list. */
     public fun add(sci: SegmentCommitInfo) {
         segments.add(sci)

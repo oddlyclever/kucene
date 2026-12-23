@@ -90,3 +90,7 @@ This is the first release. Lucene's `IndexWriter(dir, IndexWriterConfig(analyzer
 ## What it is not for
 
 It is not a replacement for a Lucene-based server. It reads and writes the files; replication, distribution and HTTP APIs are out of scope.
+
+## Coming from Lucene
+
+Where this module names or shapes an API differently from Apache Lucene, `docs/lucene-migration.md` in the repository names the Lucene class or method each Kucene API replaces, and `com.oddlyclever:kucene-lucene-api` offers Lucene-named aliases (`Term`, `BytesRef`, `SortField.Type`, `IOContext`). ADR-0017 lists what Kucene cannot do.

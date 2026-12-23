@@ -83,6 +83,18 @@ public abstract class CellIterator : MutableIterator<Cell> {
     override fun remove() {
         throw UnsupportedOperationException()
     }
+
+    /**
+     * Advances until reaching a cell with `compareToNoLeaf(fromCell) >= 0`, returning that cell or
+     * `null` if exhausted, matching Apache Lucene's `CellIterator.nextFrom(Cell)`.
+     */
+    public open fun nextFrom(fromCell: Cell): Cell? {
+        while (hasNext()) {
+            val c = next()
+            if (c.compareToNoLeaf(fromCell) >= 0) return c
+        }
+        return null
+    }
 }
 
 /** [CellIterator] yielding exactly one [Cell]. */

@@ -1048,6 +1048,9 @@ public data class FunctionQuery(public val source: DoubleValuesSource) : Query {
     /** Creates a [FunctionQuery] backed by [source]. */
     public constructor(source: ValueSource) : this(source.asDoubleValuesSource())
 
+    /** The values source scored, as Lucene's `FunctionQuery.getValueSource`. */
+    public fun getValueSource(): DoubleValuesSource = source
+
     override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
         boostedLeafWeight(searcher, this, boost) { searcher.functionValues.functionQueryLeaf(this, boost, it) }
 }

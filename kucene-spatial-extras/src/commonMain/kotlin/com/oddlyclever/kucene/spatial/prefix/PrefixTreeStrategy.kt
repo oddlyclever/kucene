@@ -18,6 +18,8 @@ import com.oddlyclever.kucene.spatial.shape.Point
 import com.oddlyclever.kucene.spatial.shape.Shape
 import com.oddlyclever.kucene.spatial.util.ShapeFieldCacheDistanceValueSource
 import com.oddlyclever.kucene.spatial.util.ShapeFieldCacheProvider
+import com.oddlyclever.kucene.store.index.Bits
+import com.oddlyclever.kucene.store.index.IndexReaderContext
 
 /**
  * Caches leaf points decoded from [SpatialPrefixTree] terms in a segment for fast distance sorting
@@ -104,6 +106,20 @@ public abstract class PrefixTreeStrategy(
         }
         return ShapeFieldCacheDistanceValueSource(ctx, p, queryPoint, multiplier).asDoubleValuesSource()
     }
+
+    /**
+     * Computes a 2D [HeatmapFacetCounter.Heatmap] over [inputShape] at [facetLevel] bounded by
+     * [maxCells], matching Apache Lucene's
+     * `PrefixTreeStrategy.calcFacets(IndexReaderContext, Bits, Shape, int, int)`.
+     */
+    public fun calcFacets(
+        context: IndexReaderContext,
+        topAcceptDocs: Bits?,
+        inputShape: Shape,
+        facetLevel: Int,
+        maxCells: Int,
+    ): HeatmapFacetCounter.Heatmap =
+        HeatmapFacetCounter.calcFacets(this, context, topAcceptDocs, inputShape, facetLevel, maxCells)
 }
 
 /**
@@ -275,5 +291,149 @@ public open class NumberRangePrefixTreeStrategy(
         multiplier: Double,
     ): DoubleValuesSource {
         throw UnsupportedOperationException("Distance value source is not supported for 1D range trees")
+    }
+
+    /**
+     * Calculates hierarchical range facets between [start] and [end] at one detail level finer
+     * than the deeper endpoint, matching Apache Lucene's
+     * `NumberRangePrefixTreeStrategy.calcFacets(IndexReaderContext, Bits, UnitNRShape, UnitNRShape)`.
+     */
+    public fun calcFacets(
+        context: IndexReaderContext,
+        topAcceptDocs: Bits?,
+        start: NumberRangePrefixTree.UnitNRShape,
+        end: NumberRangePrefixTree.UnitNRShape,
+    ): Facets {
+        val facetRange = nrTree.toRangeShape(start, end)
+        val detailLevel = maxOf(start.getLevel(), end.getLevel()) + 1
+        return calcFacets(context, topAcceptDocs, facetRange, detailLevel)
+    }
+
+    /**
+     * Calculates hierarchical range facets (aggregated document counts) across [facetRange] at
+     * [level], matching Apache Lucene's
+     * `NumberRangePrefixTreeStrategy.calcFacets(IndexReaderContext, Bits, Shape, int)`.
+     */
+    public fun calcFacets(
+        context: IndexReaderContext,
+        topAcceptDocs: Bits?,
+        facetRange: Shape?,
+        level: Int,
+    ): Facets {
+        val facets = Facets(level)
+        PrefixTreeFacetCounter.compute(
+            this,
+            context,
+            topAcceptDocs,
+            facetRange,
+            level,
+            object : PrefixTreeFacetCounter.FacetVisitor() {
+                private var parentFacet: Facets.FacetParentVal? = null
+                private var parentShape: NumberRangePrefixTree.UnitNRShape? = null
+
+                override fun visit(cell: Cell, count: Int) {
+                    if (cell.getLevel() < level - 1) {
+                        parentFacet = null
+                        parentShape = null
+                        facets.topLeaves += count
+                    } else if (cell.getLevel() == level - 1) {
+                        setupParent(cell.getShape() as NumberRangePrefixTree.UnitNRShape)
+                        parentFacet!!.parentLeaves += count
+                    } else {
+                        val unitShape = cell.getShape() as NumberRangePrefixTree.UnitNRShape
+                        val unitShapeParent = unitShape.getShapeAtLevel(unitShape.getLevel() - 1)
+                        if (parentFacet == null || parentShape != unitShapeParent) {
+                            setupParent(unitShapeParent)
+                        }
+                        val p = parentFacet!!
+                        if (p.childCounts == null) {
+                            p.childCounts = IntArray(p.childCountsLen)
+                        }
+                        p.childCounts!![unitShape.getValAtLevel(cell.getLevel())] += count
+                    }
+                }
+
+                private fun setupParent(unitShape: NumberRangePrefixTree.UnitNRShape) {
+                    val copied = unitShape.copy()
+                    parentShape = copied
+                    var existing = facets.parents[copied]
+                    if (existing == null) {
+                        existing = Facets.FacetParentVal()
+                        existing.childCountsLen = nrTree.getNumSubCells(copied)
+                        facets.parents[copied] = existing
+                    }
+                    parentFacet = existing
+                }
+            },
+        )
+        if (facets.parents.size > 1) {
+            val sorted = facets.parents.entries.map { it.key to it.value }.sortedBy { it.first }
+            facets.parents.clear()
+            for ((k, v) in sorted) {
+                facets.parents[k] = v
+            }
+        }
+        return facets
+    }
+
+    /**
+     * Aggregated facet response for [NumberRangePrefixTreeStrategy.calcFacets], matching Apache
+     * Lucene's `org.apache.lucene.spatial.prefix.NumberRangePrefixTreeStrategy.Facets`.
+     *
+     * @property detailLevel bottom-most detail level counted, as requested.
+     */
+    public class Facets(
+        public val detailLevel: Int,
+    ) {
+        /**
+         * Count of documents whose indexed ranges completely span parents of [detailLevel]
+         * (leaf cells at level `< detailLevel - 1`).
+         */
+        public var topLeaves: Int = 0
+
+        /**
+         * Sparse map of parent [NumberRangePrefixTree.UnitNRShape] keys to aggregated counts,
+         * kept sorted in ascending [NumberRangePrefixTree.UnitNRShape] order to match Lucene's
+         * `TreeMap`.
+         */
+        public val parents: MutableMap<NumberRangePrefixTree.UnitNRShape, FacetParentVal> = LinkedHashMap()
+
+        /**
+         * Block of [detailLevel] counts aggregated under one parent cell, matching Apache Lucene's
+         * `NumberRangePrefixTreeStrategy.Facets.FacetParentVal`.
+         */
+        public class FacetParentVal {
+            /** Count of indexed ranges spanning all children under this parent cell. */
+            public var parentLeaves: Int = 0
+
+            /** Length of [childCounts] (or what it would be if [childCounts] is `null`). */
+            public var childCountsLen: Int = 0
+
+            /** Counts per child bucket at [detailLevel], or `null` when all children are zero. */
+            public var childCounts: IntArray? = null
+        }
+
+        override fun toString(): String {
+            val buf = StringBuilder(2048)
+            buf.append("Facets: level=")
+                .append(detailLevel)
+                .append(" topLeaves=")
+                .append(topLeaves)
+                .append(" parentCount=")
+                .append(parents.size)
+            for ((key, pVal) in parents) {
+                buf.append('\n')
+                if (buf.length > 1000) {
+                    buf.append("...")
+                    break
+                }
+                buf.append(' ').append(key).append(" leafCount=").append(pVal.parentLeaves)
+                val cc = pVal.childCounts
+                if (cc != null) {
+                    buf.append(' ').append(cc.contentToString())
+                }
+            }
+            return buf.toString()
+        }
     }
 }

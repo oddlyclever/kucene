@@ -466,6 +466,22 @@ public open class UnifiedHighlighter private constructor(
         query: Query,
         topDocs: TopDocs,
         maxPassages: IntArray? = null,
+    ): Map<String, List<String?>> = highlightFields(
+        fields = fields,
+        query = query,
+        docIds = IntArray(topDocs.scoreDocs.size) { topDocs.scoreDocs[it].docId },
+        maxPassages = maxPassages,
+    )
+
+    /**
+     * Highlights multiple [fields] across explicit [docIds] for [query], matching Apache Lucene's
+     * `UnifiedHighlighter.highlightFields(String[], Query, int[], int[])`.
+     */
+    public fun highlightFields(
+        fields: List<String>,
+        query: Query,
+        docIds: IntArray,
+        maxPassages: IntArray? = null,
     ): Map<String, List<String?>> {
         val activeSearcher = checkNotNull(searcher) {
             "highlight/highlightFields requires an IndexSearcher; use highlightWithoutSearcher otherwise"
@@ -477,15 +493,15 @@ public open class UnifiedHighlighter private constructor(
         val leaves = activeSearcher.reader.leaves()
         val result = LinkedHashMap<String, MutableList<String?>>(fields.size)
         for (field in fields) {
-            result[field] = MutableList(topDocs.scoreDocs.size) { null }
+            result[field] = MutableList(docIds.size) { null }
         }
 
         val storedFieldsReader = activeSearcher.reader.storedFields()
         val fieldSources = fields.associateWith { getOffsetSource(it) }
 
-        for ((docIdx, hit) in topDocs.scoreDocs.withIndex()) {
-            val storedDoc = storedFieldsReader.document(hit.docId)
-            val leafEntry = locateLeaf(leaves, hit.docId)
+        for ((docIdx, docId) in docIds.withIndex()) {
+            val storedDoc = storedFieldsReader.document(docId)
+            val leafEntry = locateLeaf(leaves, docId)
             for (fIdx in fields.indices) {
                 val field = fields[fIdx]
                 val maxPass = resolvedMaxPassages[fIdx]

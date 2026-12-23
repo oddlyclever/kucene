@@ -80,11 +80,19 @@ public class BasicQueryFactory(
         return TermQuery(field, text)
     }
 
+    /** Creates a [TermQuery] for [term] after checking [checkMax], matching Lucene's `BasicQueryFactory.newTermQuery(Term)`. */
+    public fun newTermQuery(term: com.oddlyclever.kucene.QueryTerm): TermQuery =
+        newTermQuery(term.field, term.text)
+
     /** Creates a [SpanTermQuery] for `(field, text)` after checking [checkMax]. */
     public fun newSpanTermQuery(field: String, text: String): SpanTermQuery {
         checkMax()
         return SpanTermQuery(field, text)
     }
+
+    /** Creates a [SpanTermQuery] for [term] after checking [checkMax], matching Lucene's `BasicQueryFactory.newSpanTermQuery(Term)`. */
+    public fun newSpanTermQuery(term: com.oddlyclever.kucene.QueryTerm): SpanTermQuery =
+        newSpanTermQuery(term.field, term.text)
 
     override fun hashCode(): Int = this::class.hashCode() xor maxBasicQueries.hashCode()
 

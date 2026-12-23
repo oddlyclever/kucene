@@ -334,9 +334,8 @@ public class NFARunAutomaton(
  * [AUTOMATON_TYPE.ALL], [AUTOMATON_TYPE.SINGLE], or [AUTOMATON_TYPE.NORMAL] (either a compiled
  * UTF-8 [ByteRunAutomaton] or lazy [NFARunAutomaton]).
  *
- * Ports Apache Lucene's `org.apache.lucene.util.automaton.CompiledAutomaton`. Note: query visitor
- * inspection (`visit(QueryVisitor, Query, String)`) is hosted in `kucene-core`'s query layer
- * rather than `kucene-store`.
+ * Ports Apache Lucene's `org.apache.lucene.util.automaton.CompiledAutomaton`. The
+ * `visit(QueryVisitor, Query, String)` extension lives in `kucene-core`'s `QueryVisitor.kt`.
  */
 public class CompiledAutomaton(
     automaton: Automaton,

@@ -21,18 +21,24 @@ import com.oddlyclever.kucene.spatial.prefix.tree.Cell as KuceneCell
 import com.oddlyclever.kucene.spatial.prefix.tree.DateLevel
 import com.oddlyclever.kucene.spatial.prefix.tree.DateRangePrefixTree as KuceneDateRangePrefixTree
 import com.oddlyclever.kucene.spatial.prefix.tree.GeohashPrefixTree as KuceneGeohashPrefixTree
+import com.oddlyclever.kucene.spatial.prefix.tree.NumberRangePrefixTree as KuceneNRPT
 import com.oddlyclever.kucene.spatial.prefix.tree.PackedQuadPrefixTree as KucenePackedQuadPrefixTree
 import com.oddlyclever.kucene.spatial.prefix.tree.QuadPrefixTree as KuceneQuadPrefixTree
 import com.oddlyclever.kucene.spatial.prefix.tree.SpatialPrefixTree as KuceneSpatialPrefixTree
+import com.oddlyclever.kucene.spatial.prefix.tree.SpatialPrefixTreeFactory as KuceneSPTFactory
 import com.oddlyclever.kucene.spatial.prefix.tree.UtcDateTime
 import com.oddlyclever.kucene.spatial.prefix.tree.fromHexBytes
 import com.oddlyclever.kucene.spatial.query.SpatialArgs as KuceneSpatialArgs
+import com.oddlyclever.kucene.spatial.query.SpatialArgsParser as KuceneSpatialArgsParser
 import com.oddlyclever.kucene.spatial.query.SpatialOperation as KuceneSpatialOperation
+import com.oddlyclever.kucene.spatial.query.UnsupportedSpatialOperation as KuceneUnsupportedSpatialOperation
 import com.oddlyclever.kucene.spatial.serialized.SerializedDVStrategy as KuceneSerializedDVStrategy
 import com.oddlyclever.kucene.spatial.shape.SpatialContext as KuceneSpatialContext
 import com.oddlyclever.kucene.spatial.shape.SpatialRelation as KuceneSpatialRelation
 import com.oddlyclever.kucene.spatial.spatial4j.Geo3dShapeFactory as KuceneGeo3dShapeFactory
 import com.oddlyclever.kucene.spatial.spatial4j.Geo3dSpatialContextFactory as KuceneGeo3dSpatialContextFactory
+import com.oddlyclever.kucene.spatial.util.CachingDoubleValueSource as KuceneCachingDoubleValueSource
+import com.oddlyclever.kucene.spatial.util.ShapeAreaValueSource as KuceneShapeAreaValueSource
 import com.oddlyclever.kucene.spatial.vector.PointVectorStrategy as KucenePointVectorStrategy
 import com.oddlyclever.kucene.spatial3d.geom.PlanetModel as KucenePlanetModel
 import com.oddlyclever.kucene.store.ByteArrayDirectory
@@ -56,14 +62,20 @@ import org.apache.lucene.spatial.prefix.TermQueryPrefixTreeStrategy as LuceneTQS
 import org.apache.lucene.spatial.prefix.tree.Cell as LuceneCell
 import org.apache.lucene.spatial.prefix.tree.DateRangePrefixTree as LuceneDateRangePrefixTree
 import org.apache.lucene.spatial.prefix.tree.GeohashPrefixTree as LuceneGeohashPrefixTree
+import org.apache.lucene.spatial.prefix.tree.NumberRangePrefixTree as LuceneNRPT
 import org.apache.lucene.spatial.prefix.tree.PackedQuadPrefixTree as LucenePackedQuadPrefixTree
 import org.apache.lucene.spatial.prefix.tree.QuadPrefixTree as LuceneQuadPrefixTree
 import org.apache.lucene.spatial.prefix.tree.SpatialPrefixTree as LuceneSpatialPrefixTree
+import org.apache.lucene.spatial.prefix.tree.SpatialPrefixTreeFactory as LuceneSPTFactory
 import org.apache.lucene.spatial.query.SpatialArgs as LuceneSpatialArgs
+import org.apache.lucene.spatial.query.SpatialArgsParser as LuceneSpatialArgsParser
 import org.apache.lucene.spatial.query.SpatialOperation as LuceneSpatialOperation
+import org.apache.lucene.spatial.query.UnsupportedSpatialOperation as LuceneUnsupportedSpatialOperation
 import org.apache.lucene.spatial.serialized.SerializedDVStrategy as LuceneSerializedDVStrategy
 import org.apache.lucene.spatial.spatial4j.Geo3dShapeFactory as LuceneGeo3dShapeFactory
 import org.apache.lucene.spatial.spatial4j.Geo3dSpatialContextFactory as LuceneGeo3dSpatialContextFactory
+import org.apache.lucene.spatial.util.CachingDoubleValueSource as LuceneCachingDoubleValueSource
+import org.apache.lucene.spatial.util.ShapeAreaValueSource as LuceneShapeAreaValueSource
 import org.apache.lucene.spatial.vector.PointVectorStrategy as LucenePointVectorStrategy
 import org.apache.lucene.spatial3d.geom.PlanetModel as LucenePlanetModel
 import org.apache.lucene.store.ByteBuffersDirectory
@@ -76,6 +88,7 @@ import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class LuceneSpatialExtrasParityTest {
@@ -761,5 +774,236 @@ class LuceneSpatialExtrasParityTest {
                 ),
             )
         }
+    }
+
+    @Test
+    fun numberRangePrefixTreeStrategyCalcFacetsMatchesLucene10_6() {
+        val kDrpt = KuceneDateRangePrefixTree.INSTANCE
+        val lDrpt = LuceneDateRangePrefixTree(LuceneDateRangePrefixTree.DEFAULT_CAL)
+        val kStrat = KuceneNRPTStrategy(kDrpt, "dates")
+        val lStrat = LuceneNRPTStrategy(lDrpt, "dates")
+
+        fun cal(year: Int, month: Int? = null, day: Int? = null): Calendar =
+            Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.ROOT).apply {
+                clear()
+                set(Calendar.YEAR, year)
+                if (month != null) set(Calendar.MONTH, month - 1)
+                if (day != null) set(Calendar.DAY_OF_MONTH, day)
+            }
+
+        // Split across two segments to verify multi-segment aggregation and sorted parent keys
+        val kDocs1 = listOf(
+            "d_2020_jan" to kDrpt.toUnitShape(UtcDateTime(2020, 1, precision = DateLevel.MONTH)),
+            "d_2020_q1" to kDrpt.toRangeShape(
+                UtcDateTime(2020, 1, precision = DateLevel.MONTH),
+                UtcDateTime(2020, 3, precision = DateLevel.MONTH),
+            ),
+            "d_2019_2021" to kDrpt.parseShape("[2019 TO 2021]"),
+        )
+        val lDocs1 = listOf(
+            "d_2020_jan" to lDrpt.toUnitShape(cal(2020, 1)),
+            "d_2020_q1" to lDrpt.toRangeShape(lDrpt.toUnitShape(cal(2020, 1)), lDrpt.toUnitShape(cal(2020, 3))),
+            "d_2019_2021" to lDrpt.toRangeShape(lDrpt.toUnitShape(cal(2019)), lDrpt.toUnitShape(cal(2021))),
+        )
+        val kDocs2 = listOf(
+            "d_2020_jan15" to kDrpt.toUnitShape(UtcDateTime(2020, 1, 15, precision = DateLevel.DAY)),
+            "d_2020_feb10" to kDrpt.toUnitShape(UtcDateTime(2020, 2, 10, precision = DateLevel.DAY)),
+            "d_all" to kDrpt.parseShape("[* TO *]"),
+            "d_2020_year" to kDrpt.toUnitShape(UtcDateTime(2020, precision = DateLevel.YEAR)),
+        )
+        val lDocs2 = listOf(
+            "d_2020_jan15" to lDrpt.toUnitShape(cal(2020, 1, 15)),
+            "d_2020_feb10" to lDrpt.toUnitShape(cal(2020, 2, 10)),
+            "d_all" to lDrpt.parseShape("[* TO *]"),
+            "d_2020_year" to lDrpt.toUnitShape(cal(2020)),
+        )
+
+        val kDir = ByteArrayDirectory()
+        val lDir = ByteBuffersDirectory()
+        KuceneWriter(kDir, KuceneWriterConfig().setMaxBufferedDocs(3)).use { kw ->
+            for ((id, s) in kDocs1 + kDocs2) {
+                kw.addDocument(KuceneDocument(listOf(KuceneStringField("id", id, stored = true)) + kStrat.createIndexableFields(s)))
+                if (id == "d_2019_2021") kw.flush()
+            }
+            kw.commit()
+        }
+        LuceneIndexWriter(lDir, LuceneIndexWriterConfig().setMaxBufferedDocs(3)).use { lw ->
+            for ((id, s) in lDocs1 + lDocs2) {
+                lw.addDocument(
+                    LuceneDocument().apply {
+                        add(LuceneStringField("id", id, LuceneField.Store.YES))
+                        for (f in lStrat.createIndexableFields(s)) add(f)
+                    },
+                )
+                if (id == "d_2019_2021") lw.flush()
+            }
+            lw.commit()
+        }
+
+        Lucene10IndexReader.open(kDir).asStoreReader().use { kReader ->
+            LuceneDirectoryReader.open(lDir).use { lReader ->
+                val kTopCtx = KuceneIndexSearcher(kReader).getTopReaderContext()
+                // Overload 1: (start, end) -> level 3 (DAY under MONTH)
+                val kStart = kDrpt.toUnitShape(UtcDateTime(2020, 1, precision = DateLevel.MONTH))
+                val kEnd = kDrpt.toUnitShape(UtcDateTime(2020, 3, precision = DateLevel.MONTH))
+                val lStart = lDrpt.toUnitShape(cal(2020, 1))
+                val lEnd = lDrpt.toUnitShape(cal(2020, 3))
+                val kF1 = kStrat.calcFacets(kTopCtx, null, kStart, kEnd)
+                val lF1 = lStrat.calcFacets(lReader.context, null, lStart, lEnd)
+                assertEquals(lF1.detailLevel, kF1.detailLevel)
+                assertEquals(lF1.topLeaves, kF1.topLeaves)
+                assertEquals(lF1.parents.size, kF1.parents.size)
+                assertEquals(lF1.parents.keys.map { it.toString() }, kF1.parents.keys.map { it.toString() })
+                for ((lk, lv) in lF1.parents) {
+                    val kv = kF1.parents.entries.first { it.key.toString() == lk.toString() }.value
+                    assertEquals(lv.parentLeaves, kv.parentLeaves)
+                    assertEquals(lv.childCountsLen, kv.childCountsLen)
+                    assertEquals(lv.childCounts?.toList(), kv.childCounts?.toList())
+                }
+                assertEquals(lF1.toString(), kF1.toString())
+
+                // Overload 2: (facetRange = null, level = 4 -> MONTH under YEAR)
+                val kF2 = kStrat.calcFacets(kTopCtx, null, null, DateLevel.MONTH.treeLevel)
+                val lF2 = lStrat.calcFacets(lReader.context, null, null, DateLevel.MONTH.treeLevel)
+                assertEquals(lF2.detailLevel, kF2.detailLevel)
+                assertEquals(lF2.topLeaves, kF2.topLeaves)
+                assertEquals(lF2.parents.keys.map { it.toString() }, kF2.parents.keys.map { it.toString() })
+                for ((lk, lv) in lF2.parents) {
+                    val kv = kF2.parents.entries.first { it.key.toString() == lk.toString() }.value
+                    assertEquals(lv.parentLeaves, kv.parentLeaves)
+                    assertEquals(lv.childCountsLen, kv.childCountsLen)
+                    assertEquals(lv.childCounts?.toList(), kv.childCounts?.toList())
+                }
+                assertEquals(lF2.toString(), kF2.toString())
+
+                // Overload 2 with explicit range shape spanning 2019..2021 at level 4 (MONTH under YEAR)
+                val kF3 = kStrat.calcFacets(kTopCtx, null, kDrpt.parseShape("[2019 TO 2021]"), DateLevel.MONTH.treeLevel)
+                val lF3 = lStrat.calcFacets(lReader.context, null, lDrpt.parseShape("[2019 TO 2021]"), DateLevel.MONTH.treeLevel)
+                assertEquals(lF3.topLeaves, kF3.topLeaves)
+                assertEquals(lF3.toString(), kF3.toString())
+            }
+        }
+    }
+
+    @Test
+    fun valueSourcesFactoryParserUnsupportedOpBinaryCodecAndPruningMatchLucene10_6() {
+        // SpatialPrefixTreeFactory.makeSPT
+        for (name in listOf("geohash", "quad", "packedQuad")) {
+            val args = mutableMapOf("prefixTree" to name, "maxLevels" to "6")
+            val kTree = KuceneSPTFactory.makeSPT(args, kCtx)
+            val lTree = LuceneSPTFactory.makeSPT(args, null, lCtx)
+            assertEquals(lTree.maxLevels, kTree.getMaxLevels())
+            assertEquals(lTree.getDistanceForLevel(4), kTree.getDistanceForLevel(4), 1e-12)
+        }
+
+        // UnsupportedSpatialOperation
+        val kPt = KucenePointVectorStrategy.newInstance(kCtx, "pt")
+        val lPt = LucenePointVectorStrategy.newInstance(lCtx, "pt")
+        val kBox = kCtx.getShapeFactory().rect(-10.0, 10.0, -10.0, 10.0)
+        val lBox = lCtx.shapeFactory.rect(-10.0, 10.0, -10.0, 10.0)
+        assertFailsWith<KuceneUnsupportedSpatialOperation> {
+            kPt.makeQuery(KuceneSpatialArgs(KuceneSpatialOperation.Contains, kBox))
+        }
+        assertFailsWith<LuceneUnsupportedSpatialOperation> {
+            lPt.makeQuery(LuceneSpatialArgs(LuceneSpatialOperation.Contains, lBox))
+        }
+        val kTq = KuceneTQStrategy(KuceneGeohashPrefixTree(kCtx, 6), "tq")
+        val lTq = LuceneTQStrategy(LuceneGeohashPrefixTree(lCtx, 6), "tq")
+        assertFailsWith<KuceneUnsupportedSpatialOperation> {
+            kTq.makeQuery(KuceneSpatialArgs(KuceneSpatialOperation.IsWithin, kBox))
+        }
+        assertFailsWith<LuceneUnsupportedSpatialOperation> {
+            lTq.makeQuery(LuceneSpatialArgs(LuceneSpatialOperation.IsWithin, lBox))
+        }
+
+        // SpatialArgsParser
+        val kParser = KuceneSpatialArgsParser()
+        val lParser = LuceneSpatialArgsParser()
+        val kParsed = kParser.parse("IsWithin(ENVELOPE(-10, 10, 5, -5)) distErrPct=0.1", kCtx)
+        val lParsed = lParser.parse("IsWithin(ENVELOPE(-10, 10, 5, -5)) distErrPct=0.1", lCtx)
+        assertEquals(lParsed.operation.name, kParsed.operation.name)
+        assertEquals(lParsed.distErrPct, kParsed.distErrPct)
+        val kPr = kParsed.shape.getBoundingBox()
+        val lPr = lParsed.shape.boundingBox
+        assertEquals(lPr.minX, kPr.getMinX(), 1e-12)
+        assertEquals(lPr.maxX, kPr.getMaxX(), 1e-12)
+        assertEquals(lPr.minY, kPr.getMinY(), 1e-12)
+        assertEquals(lPr.maxY, kPr.getMaxY(), 1e-12)
+
+        // ShapeAreaValueSource (geo + planar) and CachingDoubleValueSource
+        val kBBox = KuceneBBoxStrategy.newInstance(kCtx, "bbox")
+        val lBBox = LuceneBBoxStrategy.newInstance(lCtx, "bbox")
+        val kIndex = InMemoryIndex()
+        val lDir = ByteBuffersDirectory()
+        LuceneIndexWriter(lDir, LuceneIndexWriterConfig()).use { lw ->
+            val rects = listOf(
+                listOf(-1.0, 1.0, -1.0, 1.0),
+                listOf(-5.0, 5.0, 10.0, 15.0),
+            )
+            for ((i, r) in rects.withIndex()) {
+                val kr = kCtx.getShapeFactory().rect(r[0], r[1], r[2], r[3])
+                val lr = lCtx.shapeFactory.rect(r[0], r[1], r[2], r[3])
+                kIndex.addDocument(KuceneDocument(listOf(KuceneStringField("id", "d$i", stored = true)) + kBBox.createIndexableFields(kr)))
+                lw.addDocument(
+                    LuceneDocument().apply {
+                        add(LuceneStringField("id", "d$i", LuceneField.Store.YES))
+                        for (f in lBBox.createIndexableFields(lr)) add(f)
+                    },
+                )
+            }
+        }
+        val kLeaf = KuceneIndexSearcher(kIndex.asReader()).getTopReaderContext().leaves().single()
+        LuceneDirectoryReader.open(lDir).use { lReader ->
+            val lLeaf = lReader.leaves().single()
+            for (geo in listOf(false, true)) {
+                val kArea = KuceneCachingDoubleValueSource(KuceneShapeAreaValueSource(kBBox.makeShapeValueSource(), kCtx, geoArea = geo))
+                val lArea = LuceneCachingDoubleValueSource(LuceneShapeAreaValueSource(lBBox.makeShapeValueSource(), lCtx, geo, 1.0))
+                val kVals = kArea.getValues(HashMap(), kLeaf)
+                val lVals = lArea.getValues(lLeaf, null)
+                for (doc in 0 until 2) {
+                    assertTrue(kVals.exists(doc))
+                    assertTrue(lVals.advanceExact(doc))
+                    assertEquals(lVals.doubleValue(), kVals.doubleVal(doc), 1e-6)
+                    // Second read hits cache
+                    assertEquals(lVals.doubleValue(), kVals.doubleVal(doc), 1e-6)
+                }
+            }
+        }
+
+        // Geo3dBinaryCodec round-trip bounds parity
+        val kG3Factory = KuceneGeo3dSpatialContextFactory(KucenePlanetModel.WGS84)
+        val kG3Ctx = kG3Factory.newSpatialContext()
+        val kG3Sf = kG3Ctx.getShapeFactory() as KuceneGeo3dShapeFactory
+        val lG3Factory = LuceneGeo3dSpatialContextFactory().apply { planetModel = LucenePlanetModel.WGS84 }
+        val lG3Ctx = lG3Factory.newSpatialContext()
+        val lG3Sf = lG3Ctx.getShapeFactory() as LuceneGeo3dShapeFactory
+        val kRect3d = kG3Sf.rect(-74.5, -73.5, 40.4, 41.0)
+        val lRect3d = lG3Sf.rect(-74.5, -73.5, 40.4, 41.0)
+        val kCodec = kG3Ctx.getBinaryCodec()
+        val lCodec = lG3Ctx.binaryCodec
+        val kDecoded = kCodec.readShape(kCodec.writeShape(kRect3d))
+        val lBaos = java.io.ByteArrayOutputStream()
+        lCodec.writeShape(java.io.DataOutputStream(lBaos), lRect3d)
+        val lDecoded = lCodec.readShape(java.io.DataInputStream(java.io.ByteArrayInputStream(lBaos.toByteArray())))
+        assertEquals(lDecoded.boundingBox.minX, kDecoded.getBoundingBox().getMinX(), 1e-4)
+        assertEquals(lDecoded.boundingBox.maxX, kDecoded.getBoundingBox().getMaxX(), 1e-4)
+        assertEquals(lDecoded.boundingBox.minY, kDecoded.getBoundingBox().getMinY(), 1e-4)
+        assertEquals(lDecoded.boundingBox.maxY, kDecoded.getBoundingBox().getMaxY(), 1e-4)
+
+        // RecursivePrefixTreeStrategy with pruneLeafyBranches = true (CellCanPrune)
+        val kPrune = KuceneRPTStrategy(KuceneQuadPrefixTree(kCtx, 6), "rp").apply { pruneLeafyBranches = true }
+        val lPrune = LuceneRPTStrategy(LuceneQuadPrefixTree(lCtx, 6), "rp").apply { isPruneLeafyBranches = true }
+        val kPruneTerms = kPrune.createIndexableFields(kBox).map { (it as KuceneStringField).value }.toSet()
+        val lPruneTerms = lPrune.createIndexableFields(lBox).flatMap { f ->
+            val ts = f.tokenStream(null, null)
+            val attr = ts.getAttribute(org.apache.lucene.analysis.tokenattributes.TermToBytesRefAttribute::class.java)
+            ts.reset()
+            buildList {
+                while (ts.incrementToken()) add(attr.bytesRef.utf8ToString())
+                ts.end()
+                ts.close()
+            }
+        }.toSet()
+        assertEquals(lPruneTerms, kPruneTerms)
     }
 }

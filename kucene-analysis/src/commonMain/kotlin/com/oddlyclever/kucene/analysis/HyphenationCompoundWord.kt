@@ -150,6 +150,24 @@ public class HyphenationTree {
     }
 
     /**
+     * Computes hyphenation points for `w[offset until offset + len]` honoring [remainCharCount]
+     * leading and [pushCharCount] trailing minimums, matching Apache Lucene's
+     * `HyphenationTree.hyphenate(char[], int, int, int, int)`.
+     */
+    public fun hyphenate(
+        w: CharArray,
+        offset: Int,
+        len: Int,
+        remainCharCount: Int,
+        pushCharCount: Int,
+    ): Hyphenation? {
+        require(offset >= 0 && len >= 0 && offset + len <= w.size) {
+            "offset=$offset len=$len out of bounds for size=${w.size}"
+        }
+        return hyphenate(w.concatToString(offset, offset + len), remainCharCount, pushCharCount)
+    }
+
+    /**
      * Computes hyphenation points for [word] honoring [remainCharCount] leading and [pushCharCount]
      * trailing minimums, or returns `null` if no valid hyphenation point exists.
      */
