@@ -9,7 +9,7 @@ description: >-
   10. For Lucene 10 indexes use com.oddlyclever:kucene-compat-lucene10.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 

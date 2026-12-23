@@ -236,9 +236,10 @@ public data class Lucene10IndexWriterConfig(
 }
 
 /**
- * Writes Lucene 10.6 indexes (`Lucene104Codec`) incrementally: buffers added documents, flushes them as
- * segments, deletes and updates by term, merges segments by size tier, and commits through
- * `pending_segments_N` and `segments_N` as Lucene does. Opening a directory that already holds an index
+ * Writes Lucene 10.6 indexes (`Lucene104Codec`) incrementally: buffers added documents and flushes them as
+ * segments by memory or document count (ADR-0016), deletes and updates by term or query, merges through the
+ * configured [MergePolicy] (Lucene's `TieredMergePolicy` by default, ADR-0015), keeps the commits its
+ * [IndexDeletionPolicy] asks for, and commits through `pending_segments_N` and `segments_N` as Lucene does. Opening a directory that already holds an index
  * (written by Lucene 9.0 or later, or by Kucene) appends to it, and [upgrade] rewrites its older segments.
  *
  * Changes become visible to readers only at [commit]. [close] without a commit discards everything since

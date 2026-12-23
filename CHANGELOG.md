@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
+The first release. Changed and Fixed entries describe changes made while the library was developed, before any release; everything here is new to users of 0.1.0.
+
 ### Changed
 
 - **Breaking:** `IndexWriterConfig.setSimilarity` (and `Lucene10IndexWriterConfig.similarity`) decides the norms written at index time through `Similarity.computeNorm`, as Lucene's; `Similarity` gains `computeNorm` and `discountOverlaps`, and `BM25Similarity` a `discountOverlaps` parameter.
@@ -325,3 +329,6 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Fuzzy, DisMax, regexp, multi-phrase, constant-score and span queries, sorting by field, long and double point range queries, and `IndexSearcher.explain()` / `Explanation` in kucene-core and the query parser.
 - A UAX#29 standard tokenizer, `DecimalDigitFilter`, `IndicNormalizationFilter`, `FrenchAnalyzer`, `GermanAnalyzer`, `SpanishAnalyzer`, `ItalianAnalyzer`, `PortugueseAnalyzer`, `DutchAnalyzer`, `RussianAnalyzer`, `CJKAnalyzer` (with `CJKWidthFilter` and `CJKBigramFilter`), `SwedishAnalyzer`, `NorwegianAnalyzer`, `DanishAnalyzer`, `FinnishAnalyzer`, `HungarianAnalyzer`, `CzechAnalyzer`, `GreekAnalyzer`, `ArabicAnalyzer`, `CatalanAnalyzer`, `IrishAnalyzer`, `RomanianAnalyzer`, `BulgarianAnalyzer`, `LatvianAnalyzer`, `IndonesianAnalyzer`, `PersianAnalyzer`, and `HindiAnalyzer` in kucene-analysis.
 - `ImpactsEnum` and `.doc` level-0 block impact decoding in kucene-store and kucene-compat-lucene10, plus Block-Max WAND top-k dynamic pruning in `IndexSearcher`.
+
+[Unreleased]: https://github.com/oddlyclever/kucene/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/oddlyclever/kucene/releases/tag/v0.1.0

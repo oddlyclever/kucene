@@ -15,7 +15,7 @@ description: >-
   com.oddlyclever:kucene-analysis.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -82,7 +82,7 @@ For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryP
 
 ## What moved, and what it used to be called
 
-This is the first release (`0.0.1-SNAPSHOT`), so nothing has moved within Kucene. The shape an agent will guess is Apache Lucene's Java API, and Kucene differs from it:
+This is the first release (`0.1.0`), so nothing has moved within Kucene. The shape an agent will guess is Apache Lucene's Java API, and Kucene differs from it:
 
 - Lucene `new TermQuery(new Term("body", "brown"))` is Kucene `TermQuery("body", "brown")`. Queries take plain strings, not `Term` or `BytesRef`.
 - Lucene `BooleanQuery.Builder().add(q, BooleanClause.Occur.MUST).build()` is Kucene `BooleanQuery.of(BooleanClause(q, Occur.Must))`. `Occur` members are `Must`, `Filter`, `Should` and `MustNot`, not upper case.

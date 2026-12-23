@@ -11,7 +11,7 @@ description: >-
   synonyms, or phonetic analysis, use com.oddlyclever:kucene-analysis.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -53,7 +53,7 @@ To inspect `TypeAttribute`, `SentenceAttribute`, `KeywordAttribute`, or `Payload
 
 ## What moved, and what it used to be called
 
-This is the first release (`0.0.1-SNAPSHOT`). Classes ported from `org.apache.lucene.analysis.opennlp` and `org.apache.lucene.analysis.opennlp.tools` live under `com.oddlyclever.kucene.analysis.opennlp` and `com.oddlyclever.kucene.analysis.opennlp.tools`. `OpenNLPSentenceBreakIterator` is pure Kotlin and implements `com.oddlyclever.kucene.analysis.SentenceBreaker` rather than extending `java.text.BreakIterator` (exposing `current`, `first`, `last`, `next`, `previous`, `following`, `preceding`, `setText`, and `DONE`).
+This is the first release (`0.1.0`). Classes ported from `org.apache.lucene.analysis.opennlp` and `org.apache.lucene.analysis.opennlp.tools` live under `com.oddlyclever.kucene.analysis.opennlp` and `com.oddlyclever.kucene.analysis.opennlp.tools`. `OpenNLPSentenceBreakIterator` is pure Kotlin and implements `com.oddlyclever.kucene.analysis.SentenceBreaker` rather than extending `java.text.BreakIterator` (exposing `current`, `first`, `last`, `next`, `previous`, `following`, `preceding`, `setText`, and `DONE`).
 
 OpenNLP model and predictor classes (`SentenceModel`, `TokenizerModel`, `POSModel`, `ChunkerModel`, `TokenNameFinderModel`, `LemmatizerModel`, `DictionaryLemmatizer`, `SentenceDetectorME`, `TokenizerME`, `POSTaggerME`, `ChunkerME`, `NameFinderME`, `LemmatizerME`, `Span`, `BeamSearch`) live in `com.oddlyclever.kucene.analysis.opennlp.model` rather than `opennlp.tools.*`. Factories expose both pull-stream `create(input: TokenStream)` / `create(factory: AttributeFactory)` methods and `:kucene-analysis` `create()` adapters.
 

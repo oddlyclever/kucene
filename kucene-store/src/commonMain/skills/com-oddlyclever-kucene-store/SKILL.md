@@ -12,7 +12,7 @@ description: >-
   use com.oddlyclever:kucene-core instead and only pick a Directory from here.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
