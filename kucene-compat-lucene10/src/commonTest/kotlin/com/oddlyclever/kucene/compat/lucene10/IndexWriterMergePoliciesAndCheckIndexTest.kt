@@ -109,6 +109,12 @@ class IndexWriterMergePoliciesAndCheckIndexTest {
         assertEquals(1, forced.merges.size)
 
         val temporal = TemporalMergePolicy().setTemporalField("ts").setMinThreshold(2)
+        assertNull(temporal.findMerges(MergeTrigger.EXPLICIT, sis))
+        val nowMillis = 1_700_000_000_000L
+        temporal.clockMillis = { nowMillis }
+        temporal.setSegmentDateRangeOverrides(
+            sis.segments.associateWith { TemporalMergePolicy.SegmentDateRange(nowMillis - 10_000L, nowMillis - 1_000L) },
+        )
         assertNotNull(temporal.findMerges(MergeTrigger.EXPLICIT, sis))
 
         val limiter = MergeRateLimiter()

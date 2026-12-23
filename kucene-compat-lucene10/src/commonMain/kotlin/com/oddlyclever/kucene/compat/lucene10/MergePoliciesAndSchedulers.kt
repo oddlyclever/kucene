@@ -745,159 +745,115 @@ public open class OneMergeWrappingMergePolicy(
 }
 
 /**
- * [OneMergeWrappingMergePolicy] retaining soft-deleted documents that satisfy a retention
- * predicate when merging segments, matching Apache Lucene's
- * `org.apache.lucene.index.SoftDeletesRetentionMergePolicy`.
+ * Keeps soft-deleted documents that match a retention query through merges, as Lucene 10.6's
+ * `org.apache.lucene.index.SoftDeletesRetentionMergePolicy`: when a merge reads a segment with deletes, documents
+ * that are soft-deleted (they carry [field]) and match the retention query stay in the merged segment, still
+ * soft-deleted; a segment whose documents are all deleted is kept while any document matches the query; and those
+ * documents are not counted as deletes a merge would reclaim.
  */
-public class SoftDeletesRetentionMergePolicy(
+public class SoftDeletesRetentionMergePolicy private constructor(
     /** Doc-values field name marking soft-deleted documents. */
     public val field: String,
-    private val retentionPredicate: (LeafReader, Int) -> Boolean,
+    private val retained: (CodecReader) -> Set<Int>,
     inPolicy: MergePolicy,
-) : OneMergeWrappingMergePolicy(inPolicy, { merge -> merge }) {
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
+) : OneMergeWrappingMergePolicy(inPolicy, { toWrap -> RetainingMerge(toWrap, field, retained) }) {
+    /** Retains the soft-deleted documents that match [retentionQuerySupplier]'s query, as Lucene's constructor. */
+    public constructor(field: String, retentionQuerySupplier: () -> com.oddlyclever.kucene.Query, inPolicy: MergePolicy) :
+        this(field, { reader -> matchingDocs(retentionQuerySupplier(), reader) }, inPolicy, Unit)
 
-    override fun keepFullyDeletedSegment(readerSupplier: () -> CodecReader): Boolean {
-        val reader = readerSupplier()
-        for (doc in 0 until reader.maxDoc) {
-            if (retentionPredicate(reader, doc)) return true
+    /** Retains the soft-deleted documents for which [retentionPredicate] holds. */
+    public constructor(field: String, retentionPredicate: (LeafReader, Int) -> Boolean, inPolicy: MergePolicy) :
+        this(field, { reader -> (0 until reader.maxDoc).filterTo(HashSet()) { retentionPredicate(reader, it) } }, inPolicy, Unit)
+
+    private class RetainingMerge(
+        private val toWrap: MergePolicy.OneMerge,
+        private val field: String,
+        private val retained: (CodecReader) -> Set<Int>,
+    ) : MergePolicy.OneMerge(toWrap.segments) {
+        override fun wrapForMerge(reader: CodecReader): CodecReader {
+            val wrapped = toWrap.wrapForMerge(reader)
+            val live = reader.liveDocs ?: return wrapped
+            val keep = retained(wrapped)
+            val softDeleted = docsWithField(wrapped, field)
+            var extra = 0
+            val newLive = BooleanArray(reader.maxDoc) { d ->
+                val revive = !live.get(d) && d in softDeleted && d in keep
+                if (revive) extra++
+                live.get(d) || revive
+            }
+            if (extra == 0) return wrapped
+            return LiveDocsCodecReader(wrapped, newLive)
         }
-        return false
     }
 
-    /**
-     * Returns how many deletions in [info] can be expunged during merge while preserving retained
-     * soft-deleted documents.
-     */
-    public fun numDeletesToMerge(
-        info: SegmentCommitInfo,
-        delCount: Int,
-        readerSupplier: () -> CodecReader,
-    ): Int {
-        if (info.softDelCount == 0) return delCount
+    /** Keeps a fully deleted segment while any of its documents matches the retention query, as Lucene's. */
+    override fun keepFullyDeletedSegment(readerSupplier: () -> CodecReader): Boolean {
         val reader = readerSupplier()
-        var retained = 0
-        for (doc in 0 until reader.maxDoc) {
-            if (retentionPredicate(reader, doc)) retained++
+        if (retained(LiveDocsCodecReader(reader, null)).isNotEmpty()) return true
+        return super.keepFullyDeletedSegment(readerSupplier)
+    }
+
+    /** Leaves out the soft-deleted documents the retention query keeps, as Lucene's. */
+    override fun numDeletesToMerge(info: SegmentCommitInfo, delCount: Int, readerSupplier: () -> CodecReader): Int {
+        val numDeletesToMerge = super.numDeletesToMerge(info, delCount, readerSupplier)
+        if (numDeletesToMerge != 0 && info.softDelCount > 0) {
+            val reader = readerSupplier()
+            val live = reader.liveDocs
+            if (live != null) {
+                val keep = retained(LiveDocsCodecReader(reader, null))
+                val softDeleted = docsWithField(reader, field)
+                var numDeletedDocs = reader.maxDoc - reader.numDocs
+                for (d in keep) if (d in softDeleted && !live.get(d)) numDeletedDocs--
+                return numDeletedDocs
+            }
         }
-        return (delCount - retained).coerceAtLeast(0)
+        return numDeletesToMerge
+    }
+
+    private companion object {
+        fun docsWithField(reader: CodecReader, field: String): Set<Int> {
+            val values = reader.numericDocValues(field) ?: return emptySet()
+            return (0 until reader.maxDoc).filterTo(HashSet()) { values.advanceExact(it) }
+        }
+
+        fun matchingDocs(query: com.oddlyclever.kucene.Query, reader: CodecReader): Set<Int> {
+            val all = LiveDocsCodecReader(reader, null)
+            val single = object : com.oddlyclever.kucene.store.index.IndexReader() {
+                private val contexts = listOf(com.oddlyclever.kucene.store.index.LeafReaderContext(all, 0, 0))
+                override val maxDoc: Int get() = all.maxDoc
+                override val numDocs: Int get() = all.numDocs
+                override fun leaves(): List<com.oddlyclever.kucene.store.index.LeafReaderContext> = contexts
+                override fun doClose() {}
+            }
+            val out = HashSet<Int>()
+            com.oddlyclever.kucene.IndexSearcher(single).search(query, object : com.oddlyclever.kucene.Collector {
+                override fun scoreMode(): com.oddlyclever.kucene.ScoreMode = com.oddlyclever.kucene.ScoreMode.COMPLETE_NO_SCORES
+                override fun getLeafCollector(context: com.oddlyclever.kucene.store.index.LeafReaderContext): com.oddlyclever.kucene.LeafCollector =
+                    object : com.oddlyclever.kucene.LeafCollector {
+                        override fun setScorer(scorer: com.oddlyclever.kucene.Scorable) {}
+                        override fun collect(doc: Int) {
+                            out += doc
+                        }
+                    }
+            })
+            return out
+        }
     }
 }
 
-/**
- * Time-bucketed [MergePolicy] grouping segments sharing overlapping temporal field ranges for
- * time-series retention and compaction, matching Apache Lucene's
- * `org.apache.lucene.index.TemporalMergePolicy`.
- */
-public open class TemporalMergePolicy : MergePolicy() {
-    private var temporalField: String = ""
-    private var baseTimeInSeconds: Long = 0L
-    private var minThreshold: Int = 2
-    private var maxThreshold: Int = 10
-    private var useExponentialBuckets: Boolean = true
-    private var compactionRatio: Double = 0.0
-    private var maxWindowSizeSeconds: Long = 86_400L * 30L
-    private var maxAgeSeconds: Long = -1L
-    private var forceMergeDeletesPctAllowed: Double = 10.0
-
-    /** Sets the doc-values / point timestamp field name partitioning segments. */
-    public fun setTemporalField(field: String): TemporalMergePolicy = apply { temporalField = field }
-
-    /** Returns the configured temporal field name. */
-    public fun getTemporalField(): String = temporalField
-
-    /** Sets the reference timestamp baseline in seconds for exponential bucketing. */
-    public fun setBaseTimeInSeconds(baseTime: Long): TemporalMergePolicy = apply { baseTimeInSeconds = baseTime }
-
-    /** Returns the reference timestamp baseline in seconds. */
-    public fun getBaseTimeInSeconds(): Long = baseTimeInSeconds
-
-    /** Sets minimum segment count within a bucket before triggering a merge. */
-    public fun setMinThreshold(threshold: Int): TemporalMergePolicy = apply { minThreshold = threshold }
-
-    /** Returns minimum merge threshold per temporal bucket. */
-    public fun getMinThreshold(): Int = minThreshold
-
-    /** Sets maximum segments combined in one temporal merge. */
-    public fun setMaxThreshold(threshold: Int): TemporalMergePolicy = apply { maxThreshold = threshold }
-
-    /** Returns maximum segments combined in one temporal merge. */
-    public fun getMaxThreshold(): Int = maxThreshold
-
-    /** Disables exponential time-bucket growth, collapsing segments uniformly. */
-    public fun disableExponentialBuckets(): TemporalMergePolicy = apply { useExponentialBuckets = false }
-
-    /** Returns `true` if exponential time-bucket widths are enabled. */
-    public fun getUseExponentialBuckets(): Boolean = useExponentialBuckets
-
-    /** Sets target compaction ratio threshold controlling re-merges. */
-    public fun setCompactionRatio(ratio: Double): TemporalMergePolicy = apply { compactionRatio = ratio }
-
-    /** Returns configured compaction ratio. */
-    public fun getCompactionRatio(): Double = compactionRatio
-
-    /** Sets maximum bucket duration in seconds. */
-    public fun setMaxWindowSizeSeconds(seconds: Long): TemporalMergePolicy = apply { maxWindowSizeSeconds = seconds }
-
-    /** Returns maximum bucket duration in seconds. */
-    public fun getMaxWindowSizeSeconds(): Long = maxWindowSizeSeconds
-
-    /** Sets maximum segment age in seconds before eligibility changes (`-1` disables). */
-    public fun setMaxAgeSeconds(seconds: Long): TemporalMergePolicy = apply { maxAgeSeconds = seconds }
-
-    /** Returns maximum segment age in seconds. */
-    public fun getMaxAgeSeconds(): Long = maxAgeSeconds
-
-    /** Sets percentage of deleted documents allowed before force-merge-deletes compacts a segment. */
-    public fun setForceMergeDeletesPctAllowed(pct: Double): TemporalMergePolicy =
-        apply { forceMergeDeletesPctAllowed = pct }
-
-    /** Returns allowed deleted document percentage threshold. */
-    public fun getForceMergeDeletesPctAllowed(): Double = forceMergeDeletesPctAllowed
-
-    override fun findMerges(mergeTrigger: MergeTrigger, segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? {
-        if (segmentInfos.segments.size < minThreshold) return null
-        val byBucket = segmentInfos.segments.groupBy { sci ->
-            val maxTime = sci.info.diagnostics["maxTimestamp"]?.toLongOrNull() ?: baseTimeInSeconds
-            val age = maxOf(0L, maxTime - baseTimeInSeconds)
-            val width = maxOf(1L, maxWindowSizeSeconds)
-            if (useExponentialBuckets) {
-                age / width
-            } else {
-                age / maxOf(1L, minOf(width, 3600L))
-            }
-        }
-        val spec = MergePolicy.MergeSpecification()
-        for ((_, group) in byBucket) {
-            if (group.size >= minThreshold) {
-                spec.add(MergePolicy.OneMerge(group.take(maxThreshold)))
-            }
-        }
-        return if (spec.merges.isEmpty()) null else spec
-    }
-
-    override fun findForcedMerges(
-        segmentInfos: SegmentInfos,
-        maxSegmentCount: Int,
-        segmentsToMerge: Map<SegmentCommitInfo, Boolean>,
-    ): MergePolicy.MergeSpecification? {
-        val elig = segmentInfos.segments.filter { segmentsToMerge[it] == true }
-        if (elig.size <= maxSegmentCount) return null
-        val count = minOf(maxThreshold, elig.size - maxSegmentCount + 1).coerceAtLeast(2)
-        return MergePolicy.MergeSpecification().apply {
-            add(MergePolicy.OneMerge(elig.take(count)))
+/** [inner] with its live documents replaced by [live] (`null`: every document live), as Lucene's `FilterCodecReader.wrapLiveDocs`. */
+internal class LiveDocsCodecReader(inner: CodecReader, live: BooleanArray?) : com.oddlyclever.kucene.store.index.FilterCodecReader(inner) {
+    private val bits: com.oddlyclever.kucene.store.index.Bits? = live?.let { arr ->
+        object : com.oddlyclever.kucene.store.index.Bits {
+            override val length: Int get() = arr.size
+            override fun get(index: Int): Boolean = arr[index]
         }
     }
+    private val live = live?.count { it } ?: inner.maxDoc
 
-    override fun findForcedDeletesMerges(segmentInfos: SegmentInfos): MergePolicy.MergeSpecification? {
-        val candidates = segmentInfos.segments.filter { sci ->
-            val maxDoc = sci.info.maxDoc
-            maxDoc > 0 && (sci.delCount * 100.0 / maxDoc) > forceMergeDeletesPctAllowed
-        }
-        if (candidates.isEmpty()) return null
-        return MergePolicy.MergeSpecification().apply {
-            add(MergePolicy.OneMerge(candidates.take(maxThreshold)))
-        }
-    }
+    override val liveDocs: com.oddlyclever.kucene.store.index.Bits? get() = bits
+    override val numDocs: Int get() = live
 }
 
 /**

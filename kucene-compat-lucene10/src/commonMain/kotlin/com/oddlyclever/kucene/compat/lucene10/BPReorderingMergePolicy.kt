@@ -82,6 +82,13 @@ public abstract class MergePolicy public constructor() {
          */
         public fun sizeInBytes(info: SegmentCommitInfo): Long =
             info.info.diagnostics["sizeInBytes"]?.toLongOrNull() ?: (info.info.maxDoc.toLong() * 512L)
+
+        /**
+         * The [Directory] holding segment files for merge policies that read codec metadata directly (such as
+         * [TemporalMergePolicy]), or `null` when no directory is available. Kucene's segment infos do not carry
+         * their directory, so writers supply it through their context.
+         */
+        public fun directory(): Directory? = null
     }
 
     /** Tracks pause durations and abort state for an active [OneMerge]. */
@@ -359,6 +366,14 @@ public abstract class MergePolicy public constructor() {
     /** Returns deleted document count in [info] eligible for reclamation during merge. */
     public open fun numDeletesToMerge(info: SegmentCommitInfo, delCount: Int): Int = delCount
 
+    /**
+     * How many of [info]'s [delCount] deleted documents (hard and soft) a merge would drop, as Lucene's
+     * `MergePolicy.numDeletesToMerge(SegmentCommitInfo, int, IOSupplier)`; [readerSupplier] gives the segment as a
+     * merge sees it. The writer's [MergeContext.numDeletesToMerge] calls this.
+     */
+    public open fun numDeletesToMerge(info: SegmentCommitInfo, delCount: Int, readerSupplier: () -> CodecReader): Int =
+        numDeletesToMerge(info, delCount)
+
     /** Returns `true` if a fully deleted segment from [readerSupplier] should be kept. */
     public open fun keepFullyDeletedSegment(readerSupplier: () -> CodecReader): Boolean = false
 
@@ -445,6 +460,9 @@ public open class FilterMergePolicy(
 
     override fun numDeletesToMerge(info: SegmentCommitInfo, delCount: Int): Int =
         delegate.numDeletesToMerge(info, delCount)
+
+    override fun numDeletesToMerge(info: SegmentCommitInfo, delCount: Int, readerSupplier: () -> CodecReader): Int =
+        delegate.numDeletesToMerge(info, delCount, readerSupplier)
 
     override fun keepFullyDeletedSegment(readerSupplier: () -> CodecReader): Boolean =
         delegate.keepFullyDeletedSegment(readerSupplier)

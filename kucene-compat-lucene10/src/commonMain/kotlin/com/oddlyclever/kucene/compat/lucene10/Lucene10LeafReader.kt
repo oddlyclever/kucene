@@ -64,7 +64,7 @@ import com.oddlyclever.kucene.store.index.VectorSimilarityKind as StoreSimilarit
  * Terms of Lucene 10.3+ segments are decoded once per field, on first use, and served from memory.
  * Point ranges answer for one-dimensional `IntPoint`, `LongPoint`, and `DoublePoint` fields.
  */
-public class Lucene10LeafReader internal constructor(private val segment: Lucene10SegmentReader) : LeafReader() {
+public class Lucene10LeafReader internal constructor(internal val segment: Lucene10SegmentReader) : com.oddlyclever.kucene.store.index.CodecReader() {
     /** The segment this reader reads, like Lucene's `SegmentReader.getSegmentInfo`. */
     public fun getSegmentInfo(): com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo = segment.commit
 

@@ -70,10 +70,16 @@ public class TokenOccurrence(
 
 /**
  * Builds [InvertedField]s from documents' tokens the way Lucene's indexing chain does: postings sorted
- * by term, and BM25 length norms computed as Lucene's default `Similarity.computeNorm` (token count
- * minus overlapping tokens, or the unique term count for docs-only fields, encoded with SmallFloat).
+ * by term, and norms from [similarity]'s `computeNorm` (by default Lucene's: the token count less overlapping
+ * tokens, or the unique term count for docs-only fields, encoded with SmallFloat). A field with no tokens gets no norm.
+ *
+ * @throws IllegalStateException if [similarity] returns `0` for a non-empty field, as Lucene's indexing chain does.
  */
-public class FieldInverter(private val info: FieldInfo) {
+public class FieldInverter(
+    private val info: FieldInfo,
+    private val similarity: com.oddlyclever.kucene.Similarity = com.oddlyclever.kucene.BM25Similarity(),
+    private val indexCreatedVersionMajor: Int = 10,
+) {
     private class Occ(val doc: Int, val position: Int, val start: Int, val end: Int, val payload: ByteArray?)
 
     private val byTerm = HashMap<String, Pair<ByteArray, MutableList<Occ>>>()
@@ -92,13 +98,17 @@ public class FieldInverter(private val info: FieldInfo) {
             lastPosition = t.position
             byTerm.getOrPut(key) { t.term to ArrayList() }.second += Occ(doc, t.position, t.startOffset, t.endOffset, t.payload)
         }
-        if (info.hasNorms) {
-            val numTerms = if (info.indexOptions == IndexOptions.Docs) unique.size else tokens.size - overlaps
-            val norm = intToByte4(numTerms).toLong()
-            if (norm != 0L) {
-                normDocs += doc
-                normValues += norm
-            }
+        if (info.hasNorms && tokens.isNotEmpty()) {
+            val state = com.oddlyclever.kucene.FieldInvertState(
+                indexCreatedVersionMajor, info.name, com.oddlyclever.kucene.store.index.IndexOptions.valueOf(storeIndexOptionsName(info.indexOptions)),
+            )
+            state.setLength(tokens.size)
+            state.setNumOverlap(overlaps)
+            state.setUniqueTermCount(unique.size)
+            val norm = similarity.computeNorm(state)
+            check(norm != 0L) { "Similarity $similarity return 0 for non-empty field" }
+            normDocs += doc
+            normValues += norm
         }
     }
 
@@ -121,6 +131,14 @@ public class FieldInverter(private val info: FieldInfo) {
     }
 
     public companion object {
+        private fun storeIndexOptionsName(o: IndexOptions): String = when (o) {
+            IndexOptions.None -> "NONE"
+            IndexOptions.Docs -> "DOCS"
+            IndexOptions.DocsAndFreqs, IndexOptions.DocsAndCustomFreqs -> "DOCS_AND_FREQS"
+            IndexOptions.DocsAndFreqsAndPositions -> "DOCS_AND_FREQS_AND_POSITIONS"
+            IndexOptions.DocsAndFreqsAndPositionsAndOffsets -> "DOCS_AND_FREQS_AND_POSITIONS_AND_OFFSETS"
+        }
+
         /** Lucene's `SmallFloat.intToByte4`, the lossy length encoding BM25 norms use. */
         public fun intToByte4(i: Int): Byte {
             require(i >= 0) { "Only supports positive values, got $i" }

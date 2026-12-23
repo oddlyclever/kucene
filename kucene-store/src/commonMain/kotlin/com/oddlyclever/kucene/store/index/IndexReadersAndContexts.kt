@@ -409,6 +409,9 @@ public open class FilterCodecReader(
     /** Underlying [CodecReader] delegate. */
     protected val inReader: CodecReader,
 ) : CodecReader() {
+    /** The wrapped reader, as Lucene's `FilterCodecReader.getDelegate`. */
+    public fun getDelegate(): CodecReader = inReader
+
     override val maxDoc: Int get() = inReader.maxDoc
     override val numDocs: Int get() = inReader.numDocs
     override val liveDocs: Bits? get() = inReader.liveDocs

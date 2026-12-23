@@ -102,6 +102,11 @@ public class FieldInvertState @JvmOverloads constructor(
         this.length = length
     }
 
+    /** Sets the number of distinct terms, used for docs-only fields' norms. */
+    public fun setUniqueTermCount(uniqueTermCount: Int) {
+        this.uniqueTermCount = uniqueTermCount
+    }
+
     /** Returns the count of tokens with zero position increment (`posIncr == 0`). */
     public fun getNumOverlap(): Int = numOverlap
 

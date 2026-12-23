@@ -41,6 +41,7 @@ import com.oddlyclever.kucene.store.DirectoryLock
 import com.oddlyclever.kucene.store.Float16
 import com.oddlyclever.kucene.store.index.BitSet
 import com.oddlyclever.kucene.store.index.Bits
+import com.oddlyclever.kucene.store.index.CodecReader
 import com.oddlyclever.kucene.store.index.FieldInfos as StoreFieldInfos
 import com.oddlyclever.kucene.store.index.IndexCommit
 import com.oddlyclever.kucene.store.index.IndexDeletionPolicy
@@ -197,6 +198,8 @@ public class Term(public val field: String, public val bytes: ByteArray) {
  * @property deletionPolicy decides which earlier commits are deleted, as Lucene's `IndexWriterConfig.setIndexDeletionPolicy`:
  * the writer calls its `onInit` with every commit when it opens and its `onCommit` after each commit, and keeps the
  * files of every commit the policy leaves undeleted. [KeepOnlyLastCommitDeletionPolicy] by default.
+ * @property similarity computes each field's norm at index time, as Lucene's `IndexWriterConfig.setSimilarity`; search with
+ * the same similarity. `BM25Similarity()` by default, as in Lucene.
  */
 public data class Lucene10IndexWriterConfig(
     public val maxBufferedDocs: Int = DISABLE_AUTO_FLUSH,
@@ -211,6 +214,7 @@ public data class Lucene10IndexWriterConfig(
     public val parentField: String? = null,
     public val maxDocValuesOverlays: Int = 0,
     public val deletionPolicy: IndexDeletionPolicy = KeepOnlyLastCommitDeletionPolicy(),
+    public val similarity: com.oddlyclever.kucene.Similarity = com.oddlyclever.kucene.BM25Similarity(),
 ) {
     init {
         require(maxBufferedDocs == DISABLE_AUTO_FLUSH || maxBufferedDocs >= 2) { "maxBufferedDocs must at least be 2 when enabled" }
@@ -813,15 +817,19 @@ public class Lucene10IndexWriter(
 
     /** The writer's view for merge policies: deletes to reclaim and on-disk sizes of its segments. */
     private val mergeContext: MergePolicy.MergeContext = object : MergePolicy.MergeContext {
-        override fun numDeletedDocs(info: SegmentCommitInfo): Int = deletedCount(info)
+        override fun numDeletedDocs(info: SegmentCommitInfo): Int = allDeletedCount(info)
 
-        override fun numDeletesToMerge(info: SegmentCommitInfo): Int = deletedCount(info)
+        // As Lucene's IndexWriter: the policy decides, from the segment as a merge reads it.
+        override fun numDeletesToMerge(info: SegmentCommitInfo): Int =
+            withMergeReader(info) { reader -> config.mergePolicy.numDeletesToMerge(info, reader.maxDoc - reader.numDocs) { reader } }
 
         override fun getInfoStream(): com.oddlyclever.kucene.store.InfoStream = com.oddlyclever.kucene.store.InfoStream.NO_OUTPUT
 
         override fun getMergingSegments(): Set<SegmentCommitInfo> = emptySet()
 
         override fun sizeInBytes(info: SegmentCommitInfo): Long = info.sizeInBytes(dir)
+
+        override fun directory(): Directory = dir
     }
 
     /**
@@ -954,6 +962,7 @@ public class Lucene10IndexWriter(
                 }
             }
         }
+        dropFullyDeletedSegments()
         infos.userData = userData
         infos.commit(dir, SegmentInfos.VERSION_10_6, LuceneVersion.LUCENE_10_6_0)
         committedInfos = infos.segments.toList()
@@ -983,6 +992,7 @@ public class Lucene10IndexWriter(
     public fun openReader(writeAllDeletes: Boolean): Lucene10IndexReader {
         flush()
         writePendingUpdates()
+        dropFullyDeletedSegments()
         if (writeAllDeletes) writeDirtyLiveDocs()
         // As Lucene's NRT readers: the infos version moves on whenever the index changed since the last reader.
         if (changeVersion != readerChangeVersion) {
@@ -1149,7 +1159,7 @@ public class Lucene10IndexWriter(
         }
         val infos = used.map { fieldNumbers.getValue(it) }.sortedBy { it.number }
         val inverted = tokens.map { (name, byDoc) ->
-            val inverter = FieldInverter(fieldNumbers.getValue(name))
+            val inverter = FieldInverter(fieldNumbers.getValue(name), config.similarity, this@Lucene10IndexWriter.infos.indexCreatedVersionMajor)
             for ((doc, list) in byDoc) inverter.add(doc, list)
             inverter.build()
         }
@@ -1397,18 +1407,89 @@ public class Lucene10IndexWriter(
     }
 
     /**
-     * Merges all committed segments from each directory in [dirs] into this index, matching Apache
-     * Lucene's `IndexWriter.addIndexes(Directory...)`. Reuses segment rewriting so postings, norms,
-     * stored fields, doc values, points, term vectors, and HNSW vector graphs are merged cleanly.
+     * Adds every committed segment of each directory in [dirs], as Lucene's `IndexWriter.addIndexes(Directory...)`: each
+     * source segment becomes one segment here, in order, with the same documents, its deleted ones included and still
+     * deleted, then the merge policy may merge. Lucene copies the segment files as they are; Kucene rewrites each segment
+     * in the Lucene 10.6 format, so an older segment comes in upgraded.
      */
     public fun addIndexes(vararg dirs: Directory): Unit = addIndexes(dirs.toList())
 
-    /**
-     * Merges all committed segments from each directory in [dirs] into this index, matching Apache
-     * Lucene's `IndexWriter.addIndexes(Directory...)`.
-     */
+    /** As [addIndexes] with a list of directories. */
     public fun addIndexes(dirs: List<Directory>) {
-        addIndexesInternal(dirs, docValuesRemapper = null, docFilter = null)
+        checkOpen()
+        if (dirs.isEmpty()) return
+        flush()
+        writePendingUpdates()
+        var added = false
+        for (srcDir in dirs) {
+            if (SegmentInfos.lastCommitGeneration(srcDir.listAll()) == -1L) continue
+            val srcInfos = SegmentInfos.readLatestCommit(srcDir, Lucene104Codec.segmentInfoReader)
+            for (sci in srcInfos.segments) {
+                require(canMerge(sci)) { "segment ${sci.info.name} uses codec ${sci.info.codecName}, which cannot be merged" }
+                val copied = mergeSegmentSources(listOf(srcDir to sci), useWriterLiveDocs = false, docValuesRemapper = null, docFilter = null, ignoreSourceLiveDocs = true)
+                if (copied.maxDoc == 0) continue
+                addSegment(copied, replacing = emptyList())
+                val srcLive = Lucene10IndexReader.openSegment(srcDir, sci).use { it.liveDocs }
+                if (srcLive != null && srcLive.deletedCount > 0) {
+                    val newSci = infos.segments.last()
+                    val live = LiveDocs(newSci.info.maxDoc)
+                    for (d in 0 until newSci.info.maxDoc) if (!srcLive.isLive(d)) live.delete(d)
+                    liveDocs[newSci.info.name] = live
+                    dirtyLiveDocs += newSci.info.name
+                }
+                added = true
+            }
+        }
+        if (added) {
+            changeVersion++
+            maybeMerge()
+        }
+    }
+
+    /**
+     * Merges [readers] into one new segment, as Lucene's `IndexWriter.addIndexes(CodecReader...)`: each reader's live
+     * documents are copied (its own deletes and filters decide which), in order, and the merge policy may then merge.
+     * Each reader must read a Lucene 10 segment: a leaf of a Kucene reader over a Lucene-format index, or a
+     * `FilterCodecReader` chain over one, whose live documents may differ.
+     *
+     * @throws IllegalArgumentException if a reader does not read a Lucene 10 segment, or its segment's codec cannot be merged.
+     */
+    public fun addIndexes(vararg readers: com.oddlyclever.kucene.store.index.CodecReader) {
+        checkOpen()
+        if (readers.isEmpty()) return
+        flush()
+        writePendingUpdates()
+        val sources = ArrayList<Pair<Directory, SegmentCommitInfo>>()
+        val liveBySource = ArrayList<com.oddlyclever.kucene.store.index.Bits?>()
+        for (reader in readers) {
+            var inner: com.oddlyclever.kucene.store.index.CodecReader = reader
+            while (inner is com.oddlyclever.kucene.store.index.FilterCodecReader) inner = inner.getDelegate()
+            val leaf = inner as? Lucene10LeafReader
+                ?: throw IllegalArgumentException("addIndexes needs readers over Lucene 10 segments, got ${reader::class.simpleName}")
+            val sci = leaf.segment.commit
+            val srcDir = requireNotNull(leaf.segment.directory) { "reader ${sci.info.name} has no directory" }
+            require(canMerge(sci)) { "segment ${sci.info.name} uses codec ${sci.info.codecName}, which cannot be merged" }
+            sources += srcDir to sci
+            liveBySource += reader.liveDocs
+        }
+        val bases = IntArray(sources.size)
+        var b = 0
+        for (i in sources.indices) {
+            bases[i] = b
+            b += sources[i].second.info.maxDoc
+        }
+        val merged = mergeSegmentSources(
+            sources = sources,
+            useWriterLiveDocs = false,
+            docValuesRemapper = null,
+            docFilter = { globalBase, local -> liveBySource[bases.indexOf(globalBase)]?.get(local) ?: true },
+            ignoreSourceLiveDocs = true,
+        )
+        if (merged.maxDoc > 0) {
+            addSegment(merged, replacing = emptyList())
+            changeVersion++
+            maybeMerge()
+        }
     }
 
     /**
@@ -1581,7 +1662,7 @@ public class Lucene10IndexWriter(
         if (segments.isEmpty()) return
         // A merge changes the segment list, so the next near-real-time reader is a new version, as in Lucene.
         changeVersion++
-        val merged = mergeParts(segments)
+        val merged = mergeParts(segments, oneMerge)
         if (merged.maxDoc == 0) {
             infos.segments.removeAll(segments.toSet())
             for (r in segments) {
@@ -1708,8 +1789,47 @@ public class Lucene10IndexWriter(
         return updated
     }
 
-    private fun mergeParts(segments: List<SegmentCommitInfo>): SegmentParts =
-        mergeSegmentSources(segments.map { dir to it }, useWriterLiveDocs = true, docValuesRemapper = null, docFilter = null)
+    private fun mergeParts(segments: List<SegmentCommitInfo>, oneMerge: MergePolicy.OneMerge? = null): SegmentParts =
+        mergeSegmentSources(segments.map { dir to it }, useWriterLiveDocs = true, docValuesRemapper = null, docFilter = null, oneMerge = oneMerge)
+
+    /**
+     * [sci] as a merge reads it, as Lucene's `ReadersAndUpdates.getReaderForMerge`: a `CodecReader` whose live documents
+     * leave out both hard deletes (including the writer's pending ones) and soft deletes.
+     */
+    private fun <T> withMergeReader(sci: SegmentCommitInfo, block: (CodecReader) -> T): T = withSegment(sci) { seg ->
+        val hard = liveDocs[sci.info.name] ?: seg.liveDocs
+        val soft = config.softDeletesField?.let { seg.docValues(it)?.docs?.toHashSet() } ?: emptySet()
+        val live = BooleanArray(sci.info.maxDoc) { d -> (hard == null || hard.isLive(d)) && d !in soft }
+        val base = com.oddlyclever.kucene.store.index.SegmentReader(
+            com.oddlyclever.kucene.store.index.SegmentInfo(sci.info.name, sci.info.id, sci.info.maxDoc, sci.info.codecName),
+            Lucene10LeafReader(seg),
+        )
+        block(LiveDocsCodecReader(base, if (live.all { it }) null else live))
+    }
+
+    /** [sci]'s deleted documents, hard and soft, as Lucene's `SegmentCommitInfo.getDelCount(softDeletesEnabled)`. */
+    private fun allDeletedCount(sci: SegmentCommitInfo): Int =
+        if (config.softDeletesField == null) deletedCount(sci) else withMergeReader(sci) { it.maxDoc - it.numDocs }
+
+    /**
+     * Drops segments whose documents are all deleted, hard or soft, unless the merge policy keeps them, as Lucene's
+     * `IndexWriter` does when it applies deletes.
+     */
+    private fun dropFullyDeletedSegments() {
+        val policy = config.mergePolicy
+        val drop = infos.segments.filter { sci ->
+            sci.info.maxDoc > 0 && allDeletedCount(sci) == sci.info.maxDoc &&
+                !withMergeReader(sci) { reader -> policy.keepFullyDeletedSegment { reader } }
+        }
+        if (drop.isEmpty()) return
+        infos.segments.removeAll(drop.toSet())
+        for (sci in drop) {
+            liveDocs.remove(sci.info.name)
+            dirtyLiveDocs.remove(sci.info.name)
+            pendingUpdates.remove(sci.info.name)
+        }
+        changeVersion++
+    }
 
     private fun mergeSegmentSources(
         sources: List<Pair<Directory, SegmentCommitInfo>>,
@@ -1717,6 +1837,7 @@ public class Lucene10IndexWriter(
         docValuesRemapper: ((fieldName: String, dv: DocValuesField) -> DocValuesField)?,
         docFilter: ((globalDocBase: Int, localDoc: Int) -> Boolean)?,
         ignoreSourceLiveDocs: Boolean = false,
+        oneMerge: MergePolicy.OneMerge? = null,
     ): SegmentParts {
         val usedFields = LinkedHashSet<String>()
         val terms = LinkedHashMap<String, MutableList<Pair<ByteArray, TermPostings>>>()
@@ -1734,14 +1855,25 @@ public class Lucene10IndexWriter(
         for ((srcDir, sci) in sources) {
             Lucene10IndexReader.openSegment(srcDir, sci).use { seg ->
                 val live = if (ignoreSourceLiveDocs) null else if (useWriterLiveDocs) (liveDocs[sci.info.name] ?: seg.liveDocs) else seg.liveDocs
-                // Merges apply soft deletes as hard ones (Lucene keeps them only under a retention policy).
+                // Merges drop soft-deleted documents as hard ones, unless the merge's wrapForMerge (Lucene's
+                // SoftDeletesRetentionMergePolicy) gives them back.
                 val softDeleted = if (ignoreSourceLiveDocs) emptySet() else (config.softDeletesField?.let { seg.docValues(it)?.docs?.toHashSet() } ?: emptySet())
+                val mergeLive: com.oddlyclever.kucene.store.index.Bits? = if (oneMerge == null || srcDir !== dir) {
+                    null
+                } else {
+                    withMergeReader(sci) { reader -> oneMerge.wrapForMerge(reader).liveDocs.let { b -> if (b == null) null else BooleanArray(sci.info.maxDoc) { b.get(it) } } }
+                        ?.let { arr -> object : com.oddlyclever.kucene.store.index.Bits { override val length: Int get() = arr.size; override fun get(index: Int): Boolean = arr[index] } }
+                }
                 val docMap = IntArray(sci.info.maxDoc)
                 var next = 0
                 for (d in docMap.indices) {
+                    val keep = if (oneMerge != null && srcDir === dir) {
+                        mergeLive == null || mergeLive.get(d)
+                    } else {
+                        (live == null || live.isLive(d)) && d !in softDeleted
+                    }
                     docMap[d] =
-                        if ((live == null || live.isLive(d)) &&
-                            d !in softDeleted &&
+                        if (keep &&
                             (docFilter == null || docFilter(inputGlobalBase, d))
                         ) {
                             next++

@@ -20,13 +20,20 @@ import com.oddlyclever.kucene.store.index.TwoPhaseCommit
 /**
  * Live mutable runtime settings inspected by an active [IndexWriter], matching Apache Lucene's
  * `org.apache.lucene.index.LiveIndexWriterConfig`.
- *
- * Lucene's `Analyzer` and `Similarity` live in `:kucene-core` (above `:kucene-compat-lucene10`),
- * so `getAnalyzer`/`getSimilarity` are intentionally omitted at this storage layer (tokens and
- * norms are supplied explicitly to [Lucene10IndexWriter]).
+ * The analyzer turns core documents' text into tokens (ADR-0008), and the similarity computes each field's norm at
+ * index time, as Lucene's.
  */
 public open class LiveIndexWriterConfig {
     private var analyzerValue: com.oddlyclever.kucene.Analyzer = com.oddlyclever.kucene.StandardAnalyzer
+    private var similarityValue: com.oddlyclever.kucene.Similarity = com.oddlyclever.kucene.BM25Similarity()
+
+    /** The similarity that computes norms at index time, as Lucene's `LiveIndexWriterConfig.getSimilarity`. */
+    public fun getSimilarity(): com.oddlyclever.kucene.Similarity = similarityValue
+
+    /** Updates the index-time similarity. */
+    protected fun assignSimilarity(similarity: com.oddlyclever.kucene.Similarity) {
+        similarityValue = similarity
+    }
 
     /** The analyzer core documents' text is indexed with, like Lucene's `getAnalyzer` (ADR-0008). */
     public fun getAnalyzer(): com.oddlyclever.kucene.Analyzer = analyzerValue
@@ -273,6 +280,7 @@ public open class LiveIndexWriterConfig {
         maxBufferedDocs = maxBufferedDocsValue,
         ramBufferSizeMB = ramBufferSizeMBValue,
         deletionPolicy = deletionPolicyValue,
+        similarity = similarityValue,
         useCompoundFile = useCompoundFileValue,
         indexSort = indexSortValue,
         softDeletesField = softDeletesFieldValue,
@@ -386,6 +394,11 @@ public open class IndexWriterConfig : LiveIndexWriterConfig() {
     /** Sets the [MergeScheduler] scheduling background or serial merges. */
     public fun setMergeScheduler(mergeScheduler: MergeScheduler): IndexWriterConfig = apply {
         assignMergeScheduler(mergeScheduler)
+    }
+
+    /** Sets the similarity that computes norms at index time, as Lucene's `IndexWriterConfig.setSimilarity`; search with the same one. */
+    public fun setSimilarity(similarity: com.oddlyclever.kucene.Similarity): IndexWriterConfig = apply {
+        assignSimilarity(similarity)
     }
 
     /** Sets the [IndexDeletionPolicy] governing commit retention. */
@@ -705,6 +718,13 @@ public open class IndexWriter(
     }
 
     /** Appends all committed segments from external [dirs]. */
+    /** Merges [readers]' live documents into one new segment, as Lucene's `addIndexes(CodecReader...)`; see [Lucene10IndexWriter.addIndexes]. */
+    public fun addIndexes(vararg readers: com.oddlyclever.kucene.store.index.CodecReader): Long {
+        delegate.addIndexes(*readers)
+        uncommitted = true
+        return ++seqNo
+    }
+
     public fun addIndexes(vararg dirs: Directory): Long {
         delegate.addIndexes(*dirs)
         uncommitted = true
