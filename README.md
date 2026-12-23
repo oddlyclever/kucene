@@ -8,7 +8,7 @@ Kucene is a full-text search library for **Kotlin Multiplatform**, modelled on A
 
 Kucene is compatible with Apache Lucene® indexes: it can read and write Apache Lucene 10.x and 9.12 index files. Behaviour that mirrors Apache Lucene is checked by differential tests that run the same input through Apache Lucene and Kucene and compare the results.
 
-> **Status: pre-release.** The API is not yet stable and nothing is published to Maven Central yet. The version is `0.0.1-SNAPSHOT`.
+> **Status: 0.1.0, not yet published.** This is the first release; nothing is on Maven Central yet, and the API may still change before 1.0.
 
 ## Quick start
 

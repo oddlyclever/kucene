@@ -1,6 +1,6 @@
 [versions]
 group = "com.oddlyclever"
-versionName = "0.0.1-SNAPSHOT"
+versionName = "0.1.0"
 namespace = "com.oddlyclever"
 
 javaVersion = "21"
