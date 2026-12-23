@@ -464,6 +464,14 @@ public open class FuzzyQueryNode(
         this.minSimilarity = minSimilarity
     }
 
+    /** The fuzzy similarity/edit distance, like Lucene's `FuzzyQueryNode.getSimilarity`. */
+    public fun getSimilarity(): Float = minSimilarity
+
+    /** Sets the fuzzy similarity/edit distance, like Lucene's `FuzzyQueryNode.setSimilarity`. */
+    public fun setSimilarity(similarity: Float) {
+        minSimilarity = similarity
+    }
+
     /** Returns configured common prefix length. */
     public fun getPrefixLength(): Int = prefixLength
 
@@ -527,6 +535,21 @@ public open class ModifierQueryNode(
 
         /** Required clause (`+`). */
         MOD_REQ,
+        ;
+
+        /** The modifier as query syntax's short form (`""`, `-`, `+`), like Lucene's `Modifier.toDigitString`. */
+        public fun toDigitString(): String = when (this) {
+            MOD_NONE -> ""
+            MOD_NOT -> "-"
+            MOD_REQ -> "+"
+        }
+
+        /** The modifier as query syntax's long form (`""`, `NOT `, `+`), like Lucene's `Modifier.toLargeString`. */
+        public fun toLargeString(): String = when (this) {
+            MOD_NONE -> ""
+            MOD_NOT -> "NOT "
+            MOD_REQ -> "+"
+        }
     }
 
     init {
@@ -577,8 +600,13 @@ public open class OpaqueQueryNode(
 
 /** Hierarchical path node used by custom path parsers, matching `PathQueryNode`. */
 public open class PathQueryNode(
-    private val values: List<QueryText>,
+    private var values: List<QueryText>,
 ) : QueryNodeImpl() {
+    /** Replaces the path elements, like Lucene's `PathQueryNode.setPathElements`. */
+    public fun setPathElements(elements: List<QueryText>) {
+        values = elements
+    }
+
     /** Single component of a [PathQueryNode]. */
     public class QueryText(
         public val value: CharSequence,

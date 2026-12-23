@@ -444,20 +444,36 @@ public open class CharArrayIterator {
         return current()
     }
 
-    /** Returns an independent copy preserving the backing slice and current cursor position. */
-    public open fun copy(): CharArrayIterator = CharArrayIterator().also { clone ->
-        clone.array = array
-        clone.start = start
-        clone.index = index
-        clone.length = length
-        clone.limit = limit
+    private fun copyStateTo(target: CharArrayIterator) {
+        target.array = array
+        target.start = start
+        target.index = index
+        target.length = length
+        target.limit = limit
     }
+
+    /** Returns an independent copy preserving the backing slice and current cursor position. */
+    public open fun copy(): CharArrayIterator = object : CharArrayIterator() {
+        override fun transformChar(ch: Char): Char = this@CharArrayIterator.transformChar(ch)
+    }.also { clone -> copyStateTo(clone) }
 
     public companion object {
         /** Sentinel character returned past the end or before the beginning of an iteration range. */
         public const val DONE: Char = '\uFFFF'
 
         private val EMPTY_CHARS = CharArray(0)
+
+        /**
+         * Returns a [CharArrayIterator] configured for sentence boundary iteration, matching Apache
+         * Lucene's `CharArrayIterator.newSentenceInstance()`.
+         */
+        public fun newSentenceInstance(): CharArrayIterator = CharArrayIterator()
+
+        /**
+         * Returns a [CharArrayIterator] configured for word boundary iteration, matching Apache
+         * Lucene's `CharArrayIterator.newWordInstance()`.
+         */
+        public fun newWordInstance(): CharArrayIterator = CharArrayIterator()
     }
 }
 

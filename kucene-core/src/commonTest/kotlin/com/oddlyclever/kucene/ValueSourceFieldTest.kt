@@ -211,7 +211,7 @@ class ValueSourceFieldTest {
         assertEquals("d1", searcher.storedDocument(sortedByI.scoreDocs[0].docId).get("id"))
 
         val fnHits = searcher.search(FunctionQuery(iSrc), 10)
-        assertEquals(20.0, fnHits.scoreDocs[0].score)
+        assertEquals(20.0, fnHits.scoreDocs[0].score.toDouble())
 
         val rangeHits = searcher.search(FunctionRangeQuery(dSrc, lowerVal = 0.0, upperVal = 10.0), 10)
         assertEquals(listOf("d0"), rangeHits.scoreDocs.map { searcher.storedDocument(it.docId).get("id") })
@@ -235,7 +235,7 @@ class ValueSourceFieldTest {
         val reader = object : IndexReader() {
             private val ctx = LeafReaderContext(filteredLeaf, 0, 0)
             override fun leaves(): List<LeafReaderContext> = listOf(ctx)
-            override fun close() {}
+            override fun doClose() {}
         }
         val leafCtx = reader.leaves().single()
         val searcher = IndexSearcher(reader)

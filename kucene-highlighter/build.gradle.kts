@@ -59,7 +59,7 @@ kotlin {
         }
         jvmTest {
             dependencies {
-                implementation(projects.kuceneApacheLucene10)
+                implementation(projects.kuceneCompatLucene10)
                 implementation(libs.lucene.core)
                 implementation(libs.lucene.highlighter)
             }

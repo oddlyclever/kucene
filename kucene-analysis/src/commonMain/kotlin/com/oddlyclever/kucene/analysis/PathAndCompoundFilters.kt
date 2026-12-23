@@ -442,25 +442,36 @@ public object EnglishMinimalStemFilter : TokenFilter {
 }
 
 /**
- * Replaces matching tokens with explicit stem mappings from [overrides] and protects matched
- * tokens from downstream stemming when wrapped around [fallback] (similar to Lucene's
- * `StemmerOverrideFilter` setting `KeywordAttribute`), or passes unmatched tokens through
- * [fallback] when provided.
+ * Replaces matching tokens with explicit stem mappings from [overrides] or [StemmerOverrideMap] and
+ * protects matched tokens from downstream stemming when wrapped around [fallback] (matching Lucene's
+ * `StemmerOverrideFilter` setting `KeywordAttribute`), or passes unmatched tokens through [fallback]
+ * when provided.
  */
 public class StemmerOverrideFilter(
     overrides: Map<String, String>,
     private val fallback: TokenFilter? = null,
     public val ignoreCase: Boolean = false,
 ) : TokenFilter {
-    private val overrideMap: Map<String, String> =
-        if (ignoreCase) overrides.entries.associate { it.key.lowercase() to it.value } else overrides.toMap()
+    private val dictionary: StemmerOverrideMap = Builder(ignoreCase).apply {
+        for ((k, v) in overrides) add(k, v)
+    }.build()
+
+    /** Constructs a [StemmerOverrideFilter] backed by a pre-built [overrideMap]. */
+    public constructor(
+        overrideMap: StemmerOverrideMap,
+        fallback: TokenFilter? = null,
+    ) : this(emptyMap(), fallback, overrideMap.ignoreCase) {
+        explicitOverrideMap = overrideMap
+    }
+
+    private var explicitOverrideMap: StemmerOverrideMap? = null
 
     override fun filter(tokens: List<Token>): List<Token> {
         if (tokens.isEmpty()) return emptyList()
+        val activeMap = explicitOverrideMap ?: dictionary
         val out = ArrayList<Token>(tokens.size)
         for (tok in tokens) {
-            val key = if (ignoreCase) tok.term.lowercase() else tok.term
-            val mapped = overrideMap[key]
+            val mapped = activeMap.get(tok.term)
             if (mapped != null) {
                 out.add(tok.copy(term = mapped))
             } else if (fallback != null) {
@@ -470,5 +481,48 @@ public class StemmerOverrideFilter(
             }
         }
         return out
+    }
+
+    /**
+     * Read-only lookup table mapping surface terms to replacement stems for [StemmerOverrideFilter],
+     * matching Apache Lucene's `StemmerOverrideFilter.StemmerOverrideMap`.
+     */
+    public class StemmerOverrideMap internal constructor(
+        private val entries: Map<String, String>,
+        public val ignoreCase: Boolean,
+    ) {
+        /** Returns the replacement stem for [word], or `null` if absent. */
+        public fun get(word: CharSequence): String? {
+            val key = if (ignoreCase) word.toString().lowercase() else word.toString()
+            return entries[key]
+        }
+
+        /** Returns the replacement stem for `buffer[0 until bufferLen]`, or `null` if absent. */
+        public fun get(buffer: CharArray, bufferLen: Int): String? =
+            get(buffer.concatToString(0, bufferLen))
+    }
+
+    /**
+     * Builder assembling a [StemmerOverrideMap] from `(input, output)` rules, matching Apache Lucene's
+     * `StemmerOverrideFilter.Builder`.
+     */
+    public class Builder(
+        public val ignoreCase: Boolean = false,
+    ) {
+        private val entries = LinkedHashMap<String, String>()
+
+        /**
+         * Adds an override rule mapping [input] to [output]. Returns `false` if [input] was already
+         * present, `true` otherwise.
+         */
+        public fun add(input: CharSequence, output: CharSequence): Boolean {
+            val key = if (ignoreCase) input.toString().lowercase() else input.toString()
+            if (key in entries) return false
+            entries[key] = output.toString()
+            return true
+        }
+
+        /** Compiles added rules into a read-only [StemmerOverrideMap]. */
+        public fun build(): StemmerOverrideMap = StemmerOverrideMap(entries.toMap(), ignoreCase)
     }
 }

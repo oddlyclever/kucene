@@ -441,7 +441,7 @@ public class BM25NBClassifier(
             clauses.add(BooleanClause(query, Occur.Must))
         }
         val search = indexSearcher.search(BooleanQuery(clauses), topN = 1)
-        return if (search.totalHits > 0) search.scoreDocs[0].score else 1.0
+        return if (search.totalHits > 0) search.scoreDocs[0].score.toDouble() else 1.0
     }
 
     private fun calculateLogPrior(classTerm: String): Double {
@@ -451,7 +451,7 @@ public class BM25NBClassifier(
             clauses.add(BooleanClause(query, Occur.Must))
         }
         val topDocs = indexSearcher.search(BooleanQuery(clauses), topN = 1)
-        return if (topDocs.totalHits > 0) ln(topDocs.scoreDocs[0].score) else 0.0
+        return if (topDocs.totalHits > 0) ln(topDocs.scoreDocs[0].score.toDouble()) else 0.0
     }
 }
 
@@ -755,12 +755,15 @@ public object ConfusionMatrixGenerator {
         )
         val topDocs = indexSearcher.search(rangeQuery, topN = maxOf(1, reader.maxDoc))
         var counter = 0
+        var classificationMillis = 0L
         for (scoreDoc in topDocs.scoreDocs) {
             val doc = indexSearcher.storedDocument(scoreDoc.docId)
             val correctAnswers = doc.getValues(classFieldName).sorted()
             val text = doc.get(textFieldName)
             if (correctAnswers.isNotEmpty() && text != null) {
+                val started = kotlin.time.TimeSource.Monotonic.markNow()
                 val result = classifier.assignClass(text)
+                classificationMillis += started.elapsedNow().inWholeMilliseconds
                 val assignedClass = result?.assignedClass
                 if (assignedClass != null) {
                     counter++
@@ -772,7 +775,8 @@ public object ConfusionMatrixGenerator {
             }
         }
         val frozen = counts.mapValues { (_, row) -> row.toMap() }
-        return ConfusionMatrix(frozen, counter)
+        val avgMillis = if (counter == 0) 0.0 else classificationMillis.toDouble() / counter
+        return ConfusionMatrix(frozen, counter, avgMillis)
     }
 }
 
@@ -785,7 +789,11 @@ public class ConfusionMatrix internal constructor(
     public val linearizedMatrix: Map<String, Map<String, Long>>,
     /** Total number of labeled documents evaluated. */
     public val numberOfEvaluatedDocs: Int,
+    private val avgClassificationTime: Double = 0.0,
 ) {
+    /** Average milliseconds the classifier spent per evaluated document, like Lucene's `getAvgClassificationTime`. */
+    public fun getAvgClassificationTime(): Double = avgClassificationTime
+
     private var accuracy: Double = -1.0
 
     /** Precision (`TP / (TP + FP)`) for class [klass]. */
@@ -1121,6 +1129,11 @@ public class FuzzyLikeThisQuery(
     /** Analyzer used to tokenize added query strings. */
     public val analyzer: Analyzer = StandardAnalyzer,
 ) : Query {
+    /** Scores as the boolean query it rewrites to. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(rewrite(searcher), scoreMode, boost)
+
+
     init {
         require(maxNumTerms >= 0) { "maxNumTerms must be >= 0 (got: $maxNumTerms)" }
     }
@@ -1149,7 +1162,7 @@ public class FuzzyLikeThisQuery(
     }
 
     /** Rewrites this query against [searcher]'s index reader into a scored [BooleanQuery]. */
-    public fun rewrite(searcher: IndexSearcher): Query = rewrite(searcher.reader)
+    override fun rewrite(searcher: IndexSearcher): Query = rewrite(searcher.reader)
 
     /** Rewrites this query against [reader] into a scored [BooleanQuery]. */
     public fun rewrite(reader: IndexReader): Query = buildFuzzyExpandedQuery(
@@ -1194,7 +1207,7 @@ public class FuzzyLikeThisQuery(
  */
 public class NearestFuzzyQuery(
     private val analyzer: Analyzer = StandardAnalyzer,
-) {
+) : Query {
     private val fieldVals = ArrayList<FuzzyFieldVal>()
 
     /** Adds [queryString] analyzed against [fieldName] for fuzzy variant expansion. */
@@ -1212,6 +1225,15 @@ public class NearestFuzzyQuery(
         ignoreTF = false,
         returnMatchNoDocsWhenEmpty = true,
     )
+
+    /** Rewrites against the searcher's reader, as Lucene's `NearestFuzzyQuery.rewrite(IndexSearcher)` does. */
+    override fun rewrite(searcher: IndexSearcher): Query = rewrite(searcher.reader)
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(rewrite(searcher), scoreMode, boost)
+
+    /** Visits this query as a leaf, as Lucene's `NearestFuzzyQuery.visit` does. */
+    override fun visit(visitor: QueryVisitor): Unit = visitor.visitLeaf(this)
 
     private companion object {
         const val MAX_VARIANTS_PER_TERM = 50

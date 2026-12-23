@@ -4,12 +4,12 @@ description: >-
   Write and read Kucene's native single-file (.kseg) search indexes in Kotlin
   Multiplatform with the v1 codec: postings, norms, stored fields and optional
   vectors packed into one file per segment, readable on any Kotlin target
-  without Apache Lucene. Use to build a portable on-device or downloadable
+  without Apache Lucene®. Use to build a portable on-device or downloadable
   search index, through NativeV1Index.openWriter and its reader helpers. The
   concrete codec for the container format in com.oddlyclever:kucene-native.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -35,4 +35,4 @@ This is the first release, and v1 is the first native codec.
 
 ## What it is not for
 
-It does not produce Lucene-compatible files. Use `com.oddlyclever:kucene-apache-lucene10` for that.
+It does not produce Lucene-compatible files. Use `com.oddlyclever:kucene-compat-lucene10` for that.

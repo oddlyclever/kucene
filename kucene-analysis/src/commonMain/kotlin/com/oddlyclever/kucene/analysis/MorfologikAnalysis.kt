@@ -252,6 +252,9 @@ public class UkrainianMorfologikAnalyzer(
             .add("ґ", "г")
             .add("Ґ", "Г")
             .build()
+
+        /** Returns the default Ukrainian stop-word set, matching Lucene's `getDefaultStopwords()`. */
+        public fun getDefaultStopwords(): Set<String> = UkrainianStopWords
     }
 }
 

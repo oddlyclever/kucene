@@ -33,6 +33,8 @@ import com.oddlyclever.kucene.PatienceKnnVectorQuery
 import com.oddlyclever.kucene.PhraseQuery
 import com.oddlyclever.kucene.PrefixQuery
 import com.oddlyclever.kucene.Query
+import com.oddlyclever.kucene.QueryTerm
+import com.oddlyclever.kucene.QueryVisitor
 import com.oddlyclever.kucene.RegexpQuery
 import com.oddlyclever.kucene.RescoreTopNQuery
 import com.oddlyclever.kucene.SeededKnnVectorQuery
@@ -61,6 +63,7 @@ import com.oddlyclever.kucene.store.index.FieldInfo
 import com.oddlyclever.kucene.store.index.IndexOptions
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.PostingsEnum
+import com.oddlyclever.kucene.store.index.StoredFieldVisitor
 import com.oddlyclever.kucene.store.index.StoredValue
 import kotlin.math.max
 import kotlin.math.min
@@ -114,21 +117,47 @@ public enum class HighlightFlag {
  * character offsets either directly from postings (`OffsetSource.POSTINGS`) or by re-analyzing
  * stored field text (`OffsetSource.ANALYSIS`).
  */
-public class UnifiedHighlighter private constructor(
+public open class UnifiedHighlighter private constructor(
     private val searcher: IndexSearcher?,
     private val analyzer: Analyzer,
-    private val breakIteratorFactory: () -> BreakIterator,
-    private val scorer: PassageScorer,
-    private val formatter: PassageFormatter,
-    private val maxLength: Int,
-    private val maxNoHighlightPassages: Int,
-    private val passageSortComparator: Comparator<Passage>,
-    private val fieldMatcher: ((String) -> Boolean)?,
-    private val highlightPhrasesStrictly: Boolean,
-    private val handleMultiTermQuery: Boolean,
-    private val weightMatches: Boolean,
-    private val flags: Set<HighlightFlag>,
+    private var breakIteratorFactory: () -> BreakIterator,
+    private var scorer: PassageScorer,
+    private var formatter: PassageFormatter,
+    private var maxLength: Int,
+    private var maxNoHighlightPassages: Int,
+    private var passageSortComparator: Comparator<Passage>,
+    private var fieldMatcher: ((String) -> Boolean)?,
+    private val maskedFieldsFunc: ((String) -> Set<String>)?,
+    private var cacheFieldValCharsThreshold: Int,
+    private var highlightPhrasesStrictly: Boolean,
+    private var handleMultiTermQuery: Boolean,
+    private var passageRelevancyOverSpeed: Boolean,
+    private var weightMatches: Boolean,
+    private var flags: Set<HighlightFlag>,
 ) {
+    /**
+     * Constructs a [UnifiedHighlighter] from a configured [Builder], matching Lucene's
+     * `UnifiedHighlighter(Builder)`.
+     */
+    public constructor(builder: Builder) : this(
+        searcher = builder.getIndexSearcher(),
+        analyzer = builder.getIndexAnalyzer(),
+        breakIteratorFactory = builder.breakIteratorFactoryState,
+        scorer = builder.scorerState,
+        formatter = builder.formatterState,
+        maxLength = builder.maxLengthState,
+        maxNoHighlightPassages = builder.maxNoHighlightPassagesState,
+        passageSortComparator = builder.passageSortComparatorState,
+        fieldMatcher = builder.fieldMatcherState,
+        maskedFieldsFunc = builder.maskedFieldsFuncState,
+        cacheFieldValCharsThreshold = builder.cacheFieldValCharsThresholdState,
+        highlightPhrasesStrictly = HighlightFlag.PHRASES in builder.resolvedFlags(),
+        handleMultiTermQuery = HighlightFlag.MULTI_TERM_QUERY in builder.resolvedFlags(),
+        passageRelevancyOverSpeed = HighlightFlag.PASSAGE_RELEVANCY_OVER_SPEED in builder.resolvedFlags(),
+        weightMatches = if (builder.getFlags() != null) HighlightFlag.WEIGHT_MATCHES in builder.resolvedFlags() else builder.weightMatchesState,
+        flags = builder.resolvedFlags(),
+    )
+
     /**
      * Constructs a [UnifiedHighlighter] backed by [searcher] (or `null` when using
      * [highlightWithoutSearcher] only) and [analyzer].
@@ -146,14 +175,17 @@ public class UnifiedHighlighter private constructor(
         maxNoHighlightPassages = -1,
         passageSortComparator = compareBy { it.startOffset },
         fieldMatcher = null,
+        maskedFieldsFunc = null,
+        cacheFieldValCharsThreshold = DEFAULT_CACHE_CHARS_THRESHOLD,
         highlightPhrasesStrictly = true,
         handleMultiTermQuery = true,
+        passageRelevancyOverSpeed = true,
         weightMatches = true,
-        flags = setOf(
-            HighlightFlag.PHRASES,
-            HighlightFlag.MULTI_TERM_QUERY,
-            HighlightFlag.PASSAGE_RELEVANCY_OVER_SPEED,
-            HighlightFlag.WEIGHT_MATCHES,
+        flags = evaluateFlags(
+            shouldHandleMultiTermQuery = true,
+            shouldHighlightPhrasesStrictly = true,
+            shouldPassageRelevancyOverSpeed = true,
+            shouldEnableWeightMatches = true,
         ),
     )
 
@@ -162,37 +194,49 @@ public class UnifiedHighlighter private constructor(
         private val searcher: IndexSearcher?,
         private val analyzer: Analyzer = StandardAnalyzer,
     ) {
-        private var breakIteratorFactory: () -> BreakIterator = { SentenceBreakIterator() }
-        private var scorer: PassageScorer = PassageScorer()
-        private var formatter: PassageFormatter = DefaultPassageFormatter()
-        private var maxLength: Int = DEFAULT_MAX_LENGTH
-        private var maxNoHighlightPassages: Int = -1
-        private var passageSortComparator: Comparator<Passage> = compareBy { it.startOffset }
-        private var fieldMatcher: ((String) -> Boolean)? = null
-        private var highlightPhrasesStrictly: Boolean? = null
-        private var handleMultiTermQuery: Boolean? = null
-        private var weightMatches: Boolean? = null
-        private var flags: MutableSet<HighlightFlag> = LinkedHashSet()
+        internal var breakIteratorFactoryState: () -> BreakIterator = { SentenceBreakIterator() }
+        internal var scorerState: PassageScorer = PassageScorer()
+        internal var formatterState: PassageFormatter = DefaultPassageFormatter()
+        internal var maxLengthState: Int = DEFAULT_MAX_LENGTH
+        internal var maxNoHighlightPassagesState: Int = -1
+        internal var passageSortComparatorState: Comparator<Passage> = compareBy { it.startOffset }
+        internal var fieldMatcherState: ((String) -> Boolean)? = null
+        internal var maskedFieldsFuncState: ((String) -> Set<String>)? = null
+        internal var cacheFieldValCharsThresholdState: Int = DEFAULT_CACHE_CHARS_THRESHOLD
+        private var highlightPhrasesStrictly: Boolean = true
+        private var handleMultiTermQuery: Boolean = true
+        private var passageRelevancyOverSpeed: Boolean = true
+        internal var weightMatchesState: Boolean = true
+        private var flags: Set<HighlightFlag>? = null
+
+        /** Returns the [IndexSearcher] passed to this builder, or `null` if constructed without one. */
+        public fun getIndexSearcher(): IndexSearcher? = searcher
+
+        /** Returns the [Analyzer] passed to this builder. */
+        public fun getIndexAnalyzer(): Analyzer = analyzer
+
+        /** Returns the explicit [HighlightFlag] set configured via [withFlags], or `null` if unset. */
+        public fun getFlags(): Set<HighlightFlag>? = flags?.toSet()
 
         /** Sets the [BreakIterator] supplier invoked per field highlight pass. */
         public fun withBreakIterator(factory: () -> BreakIterator): Builder = apply {
-            breakIteratorFactory = factory
+            breakIteratorFactoryState = factory
         }
 
         /** Sets the [PassageScorer] used to rank candidate passages. */
         public fun withScorer(value: PassageScorer): Builder = apply {
-            scorer = value
+            scorerState = value
         }
 
         /** Sets the [PassageFormatter] used to render top passages to a snippet string. */
         public fun withFormatter(value: PassageFormatter): Builder = apply {
-            formatter = value
+            formatterState = value
         }
 
         /** Sets the maximum number of characters analyzed/highlighted per field value. */
         public fun withMaxLength(value: Int): Builder = apply {
             require(value in 0 until Int.MAX_VALUE) { "maxLength must be >= 0 and < Int.MAX_VALUE" }
-            maxLength = value
+            maxLengthState = value
         }
 
         /**
@@ -200,17 +244,25 @@ public class UnifiedHighlighter private constructor(
          * (`-1` defaults to `maxPassages`; `0` returns `null` when no highlights exist).
          */
         public fun withMaxNoHighlightPassages(value: Int): Builder = apply {
-            maxNoHighlightPassages = value
+            maxNoHighlightPassagesState = value
         }
 
         /** Sets the comparator ordering the top selected [Passage]s prior to formatting. */
         public fun withPassageSortComparator(value: Comparator<Passage>): Builder = apply {
-            passageSortComparator = value
+            passageSortComparatorState = value
         }
 
         /** Sets a predicate matching query field names eligible to highlight target fields. */
         public fun withFieldMatcher(predicate: (String) -> Boolean): Builder = apply {
-            fieldMatcher = predicate
+            fieldMatcherState = predicate
+        }
+
+        /**
+         * Configures a function returning masked field names whose query matches combine into the
+         * target field's highlights.
+         */
+        public fun withMaskedFieldsFunc(maskedFieldsFunc: (String) -> Set<String>): Builder = apply {
+            maskedFieldsFuncState = maskedFieldsFunc
         }
 
         /** Controls whether phrases and spans enforce exact relative positions when highlighting. */
@@ -223,46 +275,165 @@ public class UnifiedHighlighter private constructor(
             handleMultiTermQuery = value
         }
 
-        /** Controls whether multi-term phrase/span matches are emitted as combined match spans. */
-        public fun withWeightMatches(value: Boolean): Builder = apply {
-            weightMatches = value
+        /** Controls whether passage relevancy scoring takes precedence over fast-path heuristics. */
+        public fun withPassageRelevancyOverSpeed(value: Boolean): Builder = apply {
+            passageRelevancyOverSpeed = value
         }
 
-        /** Adds behavior [HighlightFlag]s. */
+        /** Controls whether multi-term phrase/span matches are emitted as combined match spans. */
+        public fun withWeightMatches(value: Boolean): Builder = apply {
+            weightMatchesState = value
+        }
+
+        /** Sets the stored-field value prefetch batch character threshold. */
+        public fun withCacheFieldValCharsThreshold(value: Int): Builder = apply {
+            cacheFieldValCharsThresholdState = value
+        }
+
+        /** Adds explicit [HighlightFlag]s, overriding the boolean flag setters once built. */
         public fun withFlags(values: Set<HighlightFlag>): Builder = apply {
-            flags.addAll(values)
+            flags = LinkedHashSet(values)
+        }
+
+        internal fun resolvedFlags(): Set<HighlightFlag> {
+            val builderFlags = flags
+            return if (builderFlags != null) {
+                evaluateFlags(
+                    shouldHandleMultiTermQuery = HighlightFlag.MULTI_TERM_QUERY in builderFlags,
+                    shouldHighlightPhrasesStrictly = HighlightFlag.PHRASES in builderFlags,
+                    shouldPassageRelevancyOverSpeed = HighlightFlag.PASSAGE_RELEVANCY_OVER_SPEED in builderFlags,
+                    shouldEnableWeightMatches = HighlightFlag.WEIGHT_MATCHES in builderFlags,
+                )
+            } else {
+                evaluateFlags(
+                    shouldHandleMultiTermQuery = handleMultiTermQuery,
+                    shouldHighlightPhrasesStrictly = highlightPhrasesStrictly,
+                    shouldPassageRelevancyOverSpeed = passageRelevancyOverSpeed,
+                    shouldEnableWeightMatches = weightMatchesState,
+                )
+            }
         }
 
         /** Builds the configured [UnifiedHighlighter]. */
-        public fun build(): UnifiedHighlighter {
-            val strictPhrases = highlightPhrasesStrictly ?: true
-            val handleMtq = handleMultiTermQuery ?: true
-            val resolvedWeightMatches = weightMatches ?: true
-            val resolvedFlags = LinkedHashSet(flags).apply {
-                if (strictPhrases) add(HighlightFlag.PHRASES)
-                if (handleMtq) add(HighlightFlag.MULTI_TERM_QUERY)
-                if (resolvedWeightMatches) add(HighlightFlag.WEIGHT_MATCHES)
-            }
-            return UnifiedHighlighter(
-                searcher = searcher,
-                analyzer = analyzer,
-                breakIteratorFactory = breakIteratorFactory,
-                scorer = scorer,
-                formatter = formatter,
-                maxLength = maxLength,
-                maxNoHighlightPassages = maxNoHighlightPassages,
-                passageSortComparator = passageSortComparator,
-                fieldMatcher = fieldMatcher,
-                highlightPhrasesStrictly = strictPhrases,
-                handleMultiTermQuery = handleMtq,
-                weightMatches = resolvedWeightMatches,
-                flags = resolvedFlags,
-            )
-        }
+        public fun build(): UnifiedHighlighter = UnifiedHighlighter(this)
     }
+
+    /** Returns the configured [IndexSearcher], or `null` if constructed without one. */
+    public fun getIndexSearcher(): IndexSearcher? = searcher
+
+    /** Returns the configured [Analyzer]. */
+    public fun getIndexAnalyzer(): Analyzer = analyzer
+
+    /** Returns the configured [maxLength] truncation limit. */
+    public fun getMaxLength(): Int = maxLength
+
+    /** Returns the stored-field value prefetch character threshold. */
+    public fun getCacheFieldValCharsThreshold(): Int = cacheFieldValCharsThreshold
+
+    /** Updates the [BreakIterator] supplier invoked per field highlight pass. */
+    public fun setBreakIterator(value: () -> BreakIterator) {
+        breakIteratorFactory = value
+    }
+
+    /** Updates the stored-field value prefetch character threshold. */
+    public fun setCacheFieldValCharsThreshold(value: Int) {
+        cacheFieldValCharsThreshold = value
+    }
+
+    /** Updates [HighlightFlag.PASSAGE_RELEVANCY_OVER_SPEED] and re-evaluates [getFlags]. */
+    public fun setPassageRelevancyOverSpeed(value: Boolean) {
+        passageRelevancyOverSpeed = value
+        refreshFlags()
+    }
+
+    /** Updates [HighlightFlag.MULTI_TERM_QUERY] and re-evaluates [getFlags]. */
+    public fun setHandleMultiTermQuery(value: Boolean) {
+        handleMultiTermQuery = value
+        refreshFlags()
+    }
+
+    /** Updates [HighlightFlag.PHRASES] and re-evaluates [getFlags]. */
+    public fun setHighlightPhrasesStrictly(value: Boolean) {
+        highlightPhrasesStrictly = value
+        refreshFlags()
+    }
+
+    /** Updates [HighlightFlag.WEIGHT_MATCHES] and re-evaluates [getFlags]. */
+    public fun setWeightMatches(value: Boolean) {
+        weightMatches = value
+        refreshFlags()
+    }
+
+    /** Updates the maximum field character length to highlight. */
+    public fun setMaxLength(value: Int) {
+        require(value in 0 until Int.MAX_VALUE) { "maxLength must be >= 0 and < Int.MAX_VALUE" }
+        maxLength = value
+    }
+
+    /** Updates the [PassageScorer]. */
+    public fun setScorer(value: PassageScorer) {
+        scorer = value
+    }
+
+    /** Updates the [PassageFormatter]. */
+    public fun setFormatter(value: PassageFormatter) {
+        formatter = value
+    }
+
+    /** Updates the summary passage limit when no highlights match. */
+    public fun setMaxNoHighlightPassages(value: Int) {
+        maxNoHighlightPassages = value
+    }
+
+    /** Updates the field matcher predicate. */
+    public fun setFieldMatcher(predicate: ((String) -> Boolean)?) {
+        fieldMatcher = predicate
+    }
+
+    /** Updates the passage sort comparator. */
+    public fun setPassageSortComparator(value: Comparator<Passage>) {
+        passageSortComparator = value
+    }
+
+    private fun refreshFlags() {
+        flags = evaluateFlags(
+            shouldHandleMultiTermQuery = handleMultiTermQuery,
+            shouldHighlightPhrasesStrictly = highlightPhrasesStrictly,
+            shouldPassageRelevancyOverSpeed = passageRelevancyOverSpeed,
+            shouldEnableWeightMatches = weightMatches,
+        )
+    }
+
+    /** Evaluates the active [HighlightFlag] set according to Lucene's flag dependency rules. */
+    protected open fun evaluateFlags(
+        shouldHandleMultiTermQuery: Boolean,
+        shouldHighlightPhrasesStrictly: Boolean,
+        shouldPassageRelevancyOverSpeed: Boolean,
+        shouldEnableWeightMatches: Boolean,
+    ): Set<HighlightFlag> =
+        UnifiedHighlighter.evaluateFlags(
+            shouldHandleMultiTermQuery = shouldHandleMultiTermQuery,
+            shouldHighlightPhrasesStrictly = shouldHighlightPhrasesStrictly,
+            shouldPassageRelevancyOverSpeed = shouldPassageRelevancyOverSpeed,
+            shouldEnableWeightMatches = shouldEnableWeightMatches,
+        )
 
     /** Returns the [HighlightFlag] set active on this highlighter. */
     public fun getFlags(): Set<HighlightFlag> = flags.toSet()
+
+    /** Returns any masked field names mapped for [field], or `null` if none are configured. */
+    protected open fun getMaskedFields(field: String): Set<String>? = maskedFieldsFunc?.invoke(field)
+
+    /** Returns the effective field predicate combining [fieldMatcher] and [getMaskedFields]. */
+    protected open fun getFieldMatcher(field: String): (String) -> Boolean {
+        val base: (String) -> Boolean = fieldMatcher ?: { qf -> qf == field }
+        val masked = getMaskedFields(field)
+        return if (masked.isNullOrEmpty()) {
+            base
+        } else {
+            { qf -> base(qf) || qf in masked }
+        }
+    }
 
     /**
      * Determines the [OffsetSource] used for [field] from the index's [FieldInfo] metadata.
@@ -295,6 +466,22 @@ public class UnifiedHighlighter private constructor(
         query: Query,
         topDocs: TopDocs,
         maxPassages: IntArray? = null,
+    ): Map<String, List<String?>> = highlightFields(
+        fields = fields,
+        query = query,
+        docIds = IntArray(topDocs.scoreDocs.size) { topDocs.scoreDocs[it].docId },
+        maxPassages = maxPassages,
+    )
+
+    /**
+     * Highlights multiple [fields] across explicit [docIds] for [query], matching Apache Lucene's
+     * `UnifiedHighlighter.highlightFields(String[], Query, int[], int[])`.
+     */
+    public fun highlightFields(
+        fields: List<String>,
+        query: Query,
+        docIds: IntArray,
+        maxPassages: IntArray? = null,
     ): Map<String, List<String?>> {
         val activeSearcher = checkNotNull(searcher) {
             "highlight/highlightFields requires an IndexSearcher; use highlightWithoutSearcher otherwise"
@@ -306,15 +493,15 @@ public class UnifiedHighlighter private constructor(
         val leaves = activeSearcher.reader.leaves()
         val result = LinkedHashMap<String, MutableList<String?>>(fields.size)
         for (field in fields) {
-            result[field] = MutableList(topDocs.scoreDocs.size) { null }
+            result[field] = MutableList(docIds.size) { null }
         }
 
         val storedFieldsReader = activeSearcher.reader.storedFields()
         val fieldSources = fields.associateWith { getOffsetSource(it) }
 
-        for ((docIdx, hit) in topDocs.scoreDocs.withIndex()) {
-            val storedDoc = storedFieldsReader.document(hit.docId)
-            val leafEntry = locateLeaf(leaves, hit.docId)
+        for ((docIdx, docId) in docIds.withIndex()) {
+            val storedDoc = storedFieldsReader.document(docId)
+            val leafEntry = locateLeaf(leaves, docId)
             for (fIdx in fields.indices) {
                 val field = fields[fIdx]
                 val maxPass = resolvedMaxPassages[fIdx]
@@ -517,10 +704,14 @@ public class UnifiedHighlighter private constructor(
         localDoc: Int,
         contentLength: Int,
     ): List<WeightedMatchSpan> {
-        val terms = leaf.terms(field) ?: return emptyList()
+        val candidateFields = buildList {
+            add(field)
+            getMaskedFields(field)?.forEach { mf -> if (mf != field && mf !in this) add(mf) }
+        }
+        val effectiveMatcher = getFieldMatcher(field)
         val exactTerms = LinkedHashSet<String>()
         val mtqPredicates = ArrayList<(String) -> Boolean>()
-        collectPostingsCriteria(field, query, exactTerms, mtqPredicates)
+        collectPostingsCriteria(field, query, exactTerms, mtqPredicates, effectiveMatcher)
 
         if (exactTerms.isEmpty() && mtqPredicates.isEmpty()) {
             return emptyList()
@@ -528,19 +719,22 @@ public class UnifiedHighlighter private constructor(
 
         val tokens = ArrayList<Token>()
         val docTermFreqs = HashMap<String, Int>()
-        val te = terms.iterator()
+        for (candidateField in candidateFields) {
+            val terms = leaf.terms(candidateField) ?: continue
+            val te = terms.iterator()
 
-        if (mtqPredicates.isNotEmpty()) {
-            while (true) {
-                val term = te.next() ?: break
-                if (term in exactTerms || mtqPredicates.any { it(term) }) {
-                    readPostingTokens(field, term, te.postings(PostingsEnum.OFFSETS), localDoc, contentLength, tokens, docTermFreqs)
+            if (mtqPredicates.isNotEmpty()) {
+                while (true) {
+                    val term = te.next() ?: break
+                    if (term in exactTerms || mtqPredicates.any { it(term) }) {
+                        readPostingTokens(candidateField, term, te.postings(PostingsEnum.OFFSETS), localDoc, contentLength, tokens, docTermFreqs)
+                    }
                 }
-            }
-        } else {
-            for (term in exactTerms) {
-                if (te.seekExact(term)) {
-                    readPostingTokens(field, term, te.postings(PostingsEnum.OFFSETS), localDoc, contentLength, tokens, docTermFreqs)
+            } else {
+                for (term in exactTerms) {
+                    if (te.seekExact(term)) {
+                        readPostingTokens(candidateField, term, te.postings(PostingsEnum.OFFSETS), localDoc, contentLength, tokens, docTermFreqs)
+                    }
                 }
             }
         }
@@ -557,7 +751,8 @@ public class UnifiedHighlighter private constructor(
     ): List<WeightedMatchSpan> {
         val tokenMatches = LinkedHashSet<Token>()
         val weightedMatches = ArrayList<WeightedMatchSpan>()
-        val spanCallback: ((WeightedMatchSpan) -> Unit)? = if (weightMatches) {
+        val activeWeightMatches = HighlightFlag.WEIGHT_MATCHES in flags
+        val spanCallback: ((WeightedMatchSpan) -> Unit)? = if (activeWeightMatches) {
             { weightedMatches.add(it.copy(freqInDoc = 1)) }
         } else {
             null
@@ -569,11 +764,11 @@ public class UnifiedHighlighter private constructor(
             out = tokenMatches,
             highlightPhrasesStrictly = highlightPhrasesStrictly,
             handleMultiTermQuery = handleMultiTermQuery,
-            fieldMatcher = fieldMatcher,
+            fieldMatcher = getFieldMatcher(field),
             onWeightedSpan = spanCallback,
         )
         for (t in tokenMatches) {
-            val freqInDoc = if (weightMatches) 1 else (docTermFreqs[t.term] ?: 1)
+            val freqInDoc = if (activeWeightMatches) 1 else (docTermFreqs[t.term] ?: 1)
             weightedMatches.add(WeightedMatchSpan(t.startOffset, t.endOffset, t.term, freqInDoc))
         }
         return weightedMatches
@@ -608,10 +803,8 @@ public class UnifiedHighlighter private constructor(
         query: Query,
         exactTerms: MutableSet<String>,
         mtqPredicates: MutableList<(String) -> Boolean>,
+        matchesField: (String) -> Boolean = getFieldMatcher(field),
     ) {
-        fun matchesField(queryField: String): Boolean =
-            fieldMatcher?.invoke(queryField) ?: (queryField == field)
-
         when (query) {
             is TermQuery -> if (matchesField(query.field)) exactTerms.add(query.term)
             is PhraseQuery -> if (matchesField(query.field)) exactTerms.addAll(query.terms)
@@ -646,17 +839,17 @@ public class UnifiedHighlighter private constructor(
             is AutomatonQuery -> if (handleMultiTermQuery && matchesField(query.field)) {
                 mtqPredicates.add { query.matches(it) }
             }
-            is BoostQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates)
-            is ConstantScoreQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates)
-            is FunctionScoreQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates)
-            is HumanReadableQuery -> collectPostingsCriteria(field, query.wrappedQuery, exactTerms, mtqPredicates)
-            is NGramPhraseQuery -> collectPostingsCriteria(field, query.rewrite(), exactTerms, mtqPredicates)
-            is RescoreTopNQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates)
-            is BayesianScoreQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates)
-            is LogOddsFusionQuery -> query.clauses.forEach { collectPostingsCriteria(field, it, exactTerms, mtqPredicates) }
-            is IndriAndQuery -> query.clauses.forEach { collectPostingsCriteria(field, it.query, exactTerms, mtqPredicates) }
+            is BoostQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates, matchesField)
+            is ConstantScoreQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates, matchesField)
+            is FunctionScoreQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates, matchesField)
+            is HumanReadableQuery -> collectPostingsCriteria(field, query.wrappedQuery, exactTerms, mtqPredicates, matchesField)
+            is NGramPhraseQuery -> collectPostingsCriteria(field, query.rewrite(), exactTerms, mtqPredicates, matchesField)
+            is RescoreTopNQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates, matchesField)
+            is BayesianScoreQuery -> collectPostingsCriteria(field, query.query, exactTerms, mtqPredicates, matchesField)
+            is LogOddsFusionQuery -> query.clauses.forEach { collectPostingsCriteria(field, it, exactTerms, mtqPredicates, matchesField) }
+            is IndriAndQuery -> query.clauses.forEach { collectPostingsCriteria(field, it.query, exactTerms, mtqPredicates, matchesField) }
             is DocAndScoreQuery -> Unit
-            is IndexSortSortedNumericDocValuesRangeQuery -> collectPostingsCriteria(field, query.fallbackQuery, exactTerms, mtqPredicates)
+            is IndexSortSortedNumericDocValuesRangeQuery -> collectPostingsCriteria(field, query.fallbackQuery, exactTerms, mtqPredicates, matchesField)
             is MoreLikeThisQuery -> Unit
             is FloatVectorSimilarityQuery, is ByteVectorSimilarityQuery, is Float16VectorSimilarityQuery,
             is SeededKnnVectorQuery, is PatienceKnnVectorQuery,
@@ -668,15 +861,35 @@ public class UnifiedHighlighter private constructor(
             is MultiRangeQuery,
             is SortedNumericDocValuesMultiRangeQuery,
             is SortedSetDocValuesMultiRangeQuery -> Unit
-            is DrillDownQuery -> query.baseQuery?.let { collectPostingsCriteria(field, it, exactTerms, mtqPredicates) }
-            is DisjunctionMaxQuery -> query.disjuncts.forEach { collectPostingsCriteria(field, it, exactTerms, mtqPredicates) }
+            is DrillDownQuery -> query.baseQuery?.let { collectPostingsCriteria(field, it, exactTerms, mtqPredicates, matchesField) }
+            is DisjunctionMaxQuery -> query.disjuncts.forEach { collectPostingsCriteria(field, it, exactTerms, mtqPredicates, matchesField) }
             is BooleanQuery -> query.clauses.forEach {
-                if (it.occur != Occur.MustNot) collectPostingsCriteria(field, it.query, exactTerms, mtqPredicates)
+                if (it.occur != Occur.MustNot) collectPostingsCriteria(field, it.query, exactTerms, mtqPredicates, matchesField)
             }
             is SpanQuery -> if (matchesField(query.field)) {
                 collectSpanCriteria(query, exactTerms, mtqPredicates)
             }
-            else -> Unit
+            else -> query.visit(
+                object : QueryVisitor() {
+                    override fun acceptField(field: String): Boolean = matchesField(field)
+
+                    override fun consumeTerms(query: Query, vararg terms: QueryTerm) {
+                        for (t in terms) {
+                            if (matchesField(t.field)) exactTerms.add(t.text)
+                        }
+                    }
+
+                    override fun consumeTermsMatching(
+                        query: Query,
+                        field: String,
+                        matcher: (String) -> Boolean,
+                    ) {
+                        if (handleMultiTermQuery && matchesField(field)) {
+                            mtqPredicates.add(matcher)
+                        }
+                    }
+                },
+            )
         }
     }
 
@@ -686,6 +899,7 @@ public class UnifiedHighlighter private constructor(
         mtqPredicates: MutableList<(String) -> Boolean>,
     ) {
         when (query) {
+            is com.oddlyclever.kucene.SpanGapQuery -> Unit
             is SpanTermQuery -> exactTerms.add(query.term)
             is SpanNearQuery -> query.clauses.forEach { collectSpanCriteria(it, exactTerms, mtqPredicates) }
             is SpanOrQuery -> query.clauses.forEach { collectSpanCriteria(it, exactTerms, mtqPredicates) }
@@ -750,10 +964,109 @@ public class UnifiedHighlighter private constructor(
         return null
     }
 
+    /**
+     * Fetches stored string fields up to [maxLength] characters per field and joins multi-valued
+     * entries using [valueSeparator], matching Lucene's `UnifiedHighlighter.LimitedStoredFieldVisitor`.
+     *
+     * Note: [fields] must be sorted lexicographically for [needsField] binary lookup.
+     */
+    public open class LimitedStoredFieldVisitor(
+        /** Lexicographically sorted field names to load. */
+        protected val fields: Array<String>,
+        /** Separator inserted between multiple values of the same field. */
+        protected val valueSeparator: Char,
+        /** Maximum total character count retained per field value. */
+        protected val maxLength: Int,
+    ) : StoredFieldVisitor() {
+        /** Accumulated field values indexed cleanly by [fields] order. */
+        protected var values: Array<CharSequence?> = arrayOfNulls(fields.size)
+
+        /** Index into [fields] resolved by the most recent [needsField] call. */
+        protected var currentField: Int = -1
+
+        /** Resets the accumulator buffers for reuse on the next document. */
+        public open fun init() {
+            values = arrayOfNulls(fields.size)
+            currentField = -1
+        }
+
+        override fun stringField(fieldInfo: FieldInfo, value: String) {
+            check(currentField >= 0) { "stringField called without matching needsField" }
+            val curValue = values[currentField]
+            if (curValue == null) {
+                values[currentField] = value.substring(0, min(maxLength, value.length))
+                return
+            }
+            val lengthBudget = maxLength - curValue.length
+            if (lengthBudget <= 0) {
+                return
+            }
+            val curValueBuilder = if (curValue is StringBuilder) {
+                curValue
+            } else {
+                StringBuilder(curValue.length + min(lengthBudget, value.length + 256)).apply {
+                    append(curValue)
+                }
+            }
+            curValueBuilder.append(valueSeparator)
+            curValueBuilder.append(value, 0, min(lengthBudget - 1, value.length))
+            values[currentField] = curValueBuilder
+        }
+
+        override fun needsField(fieldInfo: FieldInfo): Status {
+            currentField = fields.asList().binarySearch(fieldInfo.name)
+            if (currentField < 0) {
+                return Status.NO
+            }
+            val curVal = values[currentField]
+            if (curVal != null && curVal.length >= maxLength) {
+                return if (fields.size == 1) Status.STOP else Status.NO
+            }
+            return Status.YES
+        }
+
+        /** Returns the collected field values parallel to [fields]. */
+        public open fun getValuesByField(): Array<CharSequence?> = values
+    }
+
     public companion object {
         /** Default character limit per highlighted field value (`10_000`), matching Lucene. */
         public const val DEFAULT_MAX_LENGTH: Int = 10_000
 
+        /** Default character threshold for batching stored field pre-fetches (`524_288`), matching Lucene. */
+        public const val DEFAULT_CACHE_CHARS_THRESHOLD: Int = 524_288
+
         private const val MULTIVAL_SEP_CHAR: Char = '\u0000'
+
+        /** Returns a fluent [Builder] backed by [searcher] and [indexAnalyzer]. */
+        public fun builder(
+            searcher: IndexSearcher,
+            indexAnalyzer: Analyzer = StandardAnalyzer,
+        ): Builder = Builder(searcher, indexAnalyzer)
+
+        /** Returns a fluent [Builder] for highlighting without an [IndexSearcher]. */
+        public fun builderWithoutSearcher(
+            indexAnalyzer: Analyzer = StandardAnalyzer,
+        ): Builder = Builder(null, indexAnalyzer)
+
+        internal fun evaluateFlags(
+            shouldHandleMultiTermQuery: Boolean,
+            shouldHighlightPhrasesStrictly: Boolean,
+            shouldPassageRelevancyOverSpeed: Boolean,
+            shouldEnableWeightMatches: Boolean,
+        ): Set<HighlightFlag> {
+            val highlightFlags = LinkedHashSet<HighlightFlag>()
+            if (shouldHandleMultiTermQuery) highlightFlags.add(HighlightFlag.MULTI_TERM_QUERY)
+            if (shouldHighlightPhrasesStrictly) highlightFlags.add(HighlightFlag.PHRASES)
+            if (shouldPassageRelevancyOverSpeed) highlightFlags.add(HighlightFlag.PASSAGE_RELEVANCY_OVER_SPEED)
+            if (HighlightFlag.MULTI_TERM_QUERY in highlightFlags &&
+                HighlightFlag.PHRASES in highlightFlags &&
+                HighlightFlag.PASSAGE_RELEVANCY_OVER_SPEED in highlightFlags &&
+                shouldEnableWeightMatches
+            ) {
+                highlightFlags.add(HighlightFlag.WEIGHT_MATCHES)
+            }
+            return highlightFlags
+        }
     }
 }

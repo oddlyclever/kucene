@@ -11,7 +11,16 @@ import com.oddlyclever.kucene.SpanNearQuery
 import com.oddlyclever.kucene.SpanOrQuery
 import com.oddlyclever.kucene.SpanQuery
 import com.oddlyclever.kucene.SpanTermQuery
+import com.oddlyclever.kucene.IndexSearcher
+import com.oddlyclever.kucene.MatchNoDocsQuery
+import com.oddlyclever.kucene.QueryTerm
+import com.oddlyclever.kucene.QueryVisitor
+import com.oddlyclever.kucene.ScoreMode
 import com.oddlyclever.kucene.TermQuery
+import com.oddlyclever.kucene.Weight
+import com.oddlyclever.kucene.queryparser.surround.query.BasicQueryFactory
+import com.oddlyclever.kucene.queryparser.surround.query.SpanNearClauseFactory
+import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.WildcardQuery
 
 /**
@@ -38,6 +47,98 @@ public abstract class SrndQuery(
 
     /** Converts this AST node into an unboosted [Query] over [fieldName]. */
     public abstract fun makeQueryNoBoost(fieldName: String): Query
+
+
+    /** The weight as Java's `Float.toString` writes it, like Lucene's `SrndQuery.getWeightString`. */
+    public fun getWeightString(): String = javaFloatString(weight)
+
+    /** The weight operator `^`, like Lucene's `SrndQuery.getWeightOperator`. */
+    public open fun getWeightOperator(): String = "^"
+
+    /** Whether this query may sit under a field prefix, like Lucene's `SrndQuery.isFieldsSubQueryAcceptable`. */
+    public open fun isFieldsSubQueryAcceptable(): Boolean = true
+
+    /**
+     * The query Lucene's surround parser builds for [fieldName], boosted when weighted, like Lucene's
+     * `SrndQuery.makeLuceneQueryField`: terms are expanded against the index when searched, each through [qf],
+     * which limits how many basic queries one search may create.
+     */
+    public fun makeLuceneQueryField(fieldName: String?, qf: BasicQueryFactory): Query {
+        val q = makeLuceneQueryFieldNoBoost(fieldName, qf)
+        return if (isWeighted) BoostQuery(q, weight) else q
+    }
+
+    /** As [makeLuceneQueryField], without this node's own boost, like Lucene's `makeLuceneQueryFieldNoBoost`. */
+    public abstract fun makeLuceneQueryFieldNoBoost(fieldName: String?, qf: BasicQueryFactory): Query
+}
+
+/** [f] as Java's `Float.toString` writes it, for whole numbers too (`2.0`, not `2`). */
+internal fun javaFloatString(f: Float): String {
+    val s = f.toString()
+    return if (s.any { it == '.' || it == 'E' || it == 'e' || it == 'N' || it == 'I' }) s else "$s.0"
+}
+
+/** Every distinct term of [fieldName] across [reader]'s segments, in byte order, as Lucene's `MultiTerms` merges them. */
+internal fun mergedTerms(reader: IndexReader, fieldName: String): List<String> {
+    val all = HashSet<String>()
+    for (ctx in reader.leaves()) {
+        val te = ctx.reader.terms(fieldName)?.iterator() ?: continue
+        while (true) all.add(te.next() ?: break)
+    }
+    return all.sortedWith { a, b -> compareUtf8(a, b) }
+}
+
+private fun compareUtf8(a: String, b: String): Int {
+    val x = a.encodeToByteArray()
+    val y = b.encodeToByteArray()
+    for (i in 0 until minOf(x.size, y.size)) {
+        val c = (x[i].toInt() and 0xff) - (y[i].toInt() and 0xff)
+        if (c != 0) return c
+    }
+    return x.size - y.size
+}
+
+/** Lucene's `RewriteQuery`: a query that becomes the surround expansion only once it sees the searcher's index. */
+private abstract class SurroundRewriteQuery(
+    protected val srndQuery: SrndQuery,
+    protected val fieldName: String,
+    protected val qf: BasicQueryFactory,
+) : Query {
+    abstract override fun rewrite(searcher: IndexSearcher): Query
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(searcher.rewrite(this), scoreMode, boost)
+
+    override fun visit(visitor: QueryVisitor): Unit = visitor.visitLeaf(this)
+
+    override fun equals(other: Any?): Boolean =
+        other != null && other::class == this::class && other is SurroundRewriteQuery &&
+            fieldName == other.fieldName && qf == other.qf && srndQuery == other.srndQuery
+
+    override fun hashCode(): Int = this::class.hashCode() xor fieldName.hashCode() xor qf.hashCode() xor srndQuery.hashCode()
+
+    override fun toString(): String = "${this::class.simpleName}($fieldName, $srndQuery, $qf)"
+}
+
+/** Lucene's `SimpleTermRewriteQuery`: the matching terms as term queries, OR-ed when more than one. */
+private class SimpleTermRewriteQuery(term: SurroundSimpleTerm, fieldName: String, qf: BasicQueryFactory) :
+    SurroundRewriteQuery(term, fieldName, qf) {
+    override fun rewrite(searcher: IndexSearcher): Query {
+        val subs = ArrayList<Query>()
+        (srndQuery as SurroundSimpleTerm).visitMatchingTerms(searcher.reader, fieldName) { t -> subs.add(qf.newTermQuery(t.field, t.text)) }
+        return when (subs.size) {
+            0 -> MatchNoDocsQuery
+            1 -> subs[0]
+            else -> BooleanQuery(subs.map { BooleanClause(it, Occur.Should) })
+        }
+    }
+}
+
+/** Lucene's `DistanceRewriteQuery`: the span-near query over the expanded operands. */
+private class DistanceRewriteQuery(q: SurroundDistanceQuery, fieldName: String, qf: BasicQueryFactory) :
+    SurroundRewriteQuery(q, fieldName, qf) {
+    override fun rewrite(searcher: IndexSearcher): Query =
+        (srndQuery as SurroundDistanceQuery).getSpanNearQuery(searcher.reader, fieldName, qf)
 }
 
 internal sealed interface SurroundDistanceSubQuery {
@@ -54,6 +155,33 @@ public sealed class SurroundSimpleTerm(
     public val quoted: Boolean,
 ) : SrndQuery(), SurroundDistanceSubQuery {
     override fun distanceSubQueryNotAllowed(): String? = null
+
+    /** The quote character pair's text, like Lucene's `SimpleTerm.getQuote`. */
+    public fun getQuote(): String = "\""
+
+    /** Lucene's `SimpleTerm.getFieldOperator`, which returns `/`. */
+    public open fun getFieldOperator(): String = "/"
+
+    /** The term text without quotes, like Lucene's `SimpleTerm.toStringUnquoted`. */
+    public abstract fun toStringUnquoted(): String
+
+    /** Calls [mtv] for each term of [fieldName] in [reader] this term matches, like Lucene's `visitMatchingTerms`. */
+    public abstract fun visitMatchingTerms(reader: IndexReader, fieldName: String, mtv: MatchingTermVisitor)
+
+    /** Receives matching terms, like Lucene's `SimpleTerm.MatchingTermVisitor`. */
+    public fun interface MatchingTermVisitor {
+        /** [term] is in the index and matches. */
+        public fun visitMatchingTerm(term: QueryTerm)
+    }
+
+    /** Adds a span term per matching term to [sncf], like Lucene's `SimpleTerm.addSpanQueries`. */
+    public fun addSpanQueries(sncf: SpanNearClauseFactory) {
+        val reader = checkNotNull(sncf.getIndexReader()) { "SpanNearClauseFactory has no IndexReader" }
+        visitMatchingTerms(reader, sncf.getFieldName()) { t -> sncf.addTermWeighted(t.text, weight) }
+    }
+
+    override fun makeLuceneQueryFieldNoBoost(fieldName: String?, qf: BasicQueryFactory): Query =
+        SimpleTermRewriteQuery(this, requireNotNull(fieldName) { "fieldName" }, qf)
 }
 
 /**
@@ -69,6 +197,18 @@ public class SurroundTermQuery(
 
     override fun toSpanQueries(fieldName: String): List<SpanQuery> =
         listOf(SpanTermQuery(fieldName, termText))
+
+
+    /** The term in [fieldName], like Lucene's `SrndTermQuery.getLuceneTerm`. */
+    public fun getLuceneTerm(fieldName: String): QueryTerm = QueryTerm(fieldName, termText)
+
+    override fun toStringUnquoted(): String = termText
+
+    override fun visitMatchingTerms(reader: IndexReader, fieldName: String, mtv: MatchingTermVisitor) {
+        if (reader.leaves().any { ctx -> ctx.reader.terms(fieldName)?.iterator()?.seekExact(termText) == true }) {
+            mtv.visitMatchingTerm(getLuceneTerm(fieldName))
+        }
+    }
 
     override fun toString(): String = if (isWeighted) "$termText^$weight" else termText
 }
@@ -89,6 +229,14 @@ public class SurroundPrefixQuery(
     override fun toSpanQueries(fieldName: String): List<SpanQuery> =
         listOf(SpanMultiTermQueryWrapper(PrefixQuery(fieldName, prefix)))
 
+
+
+    override fun toStringUnquoted(): String = prefix
+
+    override fun visitMatchingTerms(reader: IndexReader, fieldName: String, mtv: MatchingTermVisitor) {
+        for (t in mergedTerms(reader, fieldName)) if (t.startsWith(prefix)) mtv.visitMatchingTerm(QueryTerm(fieldName, t))
+    }
+
     override fun toString(): String =
         (if (quoted) "\"$prefix\"$suffixOperator" else "$prefix$suffixOperator") +
             if (isWeighted) "^$weight" else ""
@@ -106,6 +254,13 @@ public class SurroundTruncQuery(
 
     override fun toSpanQueries(fieldName: String): List<SpanQuery> =
         listOf(SpanMultiTermQueryWrapper(WildcardQuery(fieldName, truncated)))
+
+
+    override fun toStringUnquoted(): String = truncated
+
+    override fun visitMatchingTerms(reader: IndexReader, fieldName: String, mtv: MatchingTermVisitor) {
+        for (t in mergedTerms(reader, fieldName)) if (com.oddlyclever.kucene.matchesWildcardPattern(t, truncated)) mtv.visitMatchingTerm(QueryTerm(fieldName, t))
+    }
 
     override fun toString(): String = if (isWeighted) "$truncated^$weight" else truncated
 }
@@ -138,6 +293,14 @@ public class SurroundOrQuery(
         return null
     }
 
+    override fun makeLuceneQueryFieldNoBoost(fieldName: String?, qf: BasicQueryFactory): Query =
+        BooleanQuery(subQueries.map { BooleanClause(it.makeLuceneQueryField(fieldName, qf), Occur.Should) })
+
+    /** Adds each operand's span clauses to [sncf], like Lucene's `OrQuery.addSpanQueries`. */
+    public fun addSpanQueries(sncf: SpanNearClauseFactory) {
+        for (sq in subQueries) addSpanQueriesOf(sq, sncf)
+    }
+
     override fun toSpanQueries(fieldName: String): List<SpanQuery> =
         subQueries.flatMap { (it as SurroundDistanceSubQuery).toSpanQueries(fieldName) }
 
@@ -158,6 +321,9 @@ public class SurroundAndQuery(
 
     override fun makeQueryNoBoost(fieldName: String): Query =
         BooleanQuery(subQueries.map { BooleanClause(it.makeQuery(fieldName), Occur.Must) })
+
+    override fun makeLuceneQueryFieldNoBoost(fieldName: String?, qf: BasicQueryFactory): Query =
+        BooleanQuery(subQueries.map { BooleanClause(it.makeLuceneQueryField(fieldName, qf), Occur.Must) })
 
     override fun toString(): String = subQueries.joinToString(" $operatorName ", "(", ")")
 }
@@ -183,6 +349,11 @@ public class SurroundNotQuery(
             clauses.add(BooleanClause(subQueries[i].makeQuery(fieldName), Occur.MustNot))
         }
         return BooleanQuery(clauses)
+    }
+
+    override fun makeLuceneQueryFieldNoBoost(fieldName: String?, qf: BasicQueryFactory): Query {
+        val subs = subQueries.map { it.makeLuceneQueryField(fieldName, qf) }
+        return BooleanQuery(listOf(BooleanClause(subs[0], Occur.Must)) + subs.drop(1).map { BooleanClause(it, Occur.MustNot) })
     }
 
     override fun toString(): String = subQueries.joinToString(" $operatorName ", "(", ")")
@@ -228,6 +399,40 @@ public class SurroundDistanceQuery(
     override fun toSpanQueries(fieldName: String): List<SpanQuery> =
         listOf(makeQueryNoBoost(fieldName) as SpanQuery)
 
+    /** Whether the operands must appear in order, like Lucene's `DistanceQuery.subQueriesOrdered`. */
+    public fun subQueriesOrdered(): Boolean = ordered
+
+    /**
+     * The span-near query over the operands' expansions in [reader], or [MatchNoDocsQuery] when an operand has no
+     * matching term, like Lucene's `DistanceQuery.getSpanNearQuery`.
+     */
+    public fun getSpanNearQuery(reader: IndexReader, fieldName: String, qf: BasicQueryFactory): Query {
+        val clauses = ArrayList<SpanQuery>(subQueries.size)
+        val it = subQueries.iterator()
+        while (it.hasNext()) {
+            val sncf = SpanNearClauseFactory(reader, fieldName, qf)
+            addSpanQueriesOf(it.next(), sncf)
+            if (sncf.size() == 0) {
+                // As Lucene: the distance operator needs every operand; the rest still run, for their errors.
+                while (it.hasNext()) {
+                    addSpanQueriesOf(it.next(), sncf)
+                    sncf.clear()
+                }
+                return MatchNoDocsQuery
+            }
+            clauses.add(sncf.makeSpanClause())
+        }
+        return SpanNearQuery(clauses = clauses, slop = opDistance - 1, inOrder = ordered)
+    }
+
+    /** Adds this query's span-near query to [sncf], like Lucene's `DistanceQuery.addSpanQueries`. */
+    public fun addSpanQueries(sncf: SpanNearClauseFactory) {
+        sncf.addSpanQuery(getSpanNearQuery(checkNotNull(sncf.getIndexReader()) { "SpanNearClauseFactory has no IndexReader" }, sncf.getFieldName(), sncf.getBasicQueryFactory()))
+    }
+
+    override fun makeLuceneQueryFieldNoBoost(fieldName: String?, qf: BasicQueryFactory): Query =
+        DistanceRewriteQuery(this, requireNotNull(fieldName) { "fieldName" }, qf)
+
     override fun toString(): String = subQueries.joinToString(" $operatorName ", "(", ")")
 }
 
@@ -257,6 +462,33 @@ public class SurroundFieldsQuery(
 
     override fun toString(): String =
         fieldNames.joinToString("") { "$it$fieldOperator" } + subQuery.toString()
+
+    override fun isFieldsSubQueryAcceptable(): Boolean = false
+
+
+
+    /**
+     * The query over this node's own fields, OR-ed when there are several, like Lucene's
+     * `FieldsQuery.makeLuceneQueryNoBoost`.
+     */
+    public fun makeLuceneQueryNoBoost(qf: BasicQueryFactory): Query =
+        if (fieldNames.size == 1) {
+            subQuery.makeLuceneQueryFieldNoBoost(fieldNames[0], qf)
+        } else {
+            SurroundOrQuery(fieldNames.map { SurroundFieldsQuery(subQuery, listOf(it), fieldOperator) }, true, "OR").makeLuceneQueryField(null, qf)
+        }
+
+    override fun makeLuceneQueryFieldNoBoost(fieldName: String?, qf: BasicQueryFactory): Query = makeLuceneQueryNoBoost(qf)
+}
+
+/** Dispatches Lucene's `DistanceSubQuery.addSpanQueries` to the surround node types that implement it. */
+private fun addSpanQueriesOf(q: SrndQuery, sncf: SpanNearClauseFactory) {
+    when (q) {
+        is SurroundSimpleTerm -> q.addSpanQueries(sncf)
+        is SurroundOrQuery -> q.addSpanQueries(sncf)
+        is SurroundDistanceQuery -> q.addSpanQueries(sncf)
+        else -> throw IllegalArgumentException("Operator does not allow subquery $q")
+    }
 }
 
 /**

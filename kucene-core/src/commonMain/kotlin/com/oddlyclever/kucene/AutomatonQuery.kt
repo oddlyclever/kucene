@@ -66,6 +66,14 @@ public class AutomatonQuery(
         }
     }
 
+    /** A constant-score weight over the field's terms that [matches] accepts, as Lucene's default rewrite scores them. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        if (compiled.type == CompiledAutomaton.AUTOMATON_TYPE.NONE) {
+            ConstantIteratorWeight(this, boost, toString()) { null }
+        } else {
+            multiTermConstantWeight(this, boost, field, null, { false }, ::matches)
+        }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is AutomatonQuery) return false

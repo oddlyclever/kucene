@@ -146,7 +146,7 @@ class LuceneValueSourceFieldParityTest {
         val kReader = object : IndexReader() {
             private val ctx = LeafReaderContext(kFilteredLeaf, 0, 0)
             override fun leaves(): List<LeafReaderContext> = listOf(ctx)
-            override fun close() {}
+            override fun doClose() {}
         }
         val kLeaf = kReader.leaves().single()
         val kSearcher = IndexSearcher(kReader)

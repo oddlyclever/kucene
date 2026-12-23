@@ -1,8 +1,11 @@
 package com.oddlyclever.kucene
 
 import com.oddlyclever.kucene.store.index.BinaryDocValues
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.FixedBitSet
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.NumericDocValues
+import com.oddlyclever.kucene.store.index.ReaderUtil
 import com.oddlyclever.kucene.store.index.SortedDocValues
 import com.oddlyclever.kucene.store.index.SortedNumericDocValues
 import com.oddlyclever.kucene.store.index.SortedSetDocValues
@@ -67,6 +70,20 @@ public interface LeafCollector {
 
     /** Called once collection for the current leaf finishes. */
     public fun finish() {}
+
+    /**
+     * Collects every document in `[min, max)`, like Lucene's `LeafCollector.collectRange`; a collector that can
+     * count a range at once may override it.
+     */
+    public fun collectRange(min: Int, max: Int) {
+        for (doc in min until max) collect(doc)
+    }
+
+    /**
+     * An iterator over the documents still worth collecting, or `null` when every document is, like Lucene's
+     * `LeafCollector.competitiveIterator`.
+     */
+    public fun competitiveIterator(): com.oddlyclever.kucene.store.index.DocIdSetIterator? = null
 }
 
 /**
@@ -79,6 +96,9 @@ public interface Collector {
 
     /** Indicates whether scores and exhaustive iteration are required. */
     public fun scoreMode(): ScoreMode
+
+    /** Receives the [weight] about to be searched, like Lucene's `Collector.setWeight`; ignored by default. */
+    public fun setWeight(weight: Weight) {}
 }
 
 /**
@@ -265,6 +285,14 @@ public class TopScoreDocCollector(
     public var totalHits: Int = 0
         private set
 
+    private var earlyTerminated: Boolean = false
+
+    /**
+     * Returns whether collection terminated early before visiting every matching document,
+     * matching Lucene's `TopFieldCollector.isEarlyTerminated`.
+     */
+    public fun isEarlyTerminated(): Boolean = earlyTerminated
+
     private var docBase: Int = 0
     private var scorer: Scorable? = null
     private val collected: ArrayList<ScoreDoc> = ArrayList()
@@ -290,7 +318,7 @@ public class TopScoreDocCollector(
                 return
             }
         }
-        collected.add(ScoreDoc(globalDoc, scoreFloat.toDouble()))
+        collected.add(ScoreDoc(globalDoc, scoreFloat))
     }
 
     /** Returns up to [numHits] top-ranked [TopDocs]. */
@@ -318,6 +346,9 @@ public class MultiCollector private constructor(
     private val collectors: List<Collector>,
 ) : Collector {
     private val cacheScores: Boolean = collectors.count { it.scoreMode().needsScores } >= 2
+
+    /** The wrapped collectors, as Lucene's `MultiCollector.getCollectors`. */
+    public fun getCollectors(): List<Collector> = collectors
 
     override fun scoreMode(): ScoreMode {
         var mode: ScoreMode? = null
@@ -587,6 +618,14 @@ public class TopFieldCollector(
     public var totalHits: Int = 0
         private set
 
+    private var earlyTerminated: Boolean = false
+
+    /**
+     * Returns whether collection terminated early before visiting every matching document,
+     * matching Lucene's `TopFieldCollector.isEarlyTerminated`.
+     */
+    public fun isEarlyTerminated(): Boolean = earlyTerminated
+
     private val requiresScores: Boolean = sort.fields.any { sf ->
         val base = sf.unwrapPruning()
         base is SortField.Score || base is SortField.Custom || (base is SortField.Values && base.source.needsScores())
@@ -756,7 +795,7 @@ public class TopFieldCollector(
                 },
             )
         }
-        val candidate = FieldDoc(docId = globalDoc, score = scoreDouble, fields = values)
+        val candidate = FieldDoc(docId = globalDoc, score = scoreDouble.toFloat(), fields = values)
         if (after != null && compareFieldDocs(sort, candidate, after) <= 0) {
             return
         }
@@ -781,6 +820,65 @@ public class TopFieldCollector(
             fieldDocs = sorted.subList(start, end).toList(),
             fields = sort.fields,
         )
+    }
+
+    public companion object {
+        /**
+         * Populates relevance scores on [topDocs] by evaluating [query] through [searcher],
+         * updating elements in-place and returning [topDocs], matching Lucene's
+         * `TopFieldCollector.populateScores`.
+         */
+        public fun populateScores(
+            topDocs: Array<ScoreDoc>,
+            searcher: IndexSearcher,
+            query: Query,
+        ): Array<ScoreDoc> {
+            if (topDocs.isEmpty()) return topDocs
+            val order = topDocs.indices.sortedBy { topDocs[it].docId }
+            val weight = searcher.createWeight(searcher.rewrite(query), ScoreMode.COMPLETE, 1f)
+            val contexts = searcher.reader.leaves()
+            var currentContext: LeafReaderContext? = null
+            var currentScorer: Scorer? = null
+            for (origIdx in order) {
+                val sd = topDocs[origIdx]
+                if (currentContext == null || sd.docId >= currentContext.docBase + currentContext.reader.maxDoc) {
+                    require(sd.docId in 0 until searcher.reader.maxDoc) {
+                        "Doc id ${sd.docId} out of bounds for maxDoc=${searcher.reader.maxDoc}"
+                    }
+                    val leafIdx = ReaderUtil.subIndex(sd.docId, contexts)
+                    currentContext = contexts[leafIdx]
+                    val supplier = weight.scorerSupplier(currentContext)
+                        ?: throw IllegalArgumentException("Doc id ${sd.docId} doesn't match the query")
+                    currentScorer = supplier.get(1L)
+                }
+                val leafDoc = sd.docId - currentContext.docBase
+                require(leafDoc >= 0) { "Doc id ${sd.docId} out of order" }
+                val advanced = currentScorer!!.iterator().advance(leafDoc)
+                if (advanced != leafDoc) {
+                    throw IllegalArgumentException("Doc id ${sd.docId} doesn't match the query")
+                }
+                topDocs[origIdx] = sd.copy(score = currentScorer.score())
+            }
+            return topDocs
+        }
+
+        /**
+         * Returns a copy of [fieldDocs] with each hit's relevance score computed for [query] using
+         * [searcher], matching Lucene's `TopFieldCollector.populateScores`.
+         */
+        public fun populateScores(
+            fieldDocs: List<FieldDoc>,
+            searcher: IndexSearcher,
+            query: Query,
+        ): List<FieldDoc> {
+            if (fieldDocs.isEmpty()) return fieldDocs
+            val arr = Array(fieldDocs.size) { i ->
+                val fd = fieldDocs[i]
+                ScoreDoc(fd.docId, fd.score, fd.shardIndex)
+            }
+            populateScores(arr, searcher, query)
+            return List(fieldDocs.size) { i -> fieldDocs[i].copy(score = arr[i].score) }
+        }
     }
 }
 
@@ -920,6 +1018,13 @@ public class FacetsCollector(
 
         /** Per-match float scores parallel to [docs], or `null` when [keepScores] was `false`. */
         public val scores: FloatArray? = scores?.copyOf()
+
+        /** Bitset of segment-local matching doc IDs, matching Lucene's `MatchingDocs.bits`. */
+        public val bits: FixedBitSet = FixedBitSet(context.reader.maxDoc).also { bs ->
+            for (d in this.docs) {
+                if (d in 0 until bs.length) bs.set(d)
+            }
+        }
     }
 
     private class PendingLeaf(
@@ -997,6 +1102,15 @@ public class FacetsCollectorManager(
     /** Whether hit scores should be retained in [FacetsCollector.MatchingDocs]. */
     public val keepScores: Boolean = false,
 ) : CollectorManager<FacetsCollector, FacetsCollector> {
+    /**
+     * Combined top-hits and facet-collection result returned by [search] and [searchAfter],
+     * matching Apache Lucene's `FacetsCollectorManager.FacetsResult`.
+     */
+    public data class FacetsResult(
+        public val topDocs: TopDocs,
+        public val facetsCollector: FacetsCollector,
+    )
+
     override fun newCollector(): FacetsCollector = FacetsCollector(keepScores)
 
     override fun reduce(collectors: Collection<FacetsCollector>): FacetsCollector {
@@ -1004,5 +1118,90 @@ public class FacetsCollectorManager(
         val merged = FacetsCollector(keepScores)
         for (c in collectors) merged.mergeFrom(c)
         return merged
+    }
+
+    public companion object {
+        /** Runs [q] for top [n] hits while populating a [FacetsCollector] via [fcm]. */
+        public fun search(
+            searcher: IndexSearcher,
+            q: Query,
+            n: Int,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, null, q, n, null, false, fcm)
+
+        /** Runs [q] for top [n] sorted hits while populating a [FacetsCollector] via [fcm]. */
+        public fun search(
+            searcher: IndexSearcher,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, null, q, n, sort, false, fcm)
+
+        /** Runs [q] for top [n] sorted hits (with optional doc scores) while populating facets via [fcm]. */
+        public fun search(
+            searcher: IndexSearcher,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            doDocScores: Boolean,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, null, q, n, sort, doDocScores, fcm)
+
+        /** Runs paginated [q] after [after] for top [n] hits while populating facets via [fcm]. */
+        public fun searchAfter(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, after, q, n, null, false, fcm)
+
+        /** Runs paginated [q] after [after] for top [n] sorted hits while populating facets via [fcm]. */
+        public fun searchAfter(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, after, q, n, sort, false, fcm)
+
+        /** Runs paginated sorted [q] after [after] (with optional doc scores) while populating facets via [fcm]. */
+        public fun searchAfter(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            sort: Sort,
+            doDocScores: Boolean,
+            fcm: FacetsCollectorManager = FacetsCollectorManager(),
+        ): FacetsResult = doSearch(searcher, after, q, n, sort, doDocScores, fcm)
+
+        private fun doSearch(
+            searcher: IndexSearcher,
+            after: ScoreDoc?,
+            q: Query,
+            n: Int,
+            sort: Sort?,
+            doDocScores: Boolean,
+            fcm: FacetsCollectorManager,
+        ): FacetsResult {
+            require(n >= 0) { "n must be non-negative (got: $n)" }
+            val fc = searcher.search(q, fcm)
+            val topDocs = if (n == 0) {
+                TopDocs(fc.totalHits, emptyList())
+            } else if (sort != null) {
+                val raw = if (after == null) searcher.search(q, n, sort) else searcher.searchAfter(after, q, n, sort)
+                if (!doDocScores && !sort.needsScores()) {
+                    TopDocs(raw.totalHits, raw.scoreDocs.map { ScoreDoc(it.docId, Float.NaN) })
+                } else {
+                    raw
+                }
+            } else {
+                if (after == null) searcher.search(q, n) else searcher.searchAfter(after, q, n)
+            }
+            return FacetsResult(topDocs, fc)
+        }
     }
 }

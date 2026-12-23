@@ -20,6 +20,21 @@ public data class Token(
 public fun interface Analyzer {
     /** Analyses [text] for [fieldName] and returns its tokens in position order. */
     public fun tokenize(fieldName: String, text: String): List<Token>
+
+    /**
+     * Extra positions between two values of a multi-valued [fieldName], like Lucene's
+     * `Analyzer.getPositionIncrementGap`; `0` by default. [InMemoryIndex] uses it unless it was given its own gap.
+     */
+    public fun getPositionIncrementGap(fieldName: String): Int = 0
+
+    /** Extra character offset between two values of a multi-valued [fieldName], like Lucene's `Analyzer.getOffsetGap`. */
+    public fun getOffsetGap(fieldName: String): Int = 1
+
+    /**
+     * [text] normalized as a query term is, without tokenizing, like Lucene's `Analyzer.normalize`: for example
+     * lowercased, for a wildcard or prefix term. Unchanged by default.
+     */
+    public fun normalize(fieldName: String, text: String): String = text
 }
 
 /**
@@ -34,4 +49,7 @@ public fun interface Analyzer {
 public object StandardAnalyzer : Analyzer {
     override fun tokenize(fieldName: String, text: String): List<Token> =
         splitCodePoints(text, ::isLetterOrDigitCodePoint, ::lowercaseLikeLucene)
+
+    /** Lowercases [text], as Lucene's `StandardAnalyzer` normalizes a query term. */
+    override fun normalize(fieldName: String, text: String): String = lowercaseLikeLucene(text)
 }

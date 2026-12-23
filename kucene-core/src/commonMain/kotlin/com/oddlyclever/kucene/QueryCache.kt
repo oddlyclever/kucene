@@ -132,6 +132,25 @@ public class LRUQueryCache(
 
     private val cache: LinkedHashMap<Query, MutableMap<LeafReader, CachedEntry>> = LinkedHashMap()
 
+    private var skipCacheFactor: Float = DEFAULT_SKIP_CACHE_FACTOR
+
+    /**
+     * Returns the relative cost threshold above which expensive clauses skip caching, matching
+     * Lucene's `LRUQueryCache.getSkipCacheFactor`.
+     */
+    public fun getSkipCacheFactor(): Float = skipCacheFactor
+
+    /**
+     * Updates the skip-cache cost multiplier (`>= 1.0f` and finite), matching Lucene's
+     * `LRUQueryCache.setSkipCacheFactor`.
+     */
+    public fun setSkipCacheFactor(skipCacheFactor: Float) {
+        require(skipCacheFactor.isFinite() && skipCacheFactor >= 1.0f) {
+            "skipCacheFactor must be >= 1.0f, got $skipCacheFactor"
+        }
+        this.skipCacheFactor = skipCacheFactor
+    }
+
     /** Estimated RAM bytes currently used by cached doc-ID arrays. */
     public var ramBytesUsed: Long = 0L
         private set
@@ -290,5 +309,10 @@ public class LRUQueryCache(
                 }
             }
         }
+    }
+
+    public companion object {
+        /** Default relative cost factor (`10f`) beyond which clauses are not cached. */
+        public const val DEFAULT_SKIP_CACHE_FACTOR: Float = 10f
     }
 }

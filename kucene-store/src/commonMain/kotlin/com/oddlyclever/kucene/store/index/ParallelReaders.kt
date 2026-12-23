@@ -6,6 +6,42 @@ package com.oddlyclever.kucene.store.index
  */
 public object ReaderUtil {
     /**
+     * Global [docIds], in any order, split by the leaf owning each: per leaf, its global doc IDs ascending,
+     * and each one's position in [docIds], like Lucene's `ReaderUtil.partitionByLeaf`.
+     */
+    public fun partitionByLeaf(docIds: IntArray, leaves: List<LeafReaderContext>): PartitionedHits {
+        val packed = LongArray(docIds.size) { (docIds[it].toLong() shl 32) or (it.toLong() and 0xFFFFFFFFL) }
+        packed.sort()
+        val byLeafDocs = Array(leaves.size) { IntArray(0) }
+        val byLeafOrds = Array(leaves.size) { IntArray(0) }
+        var from = 0
+        for ((leafIdx, leaf) in leaves.withIndex()) {
+            if (from >= packed.size) break
+            val end = (leaf.docBase + leaf.reader.maxDoc).toLong() shl 32
+            if (packed[from] >= end) continue
+            var lo = from
+            var hi = packed.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (packed[mid] < end) lo = mid + 1 else hi = mid
+            }
+            val to = lo
+            byLeafDocs[leafIdx] = IntArray(to - from) { (packed[from + it] ushr 32).toInt() }
+            byLeafOrds[leafIdx] = IntArray(to - from) { packed[from + it].toInt() }
+            from = to
+        }
+        return PartitionedHits(byLeafDocs, byLeafOrds)
+    }
+
+    /** The result of [partitionByLeaf], like Lucene's `ReaderUtil.PartitionedHits`. */
+    public class PartitionedHits(
+        /** Per leaf, the global doc IDs it owns, ascending. */
+        public val docIdsByLeaf: Array<IntArray>,
+        /** Per leaf, the position in the input array of each entry of [docIdsByLeaf]. */
+        public val ordinalsByLeaf: Array<IntArray>,
+    )
+
+    /**
      * Returns the index of the sub-reader owning document [n] given sorted segment start bases
      * [docStarts], scanning to the last match when empty segments share the same start offset.
      */
@@ -344,12 +380,16 @@ public class ParallelCompositeReader(
 
     override fun leaves(): List<LeafReaderContext> = leafContexts
 
-    override fun close() {
-        if (!closeSubReaders) return
+    init {
+        // As Lucene's ParallelCompositeReader: sub-readers it does not close are referenced while it lives.
+        if (!closeSubReaders) for (reader in subReaders) reader.incRef()
+    }
+
+    override fun doClose() {
         var firstError: Throwable? = null
         for (reader in subReaders) {
             try {
-                reader.close()
+                if (closeSubReaders) reader.close() else reader.decRef()
             } catch (t: Throwable) {
                 if (firstError == null) firstError = t else firstError.addSuppressed(t)
             }

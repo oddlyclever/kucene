@@ -46,7 +46,7 @@ class LucenePriorityQueueAndHitQueueParityTest {
 
                 override fun collect(doc: Int) {
                     totalHits++
-                    pq!!.insertWithOverflow(ScoreDoc(docBase + doc, scorer.score().toDouble()))
+                    pq!!.insertWithOverflow(ScoreDoc(docBase + doc, scorer.score()))
                 }
             }
         }
@@ -99,7 +99,7 @@ class LucenePriorityQueueAndHitQueueParityTest {
         val kHq = HitQueue(4)
         val lHq = LuceneHitQueue(4, false)
         for ((doc, score) in scorePairs) {
-            kHq.insertWithOverflow(ScoreDoc(doc, score.toDouble()))
+            kHq.insertWithOverflow(ScoreDoc(doc, score))
             lHq.insertWithOverflow(LuceneScoreDoc(doc, score))
         }
         val kPopped = kHq.drainToListHighestFirst().map { it.docId to it.score.toFloat() }

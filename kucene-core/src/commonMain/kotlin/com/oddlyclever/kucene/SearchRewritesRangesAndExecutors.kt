@@ -379,7 +379,7 @@ public open class PointRangeQuery(
     public fun getUpperPoint(): ByteArray = upper.copyOf()
 
     /** Returns an equivalent query for [searcher]. */
-    public open fun rewrite(searcher: IndexSearcher): Query = this
+    override fun rewrite(searcher: IndexSearcher): Query = this
 
     public fun toString(field: String?): String = buildString {
         if (fieldName != field) {

@@ -1,8 +1,16 @@
 package com.oddlyclever.kucene.suggest
 
 import com.oddlyclever.kucene.Analyzer
+import com.oddlyclever.kucene.AttributeSource
+import com.oddlyclever.kucene.CharTermAttribute
+import com.oddlyclever.kucene.KeywordAttribute
+import com.oddlyclever.kucene.OffsetAttribute
+import com.oddlyclever.kucene.PositionIncrementAttribute
 import com.oddlyclever.kucene.Token
+import com.oddlyclever.kucene.TokenStream
+import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
 import com.oddlyclever.kucene.lowercaseLikeLucene
+import com.oddlyclever.kucene.store.index.TermsEnum
 import kotlin.random.Random
 
 /**
@@ -27,6 +35,61 @@ public interface InputIterator : Iterable<SuggestEntry> {
 
     /** Returns the contexts of the most recently yielded entry, or an empty set if none. */
     public fun contexts(): Set<String> = emptySet()
+
+    /**
+     * Adapts an existing term source (iterator, iterable, [TermsEnum], or [BytesRef] supplier) into
+     * an [InputIterator] yielding unweighted (`1L`) [SuggestEntry] items with no payloads or
+     * contexts, matching Apache Lucene's `org.apache.lucene.search.suggest.InputIterator.InputIteratorWrapper`.
+     */
+    public open class InputIteratorWrapper private constructor(
+        private val nextTermFn: () -> String?,
+        @Suppress("UNUSED_PARAMETER") marker: Unit,
+    ) : InputIterator {
+        /** Wraps a string [Iterator]. */
+        public constructor(wrapped: Iterator<String>) : this(
+            nextTermFn = { if (wrapped.hasNext()) wrapped.next() else null },
+            marker = Unit,
+        )
+
+        /** Wraps a string [Iterable]. */
+        public constructor(wrapped: Iterable<String>) : this(wrapped.iterator())
+
+        /** Wraps a [TermsEnum] yielding indexed term strings. */
+        public constructor(termsEnum: TermsEnum) : this(
+            nextTermFn = { termsEnum.next() },
+            marker = Unit,
+        )
+
+        /** Wraps a [BytesRef] iterator function decoding UTF-8 terms. */
+        public constructor(nextBytes: () -> BytesRef?) : this(
+            nextTermFn = { nextBytes()?.utf8ToString() },
+            marker = Unit,
+        )
+
+        override val hasPayloads: Boolean = false
+        override val hasContexts: Boolean = false
+
+        private var currentWeight: Long = 1L
+
+        override fun weight(): Long = currentWeight
+
+        override fun payload(): ByteArray? = null
+
+        override fun contexts(): Set<String> = emptySet()
+
+        override fun next(): SuggestEntry? {
+            val term = nextTermFn() ?: return null
+            currentWeight = 1L
+            return SuggestEntry(term = term, weight = 1L)
+        }
+
+        override fun iterator(): Iterator<SuggestEntry> = iterator {
+            while (true) {
+                val entry = next() ?: break
+                yield(entry)
+            }
+        }
+    }
 
     public companion object {
         /** Empty [InputIterator] yielding zero entries. */
@@ -141,26 +204,125 @@ public class UnsortedInputIterator(
 
 /**
  * Query-time stopword filter for autocomplete queries, mirroring Apache Lucene's
- * `SuggestStopFilter`.
+ * `org.apache.lucene.search.suggest.analyzing.SuggestStopFilter`.
  *
- * Unlike a standard `StopFilter`, the final token is preserved when it is not followed by any
- * trailing separator characters (`lastToken.endOffset >= inputLength`) so partial queries such as
- * `"find the"` retain `"the"`, whereas `"find the "` or `"find the popsicle"` drops `"the"`.
- * Original [Token.position] values are preserved for retained tokens.
+ * Supports both pull-based [TokenStream] filtering (`SuggestStopFilter(input, stopWords, ignoreCase)`)
+ * and standalone token-list filtering via [filter] (`SuggestStopFilter(stopWords, ignoreCase)`).
+ * Unlike a standard `StopFilter`, the final token is preserved (and marked with [KeywordAttribute]
+ * on streams) when it is not followed by any trailing separator characters, so partial queries such
+ * as `"find the"` retain `"the"`, whereas `"find the "` or `"find the popsicle"` drops `"the"`.
+ * Original token positions and increments are preserved for downstream tokens.
  */
-public class SuggestStopFilter(
-    public val stopWords: Set<String>,
-    public val ignoreCase: Boolean = false,
-) {
-    private val normalizedStopWords: Set<String> = if (ignoreCase) {
-        stopWords.mapTo(HashSet(stopWords.size)) { lowercaseLikeLucene(it) }
-    } else {
-        stopWords
+public class SuggestStopFilter : TokenStream {
+    private val input: TokenStream?
+    public val stopWords: Set<String>
+    public val ignoreCase: Boolean
+
+    private val normalizedStopWords: Set<String>
+    private val termAtt: CharTermAttribute
+    private val posIncAtt: PositionIncrementAttribute
+    private val keywordAtt: KeywordAttribute
+    private val offsetAtt: OffsetAttribute
+    private var endState: AttributeSource.State? = null
+
+    /**
+     * Creates a list-filtering [SuggestStopFilter] configured with [stopWords] and [ignoreCase].
+     */
+    public constructor(
+        stopWords: Set<String>,
+        ignoreCase: Boolean = false,
+    ) : super() {
+        this.input = null
+        this.stopWords = stopWords
+        this.ignoreCase = ignoreCase
+        this.normalizedStopWords = normalizeStopWords(stopWords, ignoreCase)
+        this.termAtt = addAttribute<CharTermAttribute>()
+        this.posIncAtt = addAttribute<PositionIncrementAttribute>()
+        this.keywordAtt = addAttribute<KeywordAttribute>()
+        this.offsetAtt = addAttribute<OffsetAttribute>()
+    }
+
+    /**
+     * Creates a pull-based [SuggestStopFilter] wrapping [input] with [stopWords] and [ignoreCase].
+     */
+    public constructor(
+        input: TokenStream,
+        stopWords: Set<String>,
+        ignoreCase: Boolean = false,
+    ) : super(input) {
+        this.input = input
+        this.stopWords = stopWords
+        this.ignoreCase = ignoreCase
+        this.normalizedStopWords = normalizeStopWords(stopWords, ignoreCase)
+        this.termAtt = addAttribute<CharTermAttribute>()
+        this.posIncAtt = addAttribute<PositionIncrementAttribute>()
+        this.keywordAtt = addAttribute<KeywordAttribute>()
+        this.offsetAtt = addAttribute<OffsetAttribute>()
     }
 
     private fun isStopWord(term: String): Boolean {
         val probe = if (ignoreCase) lowercaseLikeLucene(term) else term
         return probe in normalizedStopWords
+    }
+
+    override fun reset() {
+        super.reset()
+        input?.reset()
+        endState = null
+    }
+
+    override fun end() {
+        val saved = endState
+        if (saved == null) {
+            super.end()
+            input?.end()
+        } else {
+            restoreState(saved)
+        }
+    }
+
+    override fun close() {
+        super.close()
+        input?.close()
+    }
+
+    override fun incrementToken(): Boolean {
+        val upstream = input
+            ?: throw IllegalStateException("SuggestStopFilter was constructed without an upstream TokenStream")
+        if (endState != null) {
+            return false
+        }
+        if (!upstream.incrementToken()) {
+            return false
+        }
+
+        var skippedPositions = 0
+        while (true) {
+            if (isStopWord(termAtt.toString())) {
+                val posInc = posIncAtt.getPositionIncrement()
+                val endOffset = offsetAtt.endOffset()
+                val saved = captureState()
+                if (upstream.incrementToken()) {
+                    skippedPositions += posInc
+                } else {
+                    clearAttributes()
+                    upstream.end()
+                    endState = captureState()
+                    val finalEndOffset = offsetAtt.endOffset()
+                    if (finalEndOffset > endOffset) {
+                        return false
+                    } else {
+                        restoreState(saved)
+                        posIncAtt.setPositionIncrement(skippedPositions + posIncAtt.getPositionIncrement())
+                        keywordAtt.setKeyword(true)
+                        return true
+                    }
+                }
+            } else {
+                posIncAtt.setPositionIncrement(skippedPositions + posIncAtt.getPositionIncrement())
+                return true
+            }
+        }
     }
 
     /**
@@ -179,6 +341,15 @@ public class SuggestStopFilter(
             }
         }
         return out
+    }
+
+    private companion object {
+        fun normalizeStopWords(stopWords: Set<String>, ignoreCase: Boolean): Set<String> =
+            if (ignoreCase) {
+                stopWords.mapTo(HashSet(stopWords.size)) { lowercaseLikeLucene(it) }
+            } else {
+                stopWords
+            }
     }
 }
 

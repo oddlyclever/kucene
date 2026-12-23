@@ -517,6 +517,30 @@ public class WordDelimiterGraphFilter(
                 SPLIT_ON_CASE_CHANGE or
                 SPLIT_ON_NUMERICS or
                 STEM_ENGLISH_POSSESSIVE
+
+        /**
+         * Returns a pipe-delimited string representation of [flags], matching Apache Lucene's
+         * `WordDelimiterGraphFilter.flagsToString(int)`.
+         */
+        public fun flagsToString(flags: Int): String {
+            val b = StringBuilder()
+            fun appendFlag(flag: Int, label: String) {
+                if ((flags and flag) != 0) {
+                    if (b.isNotEmpty()) b.append(" | ")
+                    b.append(label)
+                }
+            }
+            appendFlag(GENERATE_WORD_PARTS, "GENERATE_WORD_PARTS")
+            appendFlag(GENERATE_NUMBER_PARTS, "GENERATE_NUMBER_PARTS")
+            appendFlag(CATENATE_WORDS, "CATENATE_WORDS")
+            appendFlag(CATENATE_NUMBERS, "CATENATE_NUMBERS")
+            appendFlag(CATENATE_ALL, "CATENATE_ALL")
+            appendFlag(PRESERVE_ORIGINAL, "PRESERVE_ORIGINAL")
+            appendFlag(SPLIT_ON_CASE_CHANGE, "SPLIT_ON_CASE_CHANGE")
+            appendFlag(SPLIT_ON_NUMERICS, "SPLIT_ON_NUMERICS")
+            appendFlag(STEM_ENGLISH_POSSESSIVE, "STEM_ENGLISH_POSSESSIVE")
+            return b.toString()
+        }
     }
 }
 

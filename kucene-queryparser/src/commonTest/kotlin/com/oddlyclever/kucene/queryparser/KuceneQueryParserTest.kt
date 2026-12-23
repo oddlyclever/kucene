@@ -149,7 +149,11 @@ class KuceneQueryParserTest {
 
         assertEquals(MatchAllDocsQuery, parser.parse("*:*"))
         assertEquals(WildcardQuery("body", "t?m*t"), parser.parse("t?m*t"))
+        // Like Lucene, a leading wildcard is refused unless allowLeadingWildcard is set.
+        assertFailsWith<QueryParseException> { parser.parse("*out") }
+        parser.allowLeadingWildcard = true
         assertEquals(WildcardQuery("body", "*out"), parser.parse("*out"))
+        parser.allowLeadingWildcard = false
         assertEquals(
             TermRangeQuery("body", "alpha", "omega", includeLower = true, includeUpper = true),
             parser.parse("body:[alpha TO omega]"),

@@ -7,6 +7,20 @@ package com.oddlyclever.kucene.store
 public interface Unwrappable<T> {
     /** Returns the wrapped delegate instance. */
     public fun unwrap(): T
+
+    public companion object {
+        /**
+         * Repeatedly unwraps nested [Unwrappable] wrappers until reaching the innermost object,
+         * matching Lucene's `Unwrappable.unwrapAll`.
+         */
+        public fun unwrapAll(o: Any): Any {
+            var cur = o
+            while (cur is Unwrappable<*>) {
+                cur = cur.unwrap() ?: break
+            }
+            return cur
+        }
+    }
 }
 
 /**

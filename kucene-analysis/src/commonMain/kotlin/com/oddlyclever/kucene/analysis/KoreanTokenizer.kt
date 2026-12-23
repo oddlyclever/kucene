@@ -30,13 +30,24 @@ public interface KoMorphData : MorphData {
     /** Returns the Hangul reading of word [morphId] (used primarily for Hanja transcription), or `null`. */
     public fun getReading(morphId: Int): String?
 
-    /** Returns decomposed [KoreanMorpheme] entries for [morphId] over `surfaceForm[off until off + len]`, or `null`. */
+    /** Returns decomposed [Morpheme] entries for [morphId] over `surfaceForm[off until off + len]`, or `null`. */
     public fun getMorphemes(
         morphId: Int,
         surfaceForm: CharArray,
         off: Int,
         len: Int,
-    ): Array<KoreanMorpheme>?
+    ): Array<Morpheme>?
+
+    /**
+     * Single sub-morpheme inside a decomposed compound noun entry, matching Apache Lucene's
+     * `org.apache.lucene.analysis.ko.dict.KoMorphData.Morpheme`.
+     */
+    public data class Morpheme(
+        /** Sejong POS tag of this sub-morpheme. */
+        public val posTag: KoreanPOS.Tag,
+        /** Surface string of this sub-morpheme. */
+        public val surfaceForm: String,
+    )
 }
 
 /**
@@ -186,11 +197,17 @@ public open class KoreanCharacterDefinition(
                 }
                 KoreanCharacterDefinition(map, inv, grp)
             }
+
+        /** Returns the default [KoreanCharacterDefinition], matching Lucene's `CharacterDefinition.getInstance()`. */
+        public fun getInstance(): KoreanCharacterDefinition = defaultDefinition()
     }
 }
 
 /**
  * Unknown-word dictionary contract for [KoreanTokenizer].
+ *
+ * Kucene does not bundle Lucene's multi-MB mecab-ko-dic binary tables (`getInstance()` is omitted);
+ * callers construct dictionaries via [InMemoryKoUnknownDictionary.Builder] or `BinaryDictionary`.
  */
 public interface KoreanUnknownDictionary : MorphDictionary<KoMorphData> {
     /** Character category table used during Korean unknown-word grouping. */
@@ -239,6 +256,10 @@ public class InMemoryKoDictionary private constructor(
     private val morphData: KoMorphData = Data()
 
     override fun getMorphAttributes(): KoMorphData = morphData
+
+    /** Returns the [com.oddlyclever.kucene.analysis.ko.dict.TokenInfoFST] view backed by this dictionary. */
+    public fun getFST(): com.oddlyclever.kucene.analysis.ko.dict.TokenInfoFST =
+        com.oddlyclever.kucene.analysis.ko.dict.TokenInfoFST(this)
 
     override fun matchPrefixes(
         text: CharSequence,
@@ -557,6 +578,12 @@ public class KoreanTokenizer(
     public val outputUnknownUnigrams: Boolean = false,
     public val discardPunctuation: Boolean = true,
 ) : Analyzer {
+    private var dotOut: GraphvizFormatter<KoMorphData>? = null
+
+    /** Attaches a [GraphvizFormatter] to record the Viterbi lattice on subsequent [analyze] calls. */
+    public fun setGraphvizFormatter(dotOut: GraphvizFormatter<KoMorphData>?) {
+        this.dotOut = dotOut
+    }
     /** Controls how `COMPOUND`, `INFLECT`, and `PREANALYSIS` tokens are decompounded. */
     public enum class DecompoundMode {
         /** Emit compound/inflected tokens unsplit. */
@@ -846,7 +873,7 @@ public class KoreanTokenizer(
     /** Segments [text] into ordered [KoreanToken] entries preserving POS and reading metadata. */
     public fun analyze(text: String): List<KoreanToken> {
         if (text.isEmpty()) return emptyList()
-        val runner = KoreanViterbi(dotOut = null)
+        val runner = KoreanViterbi(dotOut = dotOut)
         runner.resetInput(text)
         val out = ArrayList<KoreanToken>()
         while (runner.pending.isNotEmpty() || !runner.end) {

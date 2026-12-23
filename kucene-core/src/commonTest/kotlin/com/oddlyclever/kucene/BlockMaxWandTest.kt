@@ -38,7 +38,7 @@ class BlockMaxWandTest {
         }
         return object : IndexReader() {
             override fun leaves(): List<LeafReaderContext> = wrappedLeaves
-            override fun close() = delegateReader.close()
+            override fun doClose() = delegateReader.close()
         }
     }
 

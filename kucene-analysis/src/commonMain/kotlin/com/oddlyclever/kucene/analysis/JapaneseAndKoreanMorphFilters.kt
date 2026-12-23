@@ -219,6 +219,14 @@ public class JapaneseAnalyzer(
             )
         }
     }
+
+    public companion object {
+        /** Returns the default Japanese stop-word set, matching Lucene's `getDefaultStopSet()`. */
+        public fun getDefaultStopSet(): Set<String> = JapaneseStopWords
+
+        /** Returns the default Japanese stop POS tags, matching Lucene's `getDefaultStopTags()`. */
+        public fun getDefaultStopTags(): Set<String> = JapaneseStopTags
+    }
 }
 
 /**
@@ -249,6 +257,14 @@ public class JapaneseCompletionAnalyzer(
                 endOffset = filtered.correctOffset(t.endOffset),
             )
         }
+    }
+
+    public companion object {
+        /** Returns the default Japanese stop-word set, matching Lucene's `getDefaultStopSet()`. */
+        public fun getDefaultStopSet(): Set<String> = JapaneseStopWords
+
+        /** Returns the default Japanese stop POS tags, matching Lucene's `getDefaultStopTags()`. */
+        public fun getDefaultStopTags(): Set<String> = JapaneseStopTags
     }
 }
 

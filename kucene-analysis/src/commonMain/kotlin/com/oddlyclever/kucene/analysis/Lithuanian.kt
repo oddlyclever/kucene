@@ -517,4 +517,9 @@ public class LithuanianAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [LithuanianAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = LithuanianStopWords
+    }
 }

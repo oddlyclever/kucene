@@ -1,7 +1,7 @@
 package com.oddlyclever.kucene.suggest
 
-import com.oddlyclever.kucene.apache.fst.Fst
-import com.oddlyclever.kucene.apache.fst.Outputs
+import com.oddlyclever.kucene.compat.lucene.fst.Fst
+import com.oddlyclever.kucene.compat.lucene.fst.Outputs
 import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.DataOutput
 

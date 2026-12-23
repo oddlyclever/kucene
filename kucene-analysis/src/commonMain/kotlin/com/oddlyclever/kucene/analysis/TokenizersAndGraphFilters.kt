@@ -5,6 +5,9 @@ import com.oddlyclever.kucene.Token
 import com.oddlyclever.kucene.charCount
 import com.oddlyclever.kucene.codePointAt
 import com.oddlyclever.kucene.isLetterCodePoint
+import com.oddlyclever.kucene.store.automaton.Automaton
+import com.oddlyclever.kucene.store.automaton.Operations
+import com.oddlyclever.kucene.store.automaton.Transition
 
 /**
  * Tokenizes input text into Unicode code-point n-grams of length [minGram]..[maxGram], optionally
@@ -319,6 +322,9 @@ public class ConditionalTokenFilter(
  * [tokenSeparator] is non-null, occurrences of [tokenSeparator] within input terms are doubled to
  * escape them, matching `EscapingTokenStreamToAutomaton`.
  *
+ * Lucene's `BytesRefBuilderTermAttribute` and `BytesRefBuilderTermAttributeImpl` are intentionally
+ * omitted because Kucene operates on list-based [Token] streams (RAD-0002).
+ *
  * @property tokenSeparator separator character inserted between adjacent graph tokens, or `null`
  *   to concatenate directly without separators.
  * @property preservePositionIncrements whether missing positions (`posInc > 1`) emit a hole
@@ -469,6 +475,78 @@ public class ConcatenateGraphFilter(
             sb.append(ch)
         }
         return sb.toString()
+    }
+
+    /**
+     * Converts [tokens] into a determinized [Automaton] representing all graph paths separated by
+     * [tokenSeparator], matching Apache Lucene's `ConcatenateGraphFilter.toAutomaton`.
+     */
+    public fun toAutomaton(tokens: List<Token>, unicodeAware: Boolean = false): Automaton {
+        val sepCodePoint = tokenSeparator?.code
+        val tsta = if (sepCodePoint != null) {
+            require(sepCodePoint <= Byte.MAX_VALUE.toInt()) {
+                "tokenSeparator must fit in signed byte (<= 127), got $tokenSeparator"
+            }
+            val sepByte = sepCodePoint.toByte()
+            object : TokenStreamToAutomaton() {
+                override fun changeToken(tokenBytes: ByteArray): ByteArray {
+                    var count = 0
+                    for (b in tokenBytes) {
+                        if (b == sepByte) count++
+                    }
+                    if (count == 0) return tokenBytes
+                    val escaped = ByteArray(tokenBytes.size + count)
+                    var j = 0
+                    for (b in tokenBytes) {
+                        if (b == sepByte) escaped[j++] = sepByte
+                        escaped[j++] = b
+                    }
+                    return escaped
+                }
+            }
+        } else {
+            TokenStreamToAutomaton()
+        }
+        tsta.setPreservePositionIncrements(preservePositionIncrements)
+        tsta.setUnicodeArcs(unicodeAware)
+        val rawAutomaton = tsta.toAutomaton(tokens)
+        val replaced = replaceSep(rawAutomaton, sepCodePoint)
+        return Operations.determinize(replaced, maxGraphExpansions)
+    }
+
+    private fun replaceSep(a: Automaton, sepCodePoint: Int?): Automaton {
+        val result = Automaton()
+        val numStates = a.getNumStates()
+        for (s in 0 until numStates) {
+            result.createState()
+            result.setAccept(s, a.isAccept(s))
+        }
+        val t = Transition()
+        val topo = Operations.topoSortStates(a)
+        for (i in topo.indices.reversed()) {
+            val state = topo[i]
+            val count = a.initTransition(state, t)
+            for (j in 0 until count) {
+                a.getNextTransition(t)
+                when (t.min) {
+                    TokenStreamToAutomaton.POS_SEP -> {
+                        if (sepCodePoint != null) {
+                            result.addTransition(state, t.dest, sepCodePoint)
+                        } else {
+                            result.addEpsilon(state, t.dest)
+                        }
+                    }
+                    TokenStreamToAutomaton.HOLE -> {
+                        result.addEpsilon(state, t.dest)
+                    }
+                    else -> {
+                        result.addTransition(state, t.dest, t.min, t.max)
+                    }
+                }
+            }
+        }
+        result.finishState()
+        return result
     }
 
     public companion object {

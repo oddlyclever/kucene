@@ -7,6 +7,7 @@ import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.VectorGraph
 import com.oddlyclever.kucene.store.index.VectorSimilarityKind
+import kotlin.math.ln
 import kotlin.math.sqrt
 
 /**
@@ -25,10 +26,18 @@ public class KnnFloatVectorQuery(
     public val k: Int,
     public val filter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, filter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
     }
+
+    /** Returns a defensive copy of [target], matching Lucene's `KnnFloatVectorQuery.getTargetCopy`. */
+    public fun getTargetCopy(): FloatArray = target.copyOf()
 
     override fun equals(other: Any?): Boolean =
         other is KnnFloatVectorQuery && field == other.field && target.contentEquals(other.target) && k == other.k && filter == other.filter
@@ -49,10 +58,18 @@ public class KnnByteVectorQuery(
     public val k: Int,
     public val filter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, filter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
     }
+
+    /** Returns a defensive copy of [target], matching Lucene's `KnnByteVectorQuery.getTargetCopy`. */
+    public fun getTargetCopy(): ByteArray = target.copyOf()
 
     override fun equals(other: Any?): Boolean =
         other is KnnByteVectorQuery && field == other.field && target.contentEquals(other.target) && k == other.k && filter == other.filter
@@ -72,6 +89,11 @@ public class KnnFloat16VectorQuery(
     public val k: Int,
     public val filter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, filter))
+
+
     /** Copy of the binary16 query vector. */
     public val target: ShortArray = Float16.checkFiniteFloat16(target.copyOf())
 
@@ -106,6 +128,11 @@ public class FloatVectorSimilarityQuery(
     public val filter: Query? = null,
     public val traversalSimilarity: Float? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreVectorSimilarity(this, filter))
+
+
     init {
         require(target.isNotEmpty()) { "target vector must not be empty" }
         require(!resultSimilarity.isNaN()) { "resultSimilarity must have a valid value; got $resultSimilarity" }
@@ -140,6 +167,20 @@ public class FloatVectorSimilarityQuery(
         "FloatVectorSimilarityQuery(field=$field, dim=${target.size}, resultSimilarity=$resultSimilarity, decay=$decay)"
 
     public companion object {
+        /**
+         * The adaptive query, which widens its graph traversal by [decay] as it finds matches, like Lucene 10.6's
+         * `FloatVectorSimilarityQuery.Adaptive`.
+         */
+        public fun Adaptive(field: String, target: FloatArray, resultSimilarity: Float, decay: Float = DEFAULT_DECAY, filter: Query? = null): FloatVectorSimilarityQuery =
+            FloatVectorSimilarityQuery(field, target, resultSimilarity, decay, filter)
+
+        /**
+         * The explicit query, which traverses every vector at least [traversalSimilarity] similar, like Lucene 10.6's
+         * deprecated `FloatVectorSimilarityQuery.Explicit`.
+         */
+        public fun Explicit(field: String, target: FloatArray, traversalSimilarity: Float, resultSimilarity: Float, filter: Query? = null): FloatVectorSimilarityQuery =
+            FloatVectorSimilarityQuery(field, target, resultSimilarity, 0f, filter, traversalSimilarity)
+
         /** Default adaptive graph-traversal decay factor (`0.5f`). */
         public const val DEFAULT_DECAY: Float = 0.5f
 
@@ -177,6 +218,11 @@ public class ByteVectorSimilarityQuery(
     public val filter: Query? = null,
     public val traversalSimilarity: Float? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreVectorSimilarity(this, filter))
+
+
     init {
         require(target.isNotEmpty()) { "target vector must not be empty" }
         require(!resultSimilarity.isNaN()) { "resultSimilarity must have a valid value; got $resultSimilarity" }
@@ -211,6 +257,20 @@ public class ByteVectorSimilarityQuery(
         "ByteVectorSimilarityQuery(field=$field, dim=${target.size}, resultSimilarity=$resultSimilarity, decay=$decay)"
 
     public companion object {
+        /**
+         * The adaptive query, which widens its graph traversal by [decay] as it finds matches, like Lucene 10.6's
+         * `ByteVectorSimilarityQuery.Adaptive`.
+         */
+        public fun Adaptive(field: String, target: ByteArray, resultSimilarity: Float, decay: Float = DEFAULT_DECAY, filter: Query? = null): ByteVectorSimilarityQuery =
+            ByteVectorSimilarityQuery(field, target, resultSimilarity, decay, filter)
+
+        /**
+         * The explicit query, which traverses every vector at least [traversalSimilarity] similar, like Lucene 10.6's
+         * deprecated `ByteVectorSimilarityQuery.Explicit`.
+         */
+        public fun Explicit(field: String, target: ByteArray, traversalSimilarity: Float, resultSimilarity: Float, filter: Query? = null): ByteVectorSimilarityQuery =
+            ByteVectorSimilarityQuery(field, target, resultSimilarity, 0f, filter, traversalSimilarity)
+
         /** Default adaptive graph-traversal decay factor (`0.5f`). */
         public const val DEFAULT_DECAY: Float = 0.5f
 
@@ -249,6 +309,11 @@ public class Float16VectorSimilarityQuery(
     public val filter: Query? = null,
     public val traversalSimilarity: Float? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreVectorSimilarity(this, filter))
+
+
     /** Copy of the binary16 query vector. */
     public val target: ShortArray = Float16.checkFiniteFloat16(target.copyOf())
 
@@ -286,6 +351,20 @@ public class Float16VectorSimilarityQuery(
         "Float16VectorSimilarityQuery(field=$field, dim=${target.size}, resultSimilarity=$resultSimilarity, decay=$decay)"
 
     public companion object {
+        /**
+         * The adaptive query, which widens its graph traversal by [decay] as it finds matches, like Lucene 10.6's
+         * `Float16VectorSimilarityQuery.Adaptive`.
+         */
+        public fun Adaptive(field: String, target: ShortArray, resultSimilarity: Float, decay: Float = DEFAULT_DECAY, filter: Query? = null): Float16VectorSimilarityQuery =
+            Float16VectorSimilarityQuery(field, target, resultSimilarity, decay, filter)
+
+        /**
+         * The explicit query, which traverses every vector at least [traversalSimilarity] similar, like Lucene 10.6's
+         * deprecated `Float16VectorSimilarityQuery.Explicit`.
+         */
+        public fun Explicit(field: String, target: ShortArray, traversalSimilarity: Float, resultSimilarity: Float, filter: Query? = null): Float16VectorSimilarityQuery =
+            Float16VectorSimilarityQuery(field, target, resultSimilarity, 0f, filter, traversalSimilarity)
+
         /** Default adaptive graph-traversal decay factor (`0.5f`). */
         public const val DEFAULT_DECAY: Float = 0.5f
 
@@ -320,6 +399,11 @@ public class SeededKnnVectorQuery(
     public val delegate: Query,
     public val seed: Query,
 ) : Query {
+    /** Scores as the wrapped vector query. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(delegate, scoreMode, boost)
+
+
     init {
         require(delegate is KnnFloatVectorQuery || delegate is KnnByteVectorQuery || delegate is KnnFloat16VectorQuery) {
             "SeededKnnVectorQuery delegate must be KnnFloatVectorQuery, KnnByteVectorQuery, or KnnFloat16VectorQuery, got $delegate"
@@ -386,6 +470,11 @@ public class PatienceKnnVectorQuery(
     public val saturationThreshold: Double = DEFAULT_SATURATION_THRESHOLD,
     public val patience: Int = defaultPatience(delegate),
 ) : Query {
+    /** Scores as the wrapped vector query. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(delegate, scoreMode, boost)
+
+
     init {
         require(
             delegate is KnnFloatVectorQuery ||
@@ -692,6 +781,11 @@ public class DiversifyingChildrenFloatKnnVectorQuery(
     public val parentsFilter: Query,
     public val childFilter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, childFilter, parentsFilter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
@@ -713,6 +807,11 @@ public class DiversifyingChildrenByteKnnVectorQuery(
     public val parentsFilter: Query,
     public val childFilter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, childFilter, parentsFilter))
+
+
     init {
         require(k >= 1) { "k must be at least 1, got: $k" }
         require(target.isNotEmpty()) { "target vector must not be empty" }
@@ -737,6 +836,11 @@ public class DiversifyingChildrenFloat16KnnVectorQuery(
     public val parentsFilter: Query,
     public val childFilter: Query? = null,
 ) : Query {
+    /** Searches the vectors when the weight is created, as Lucene's vector queries do in `rewrite`; the boost multiplies each score. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        precomputedWeight(searcher, this, boost, searcher.scoreKnn(this, k, childFilter, parentsFilter))
+
+
     /** Copy of the binary16 query vector. */
     public val target: ShortArray = Float16.checkFiniteFloat16(target.copyOf())
 
@@ -771,7 +875,7 @@ internal object KnnSearch {
      * query. With [parents] (the segment's sorted parent doc ids) the hits are diversified: at most one
      * child, the best, per parent.
      */
-    fun searchLeaf(leaf: LeafReader, query: Query, accepted: Set<Int>?, parents: IntArray? = null): List<Pair<Int, Float>> {
+    fun searchLeaf(leaf: LeafReader, query: Query, accepted: Set<Int>?, parents: IntArray? = null, leafK: Int = -1): List<Pair<Int, Float>> {
         val (field, dimension, k) = when (query) {
             is KnnFloatVectorQuery -> Triple(query.field, query.target.size, query.k)
             is KnnByteVectorQuery -> Triple(query.field, query.target.size, query.k)
@@ -781,23 +885,29 @@ internal object KnnSearch {
             is DiversifyingChildrenFloat16KnnVectorQuery -> Triple(query.field, query.target.size, query.k)
             else -> error("not a vector query: $query")
         }
+        val effectiveK = if (leafK > 0) leafK else k
         val floatTarget = (query as? KnnFloatVectorQuery)?.target ?: (query as? DiversifyingChildrenFloatKnnVectorQuery)?.target
         val byteTarget = (query as? KnnByteVectorQuery)?.target ?: (query as? DiversifyingChildrenByteKnnVectorQuery)?.target
         val float16Target = (query as? KnnFloat16VectorQuery)?.target ?: (query as? DiversifyingChildrenFloat16KnnVectorQuery)?.target
         val info = leaf.fieldInfos.fieldInfo(field) ?: return emptyList()
         val vectors = when {
             floatTarget != null -> leaf.floatVectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                val scorer = leaf.floatVectorScorer(field, floatTarget)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
             byteTarget != null -> leaf.byteVectorValues(field)?.let { v ->
                 LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, byteTarget, v.vectorValue(ord)) }
             }
             else -> leaf.float16VectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, float16Target!!, v.vectorValue(ord)) }
+                val target = float16Target!!
+                val scorer = leaf.float16VectorScorer(field, target)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, target, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
         } ?: return emptyList()
         if (parents != null && parents.isEmpty()) return emptyList()
-        val newCollector: () -> Collector = { if (parents != null) DiversifyingCollector(k, parents) else TopKCollector(k) }
+        val newCollector: () -> Collector = { if (parents != null) DiversifyingCollector(effectiveK, parents) else TopKCollector(effectiveK) }
         require(info.vectorDimension == dimension) {
             "vector query dimension: $dimension differs from field dimension: ${info.vectorDimension}"
         }
@@ -807,9 +917,14 @@ internal object KnnSearch {
             (live == null || live.get(doc)) && (accepted == null || doc in accepted)
         }
         val graph = leaf.vectorGraph(field)
-        val exactSearch = { if (parents != null) exactDiversified(vectors, k, ordOk, parents) else exact(vectors, k, ordOk) }
-        if (accepted != null && accepted.size <= k) return exactSearch()
+        val exactSearch = { if (parents != null) exactDiversified(vectors, effectiveK, ordOk, parents) else exact(vectors, effectiveK, ordOk) }
+        if (accepted != null && accepted.size <= effectiveK) return exactSearch()
         if (graph == null || graph.numLevels == 0) return exactSearch()
+        val numVectors = vectors.size
+        if (numVectors == 0) return emptyList()
+        val filteredDocCount = minOf(accepted?.size ?: leaf.maxDoc, numVectors)
+        val expectedVisited = (ln(numVectors.toDouble()) * effectiveK).toInt()
+        if (effectiveK >= numVectors || expectedVisited >= filteredDocCount) return exactSearch()
         val visitedLimit = if (accepted == null) Int.MAX_VALUE else accepted.size + 1
         return hnsw(vectors, graph, ordOk, visitedLimit, newCollector()) ?: exactSearch()
     }
@@ -828,13 +943,18 @@ internal object KnnSearch {
         val info = leaf.fieldInfos.fieldInfo(field) ?: return emptyList()
         val vectors = when {
             floatTarget != null -> leaf.floatVectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                val scorer = leaf.floatVectorScorer(field, floatTarget)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, floatTarget, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
             byteTarget != null -> leaf.byteVectorValues(field)?.let { v ->
                 LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, byteTarget, v.vectorValue(ord)) }
             }
             else -> leaf.float16VectorValues(field)?.let { v ->
-                LeafVectors(v.size(), v::ordToDoc) { ord -> VectorScores.score(info.vectorSimilarity, float16Target!!, v.vectorValue(ord)) }
+                val target = float16Target!!
+                val scorer = leaf.float16VectorScorer(field, target)
+                    ?: { ord -> VectorScores.score(info.vectorSimilarity, target, v.vectorValue(ord)) }
+                LeafVectors(v.size(), v::ordToDoc, scorer)
             }
         } ?: return emptyList()
         require(info.vectorDimension == dimension) {
@@ -908,7 +1028,13 @@ internal object KnnSearch {
             results += doc to score
             if (results.size > k) {
                 var w = 0
-                for (i in 1 until results.size) if (results[i].second < results[w].second) w = i
+                for (i in 1 until results.size) {
+                    if (results[i].second < results[w].second ||
+                        (results[i].second == results[w].second && results[i].first > results[w].first)
+                    ) {
+                        w = i
+                    }
+                }
                 results.removeAt(w)
             }
             return true
@@ -1259,13 +1385,13 @@ public open class TopKnnCollector(
     override fun collect(docId: Int, similarity: Float): Boolean {
         val scoreD = similarity.toDouble()
         if (heap.size < k()) {
-            heap.add(ScoreDoc(docId, scoreD))
+            heap.add(ScoreDoc(docId, scoreD.toFloat()))
             return true
         }
         val wi = worstIndex()
         val worst = heap[wi]
-        if (scoreD > worst.score || (scoreD == worst.score && docId < worst.docId)) {
-            heap[wi] = ScoreDoc(docId, scoreD)
+        if (scoreD.toFloat() > worst.score || (scoreD.toFloat() == worst.score && docId < worst.docId)) {
+            heap[wi] = ScoreDoc(docId, scoreD.toFloat())
             return true
         }
         return false
@@ -1380,7 +1506,7 @@ public class VectorSimilarityCollector(
 
     override fun collect(docId: Int, similarity: Float): Boolean {
         if (similarity >= resultSimilarity) {
-            scoreDocList.add(ScoreDoc(docId, similarity.toDouble()))
+            scoreDocList.add(ScoreDoc(docId, similarity))
         } else if (decay < 1f) {
             minCompetitiveSimilarity =
                 (similarity + (minCompetitiveSimilarity.toDouble() - similarity) * decay).toFloat()
@@ -1507,7 +1633,7 @@ public class DiversifyingNearestChildrenKnnCollector(
         val scoreD = similarity.toDouble()
         if (byParent.size >= k()) {
             val worst = worstEntry().value
-            if (scoreD < worst.score || (scoreD == worst.score && docId > worst.docId)) {
+            if (scoreD.toFloat() < worst.score || (scoreD.toFloat() == worst.score && docId > worst.docId)) {
                 return false
             }
         }
@@ -1516,7 +1642,7 @@ public class DiversifyingNearestChildrenKnnCollector(
         val existing = byParent[parentNode]
         if (existing != null) {
             if (existing.score.toFloat() < similarity) {
-                byParent[parentNode] = ScoreDoc(docId, scoreD)
+                byParent[parentNode] = ScoreDoc(docId, scoreD.toFloat())
                 return true
             }
             return false
@@ -1524,7 +1650,7 @@ public class DiversifyingNearestChildrenKnnCollector(
         if (byParent.size >= k()) {
             byParent.remove(worstEntry().key)
         }
-        byParent[parentNode] = ScoreDoc(docId, scoreD)
+        byParent[parentNode] = ScoreDoc(docId, scoreD.toFloat())
         return true
     }
 

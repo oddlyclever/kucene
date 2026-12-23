@@ -821,4 +821,9 @@ public class GreekAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [GreekAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = GreekStopWords
+    }
 }

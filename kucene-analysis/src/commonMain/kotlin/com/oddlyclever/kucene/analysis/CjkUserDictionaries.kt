@@ -68,6 +68,10 @@ public class JapaneseUserDictionary private constructor(
 
     override fun getMorphAttributes(): JapaneseUserMorphData = morphAtts
 
+    /** Returns the [TokenInfoFST] prefix-matching view backed by this dictionary. */
+    public fun getFST(): com.oddlyclever.kucene.analysis.ja.dict.TokenInfoFST =
+        com.oddlyclever.kucene.analysis.ja.dict.TokenInfoFST(this)
+
     /** Returns the segmentation descriptor (`[firstWordId, len1, len2, ...]`) for [phraseId]. */
     public fun lookupSegmentation(phraseId: Int): IntArray = segmentations[phraseId]
 
@@ -196,12 +200,9 @@ public class JapaneseUserDictionary private constructor(
 
 /**
  * Single sub-morpheme inside a decompounded [KoreanUserDictionary] noun entry, matching Apache
- * Lucene's `MorphData.Morpheme`.
+ * Lucene's `KoMorphData.Morpheme`.
  */
-public data class KoreanMorpheme(
-    public val posTag: KoreanPOS.Tag,
-    public val surfaceForm: String,
-)
+public typealias KoreanMorpheme = KoMorphData.Morpheme
 
 /**
  * Morphological metadata for entries registered in [KoreanUserDictionary], matching Apache
@@ -262,6 +263,10 @@ public class KoreanUserDictionary private constructor(
 
     override fun getMorphAttributes(): KoreanUserMorphData = morphAtts
 
+    /** Returns the [TokenInfoFST] prefix-matching view backed by this dictionary. */
+    public fun getFST(): com.oddlyclever.kucene.analysis.ko.dict.TokenInfoFST =
+        com.oddlyclever.kucene.analysis.ko.dict.TokenInfoFST(this)
+
     /** Returns the entry ID assigned to exact [surface] form, or `null` if absent. */
     public fun lookup(surface: String): Int? {
         var node = root
@@ -269,6 +274,25 @@ public class KoreanUserDictionary private constructor(
             node = node.children[ch] ?: return null
         }
         return if (node.wordId >= 0) node.wordId else null
+    }
+
+    /**
+     * Scans `chars[off until off + len]` for matching user dictionary entries starting at any
+     * offset, returning their word IDs matching Lucene's `ko.dict.UserDictionary.lookup`.
+     */
+    public fun lookup(chars: CharArray, off: Int, len: Int): List<Int> {
+        val result = ArrayList<Int>()
+        val end = off + len
+        for (startOffset in off until end) {
+            var node = root
+            for (i in startOffset until end) {
+                node = node.children[chars[i]] ?: break
+                if (node.wordId >= 0) {
+                    result.add(node.wordId)
+                }
+            }
+        }
+        return result
     }
 
     override fun matchPrefixes(

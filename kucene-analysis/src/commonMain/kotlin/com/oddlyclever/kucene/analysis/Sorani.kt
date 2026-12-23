@@ -188,4 +188,9 @@ public class SoraniAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [SoraniAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = SoraniStopWords
+    }
 }

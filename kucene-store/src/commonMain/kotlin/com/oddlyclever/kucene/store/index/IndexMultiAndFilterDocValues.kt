@@ -637,6 +637,8 @@ public object MultiDocValues {
             ctx.reader.sortedDocValues(field)?.let { it to ctx.docBase }
         }
         if (entries.isEmpty()) return null
+        // Segment ordinals map to global ones over the union of the segments' dictionaries, as Lucene's MultiDocValues does.
+        val map = OrdinalMap.build(entries.map { it.first })
         return object : SortedDocValues() {
             private var idx = 0
             private var cur = -1
@@ -656,7 +658,9 @@ public object MultiDocValues {
             override fun advance(target: Int): Int = slowAdvance(target)
             override fun advanceExact(target: Int): Boolean = advance(target) == target
             override fun cost(): Long = entries.sumOf { it.first.cost() }
-            override fun stringValue(): String = entries[idx].first.stringValue()
+            override fun ordValue(): Int = map.getGlobalOrds(idx)[entries[idx].first.ordValue()].toInt()
+            override fun lookupOrd(ord: Int): ByteArray = map.lookupGlobalOrd(ord.toLong())
+            override fun getValueCount(): Int = map.getValueCount().toInt()
         }
     }
 
@@ -701,6 +705,7 @@ public object MultiDocValues {
             ctx.reader.sortedSetDocValues(field)?.let { it to ctx.docBase }
         }
         if (entries.isEmpty()) return null
+        val map = OrdinalMap.buildForSets(entries.map { it.first })
         return object : SortedSetDocValues() {
             private var idx = 0
             private var cur = -1
@@ -720,7 +725,10 @@ public object MultiDocValues {
             override fun advance(target: Int): Int = slowAdvance(target)
             override fun advanceExact(target: Int): Boolean = advance(target) == target
             override fun cost(): Long = entries.sumOf { it.first.cost() }
-            override fun stringValues(): List<String> = entries[idx].first.stringValues()
+            override fun docValueCount(): Int = entries[idx].first.docValueCount()
+            override fun nextOrd(): Long = map.getGlobalOrds(idx)[entries[idx].first.nextOrd().toInt()]
+            override fun lookupOrd(ord: Long): ByteArray = map.lookupGlobalOrd(ord)
+            override fun getValueCount(): Long = map.getValueCount()
         }
     }
 }
@@ -834,7 +842,12 @@ public open class FilterSortedDocValues(
     override fun advance(target: Int): Int = inValues.advance(target)
     override fun cost(): Long = inValues.cost()
     override fun advanceExact(target: Int): Boolean = inValues.advanceExact(target)
-    override fun stringValue(): String = inValues.stringValue()
+    override fun ordValue(): Int = inValues.ordValue()
+    override fun lookupOrd(ord: Int): ByteArray = inValues.lookupOrd(ord)
+    override fun getValueCount(): Int = inValues.getValueCount()
+    override fun lookupTerm(key: ByteArray): Int = inValues.lookupTerm(key)
+    override fun termsEnum(): TermsEnum = inValues.termsEnum()
+    override fun intersect(automaton: com.oddlyclever.kucene.store.automaton.CompiledAutomaton): TermsEnum = inValues.intersect(automaton)
 }
 
 /**
@@ -851,6 +864,8 @@ public open class FilterSortedNumericDocValues(
     override fun cost(): Long = inValues.cost()
     override fun advanceExact(target: Int): Boolean = inValues.advanceExact(target)
     override fun longValues(): LongArray = inValues.longValues()
+    override fun docValueCount(): Int = inValues.docValueCount()
+    override fun nextValue(): Long = inValues.nextValue()
 }
 
 /**
@@ -866,5 +881,11 @@ public open class FilterSortedSetDocValues(
     override fun advance(target: Int): Int = inValues.advance(target)
     override fun cost(): Long = inValues.cost()
     override fun advanceExact(target: Int): Boolean = inValues.advanceExact(target)
-    override fun stringValues(): List<String> = inValues.stringValues()
+    override fun docValueCount(): Int = inValues.docValueCount()
+    override fun nextOrd(): Long = inValues.nextOrd()
+    override fun lookupOrd(ord: Long): ByteArray = inValues.lookupOrd(ord)
+    override fun getValueCount(): Long = inValues.getValueCount()
+    override fun lookupTerm(key: ByteArray): Long = inValues.lookupTerm(key)
+    override fun termsEnum(): TermsEnum = inValues.termsEnum()
+    override fun intersect(automaton: com.oddlyclever.kucene.store.automaton.CompiledAutomaton): TermsEnum = inValues.intersect(automaton)
 }

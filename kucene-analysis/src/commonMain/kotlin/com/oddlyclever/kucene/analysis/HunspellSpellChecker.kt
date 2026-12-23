@@ -106,7 +106,27 @@ public data class HunspellDictEntry(
     public val root: String,
     public val morphologicalData: String,
     public val flags: String = "",
-)
+) {
+    /**
+     * Returns all values tagged with [key] (for example `"po:"` or `"st:"`) in
+     * [morphologicalData], with the [key] prefix stripped, matching Apache Lucene's
+     * `DictEntry.getMorphologicalValues(String)`.
+     */
+    public fun getMorphologicalValues(key: String): List<String> {
+        if (morphologicalData.isBlank()) return emptyList()
+        val result = ArrayList<String>()
+        for (token in morphologicalData.trim().split(WHITESPACE_REGEX)) {
+            if (token.startsWith(key)) {
+                result.add(token.substring(key.length))
+            }
+        }
+        return result
+    }
+
+    private companion object {
+        private val WHITESPACE_REGEX = Regex("\\s+")
+    }
+}
 
 /**
  * Morphological decomposition of a non-compound word returned by [Hunspell.analyzeSimpleWord].
@@ -1023,24 +1043,56 @@ public class HunspellSuggester private constructor(
     private val dictionary: HunspellDictionary,
     private val fragmentChecker: HunspellFragmentChecker,
     private val proceedPastRep: Boolean,
+    private val suggestibleCache: com.oddlyclever.kucene.analysis.hunspell.SuggestibleEntryCache? = null,
+    private val customDictionarySuggester: com.oddlyclever.kucene.analysis.hunspell.DictionarySuggester? = null,
 ) {
     /** Creates a [HunspellSuggester] using [dictionary] and default suggestion options. */
     public constructor(dictionary: HunspellDictionary) : this(
         dictionary = dictionary,
         fragmentChecker = HunspellFragmentChecker.EVERYTHING_POSSIBLE,
         proceedPastRep = false,
+        suggestibleCache = null,
+        customDictionarySuggester = null,
     )
 
     /** Returns a copy using [checker] to filter impossible intermediate modification fragments. */
     public fun withFragmentChecker(checker: HunspellFragmentChecker): HunspellSuggester =
-        HunspellSuggester(dictionary, checker, proceedPastRep)
+        HunspellSuggester(dictionary, checker, proceedPastRep, suggestibleCache, customDictionarySuggester)
 
     /**
      * Returns a copy that continues exploring edit suggestions even after exact `REP` matches are
      * found.
      */
     public fun proceedPastRep(): HunspellSuggester =
-        HunspellSuggester(dictionary, fragmentChecker, proceedPastRep = true)
+        HunspellSuggester(dictionary, fragmentChecker, proceedPastRep = true, suggestibleCache, customDictionarySuggester)
+
+    /**
+     * Returns a copy configured with a pre-built [com.oddlyclever.kucene.analysis.hunspell.SuggestibleEntryCache]
+     * for faster enumeration-phase n-gram suggestions.
+     */
+    public fun withSuggestibleEntryCache(): HunspellSuggester =
+        HunspellSuggester(
+            dictionary = dictionary,
+            fragmentChecker = fragmentChecker,
+            proceedPastRep = proceedPastRep,
+            suggestibleCache = com.oddlyclever.kucene.analysis.hunspell.SuggestibleEntryCache.buildCache(dictionary),
+            customDictionarySuggester = customDictionarySuggester,
+        )
+
+    /**
+     * Returns a copy using a custom [dictionarySuggester] for enumeration-phase suggestions, matching
+     * Apache Lucene's `Suggester.withDictionarySuggester(DictionarySuggester)`.
+     */
+    public fun withDictionarySuggester(
+        dictionarySuggester: com.oddlyclever.kucene.analysis.hunspell.DictionarySuggester,
+    ): HunspellSuggester =
+        HunspellSuggester(
+            dictionary = dictionary,
+            fragmentChecker = fragmentChecker,
+            proceedPastRep = proceedPastRep,
+            suggestibleCache = suggestibleCache ?: com.oddlyclever.kucene.analysis.hunspell.SuggestibleEntryCache.buildCache(dictionary),
+            customDictionarySuggester = dictionarySuggester,
+        )
 
     /** Computes all suggestions for [word] without enforcing a time budget. */
     public fun suggestNoTimeout(
@@ -1139,11 +1191,17 @@ public class HunspellSuggester private constructor(
         ).suggest()
 
         if (!hasGoodSuggestions && dictionary.maxNGramSuggestions > 0) {
-            val generated = GeneratingSuggester(suggestionSpeller).suggest(
-                dictionary.toLowerCase(word),
-                wordCase,
-                suggestions,
-            )
+            val generated = if (customDictionarySuggester != null) {
+                val cache = suggestibleCache
+                    ?: com.oddlyclever.kucene.analysis.hunspell.SuggestibleEntryCache.buildCache(dictionary, checkCanceled)
+                customDictionarySuggester.suggest(suggestionSpeller, cache, dictionary.toLowerCase(word), wordCase)
+            } else {
+                GeneratingSuggester(suggestionSpeller).suggest(
+                    dictionary.toLowerCase(word),
+                    wordCase,
+                    suggestions,
+                )
+            }
             for (raw in generated) {
                 suggestions.add(Suggestion(raw, word, wordCase, suggestionSpeller))
             }

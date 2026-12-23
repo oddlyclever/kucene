@@ -557,12 +557,27 @@ public class Uax29StandardTokenizer(
  */
 public class UnicodeStandardAnalyzer(
     private val stopWords: Set<String> = emptySet(),
-    maxTokenLength: Int = Uax29StandardTokenizer.DEFAULT_MAX_TOKEN_LENGTH,
+    private var maxTokenLength: Int = Uax29StandardTokenizer.DEFAULT_MAX_TOKEN_LENGTH,
 ) : Analyzer {
-    private val chain: Analyzer = if (stopWords.isEmpty()) {
+    private var chain: Analyzer = buildChain()
+
+    private fun buildChain(): Analyzer = if (stopWords.isEmpty()) {
         AnalyzerChain(Uax29StandardTokenizer(maxTokenLength), LowerCaseFilter)
     } else {
         AnalyzerChain(Uax29StandardTokenizer(maxTokenLength), LowerCaseFilter, StopFilter(stopWords))
+    }
+
+    /** Returns the maximum allowed token length, matching Lucene's `StandardAnalyzer.getMaxTokenLength`. */
+    public fun getMaxTokenLength(): Int = maxTokenLength
+
+    /**
+     * Sets the maximum allowed token length (must be `> 0`), matching Lucene's
+     * `StandardAnalyzer.setMaxTokenLength`.
+     */
+    public fun setMaxTokenLength(length: Int) {
+        require(length > 0) { "maxTokenLength must be > 0 (got $length)" }
+        maxTokenLength = length
+        chain = buildChain()
     }
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)

@@ -3,8 +3,10 @@ package com.oddlyclever.kucene.vectors
 import com.oddlyclever.kucene.KnnCollector
 import com.oddlyclever.kucene.store.NumericUtils
 import com.oddlyclever.kucene.store.TernaryLongHeap
+import com.oddlyclever.kucene.store.hppc.IntArrayList
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.KnnVectorValues
 
 /**
  * Bounded min-heap storing primitive `Float` values (the smallest element sits at the top),
@@ -219,6 +221,23 @@ public interface RandomVectorScorer {
 
     /** Translates document-level [acceptDocs] to ordinal-level acceptance bits. */
     public fun getAcceptOrds(acceptDocs: Bits?): Bits? = acceptDocs
+
+    /**
+     * Base implementation of [RandomVectorScorer] and [HasKnnVectorValues] delegating ordinal
+     * bounds and doc translation to [values], matching Lucene 10.6's
+     * `RandomVectorScorer.AbstractRandomVectorScorer`.
+     */
+    public abstract class AbstractRandomVectorScorer(
+        private val values: KnnVectorValues,
+    ) : RandomVectorScorer, HasKnnVectorValues {
+        override fun maxOrd(): Int = values.size()
+
+        override fun ordToDoc(ord: Int): Int = values.ordToDoc(ord)
+
+        override fun getAcceptOrds(acceptDocs: Bits?): Bits? = values.getAcceptOrds(acceptDocs)
+
+        override fun values(): KnnVectorValues = values
+    }
 }
 
 /**
@@ -228,6 +247,23 @@ public interface RandomVectorScorer {
 public interface UpdateableRandomVectorScorer : RandomVectorScorer {
     /** Sets the active query vector to the vector stored at ordinal [node]. */
     public fun setScoringOrdinal(node: Int)
+
+    /**
+     * Base implementation of [UpdateableRandomVectorScorer] and [HasKnnVectorValues] delegating
+     * ordinal bounds and doc translation to [values], matching Lucene 10.6's
+     * `UpdateableRandomVectorScorer.AbstractUpdateableRandomVectorScorer`.
+     */
+    public abstract class AbstractUpdateableRandomVectorScorer(
+        private val values: KnnVectorValues,
+    ) : UpdateableRandomVectorScorer, HasKnnVectorValues {
+        override fun maxOrd(): Int = values.size()
+
+        override fun ordToDoc(ord: Int): Int = values.ordToDoc(ord)
+
+        override fun getAcceptOrds(acceptDocs: Bits?): Bits? = values.getAcceptOrds(acceptDocs)
+
+        override fun values(): KnnVectorValues = values
+    }
 }
 
 /**
@@ -514,6 +550,46 @@ public abstract class HnswGraph {
             nodes.copyInto(dest, destinationOffset = 0, startIndex = cur, endIndex = cur + n)
             cur += n
             return n
+        }
+    }
+
+    /** [NodesIterator] backed by a collection of node IDs, matching Lucene 10.6's `HnswGraph.CollectionNodesIterator`. */
+    public class CollectionNodesIterator private constructor(
+        private val iter: IntIterator,
+        size: Int,
+    ) : NodesIterator(size) {
+        /** Creates a [CollectionNodesIterator] over an HPPC [IntArrayList]. */
+        public constructor(nodes: IntArrayList) : this(
+            object : IntIterator() {
+                private val cursorIter = nodes.iterator()
+                override fun hasNext(): Boolean = cursorIter.hasNext()
+                override fun nextInt(): Int = cursorIter.next().value
+            },
+            nodes.elementsCount,
+        )
+
+        /** Creates a [CollectionNodesIterator] over a Kotlin [Collection] of node IDs. */
+        public constructor(nodes: Collection<Int>) : this(nodes.iterator().let { it ->
+            object : IntIterator() {
+                override fun hasNext(): Boolean = it.hasNext()
+                override fun nextInt(): Int = it.next()
+            }
+        }, nodes.size)
+
+        override fun hasNext(): Boolean = iter.hasNext()
+
+        override fun nextInt(): Int {
+            if (!hasNext()) throw NoSuchElementException()
+            return iter.nextInt()
+        }
+
+        override fun consume(dest: IntArray): Int {
+            if (!hasNext()) throw NoSuchElementException()
+            var destIndex = 0
+            while (hasNext() && destIndex < dest.size) {
+                dest[destIndex++] = nextInt()
+            }
+            return destIndex
         }
     }
 

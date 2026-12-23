@@ -3,12 +3,12 @@ package com.oddlyclever.kucene.suggest
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.StandardAnalyzer
 import com.oddlyclever.kucene.Token
-import com.oddlyclever.kucene.apache.fst.ByteSequenceOutputs
-import com.oddlyclever.kucene.apache.fst.BytesRef
-import com.oddlyclever.kucene.apache.fst.Fst
-import com.oddlyclever.kucene.apache.fst.FstCompiler
-import com.oddlyclever.kucene.apache.fst.InputType
-import com.oddlyclever.kucene.apache.fst.PositiveIntOutputs
+import com.oddlyclever.kucene.compat.lucene.fst.ByteSequenceOutputs
+import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
+import com.oddlyclever.kucene.compat.lucene.fst.Fst
+import com.oddlyclever.kucene.compat.lucene.fst.FstCompiler
+import com.oddlyclever.kucene.compat.lucene.fst.InputType
+import com.oddlyclever.kucene.compat.lucene.fst.PositiveIntOutputs
 import com.oddlyclever.kucene.store.DataInput
 import com.oddlyclever.kucene.store.DataOutput
 
@@ -303,6 +303,14 @@ public open class AnalyzingSuggester(
         maxAnalyzedPathsForOneInput = input.readVInt()
         hasPayloads = input.readByte() == 1.toByte()
         return true
+    }
+
+    /**
+     * Returns the weight associated with [key], or throws [UnsupportedOperationException] matching
+     * Apache Lucene's `AnalyzingSuggester.get`.
+     */
+    public open fun get(@Suppress("UNUSED_PARAMETER") key: CharSequence): Any? {
+        throw UnsupportedOperationException()
     }
 
     internal open fun isUnicodeAware(): Boolean = false

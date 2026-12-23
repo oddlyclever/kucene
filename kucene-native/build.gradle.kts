@@ -50,7 +50,7 @@ kotlin {
         commonMain {
             dependencies {
                 api(projects.kuceneStore)
-                api(projects.kuceneApache)
+                api(projects.kuceneCompatLucene)
                 api(projects.kuceneCore)
             }
         }

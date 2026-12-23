@@ -81,6 +81,9 @@ public object NumericUtils {
      * Encodes a big-endian two's-complement byte array [bigIntBytes] into fixed-width [bigIntSize]
      * sortable bytes at [result] + [offset] (matching Lucene's `bigIntToSortableBytes`).
      *
+     * Lucene's `BigInteger` convenience overloads are intentionally omitted in pure-Kotlin
+     * `commonMain` because `java.math.BigInteger` is JVM-only.
+     *
      * @throws IllegalArgumentException if [bigIntBytes] is empty or wider than [bigIntSize].
      */
     public fun bigIntBytesToSortableBytes(
@@ -162,6 +165,9 @@ public class VersionParseException(
 
 /**
  * Lucene release version descriptor matching `org.apache.lucene.util.Version` through `10.6.0`.
+ *
+ * Lucene's JVM-only `getPackageImplementationVersion()` (which reflects on JAR package metadata) is
+ * intentionally omitted in pure-Kotlin `commonMain`.
  */
 public class Version private constructor(
     public val major: Int,
@@ -422,7 +428,8 @@ public class LongsRef(
 
 /**
  * Slice (`offset` + `length`) over a `CharArray`, implementing `Comparable<CharsRef>` and
- * `CharSequence` to match Lucene's `org.apache.lucene.util.CharsRef`.
+ * `CharSequence` to match Lucene's `org.apache.lucene.util.CharsRef`. Kotlin's [get] compiles to
+ * `charAt(int)` on JVM.
  */
 public class CharsRef(
     public var chars: CharArray,

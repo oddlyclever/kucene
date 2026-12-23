@@ -162,6 +162,11 @@ public class GermanAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [GermanAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = GermanStopWords
+    }
 }
 
 /**
@@ -216,8 +221,39 @@ public class GermanMinimalStemFilter(
 public class GermanStemFilter(
     private val exclusions: Set<String> = emptySet(),
 ) : TokenFilter {
+    /**
+     * Pluggable stemmer strategy used by [GermanStemFilter], matching Apache Lucene's
+     * `org.apache.lucene.analysis.de.GermanStemmer`.
+     */
+    public open class GermanStemmer {
+        /** Returns the stemmed form of German [term]. */
+        public open fun stem(term: String): String = defaultStem(term)
+
+        internal companion object {
+            fun defaultStem(term: String): String = defaultInstance.stemCaumanns(term)
+            private val defaultInstance = GermanStemFilter()
+        }
+    }
+
+    private var customStemmer: ((String) -> String)? = null
+
+    /** Replaces the active stemmer with [stemmer], matching Lucene's `GermanStemFilter.setStemmer`. */
+    public fun setStemmer(stemmer: GermanStemmer) {
+        customStemmer = stemmer::stem
+    }
+
+    /** Replaces the active stemmer function with [stemmer]. */
+    public fun setStemmer(stemmer: (String) -> String) {
+        customStemmer = stemmer
+    }
+
     override fun filter(tokens: List<Token>): List<Token> = tokens.map { token ->
-        if (token.term in exclusions) token else token.copy(term = stemCaumanns(token.term))
+        if (token.term in exclusions) {
+            token
+        } else {
+            val stemmed = customStemmer?.invoke(token.term) ?: stemCaumanns(token.term)
+            token.copy(term = stemmed)
+        }
     }
 
     internal fun stemCaumanns(termInput: String): String {

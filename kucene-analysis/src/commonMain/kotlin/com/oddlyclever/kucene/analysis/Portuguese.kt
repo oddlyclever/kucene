@@ -170,6 +170,11 @@ public class PortugueseAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [PortugueseAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = PortugueseStopWords
+    }
 }
 
 /**

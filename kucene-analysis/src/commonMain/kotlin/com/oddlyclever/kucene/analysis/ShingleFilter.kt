@@ -8,17 +8,66 @@ import com.oddlyclever.kucene.Token
  * offsets, matching Apache Lucene's `ShingleFilter`.
  */
 public class ShingleFilter(
-    private val minShingleSize: Int = DEFAULT_MIN_SHINGLE_SIZE,
-    private val maxShingleSize: Int = DEFAULT_MAX_SHINGLE_SIZE,
-    private val outputUnigrams: Boolean = true,
-    private val outputUnigramsIfNoShingles: Boolean = false,
-    private val tokenSeparator: String = DEFAULT_TOKEN_SEPARATOR,
-    private val fillerToken: String = DEFAULT_FILLER_TOKEN,
+    private var minShingleSize: Int = DEFAULT_MIN_SHINGLE_SIZE,
+    private var maxShingleSize: Int = DEFAULT_MAX_SHINGLE_SIZE,
+    private var outputUnigrams: Boolean = true,
+    private var outputUnigramsIfNoShingles: Boolean = false,
+    private var tokenSeparator: String = DEFAULT_TOKEN_SEPARATOR,
+    private var fillerToken: String = DEFAULT_FILLER_TOKEN,
 ) : TokenFilter {
+    private var tokenType: String = DEFAULT_TOKEN_TYPE
+
     init {
         require(maxShingleSize >= 2) { "Max shingle size must be >= 2" }
         require(minShingleSize >= 2) { "Min shingle size must be >= 2" }
         require(minShingleSize <= maxShingleSize) { "Min shingle size must be <= max shingle size" }
+    }
+
+    /**
+     * Sets the token type string associated with emitted shingles, matching Lucene's
+     * `ShingleFilter.setTokenType`.
+     */
+    public fun setTokenType(tokenType: String) {
+        this.tokenType = tokenType
+    }
+
+    /** Returns the configured shingle token type string. */
+    public fun getTokenType(): String = tokenType
+
+    /** Sets whether input unigrams are emitted alongside shingles, matching Lucene's `ShingleFilter.setOutputUnigrams`. */
+    public fun setOutputUnigrams(outputUnigrams: Boolean) {
+        this.outputUnigrams = outputUnigrams
+    }
+
+    /** Sets whether unigrams are emitted when no shingles can be formed, matching Lucene's `ShingleFilter.setOutputUnigramsIfNoShingles`. */
+    public fun setOutputUnigramsIfNoShingles(outputUnigramsIfNoShingles: Boolean) {
+        this.outputUnigramsIfNoShingles = outputUnigramsIfNoShingles
+    }
+
+    /** Sets the maximum shingle size (must be `>= 2`), matching Lucene's `ShingleFilter.setMaxShingleSize`. */
+    public fun setMaxShingleSize(maxShingleSize: Int) {
+        require(maxShingleSize >= 2) { "Max shingle size must be >= 2" }
+        this.maxShingleSize = maxShingleSize
+    }
+
+    /**
+     * Sets the minimum shingle size (must be `>= 2` and `<= maxShingleSize`), matching Lucene's
+     * `ShingleFilter.setMinShingleSize`.
+     */
+    public fun setMinShingleSize(minShingleSize: Int) {
+        require(minShingleSize >= 2) { "Min shingle size must be >= 2" }
+        require(minShingleSize <= maxShingleSize) { "Min shingle size must be <= max shingle size" }
+        this.minShingleSize = minShingleSize
+    }
+
+    /** Sets the separator string placed between tokens in shingles (`null` becomes `""`), matching Lucene's `ShingleFilter.setTokenSeparator`. */
+    public fun setTokenSeparator(tokenSeparator: String?) {
+        this.tokenSeparator = tokenSeparator ?: ""
+    }
+
+    /** Sets the filler string inserted across position gaps (`null` becomes `""`), matching Lucene's `ShingleFilter.setFillerToken`. */
+    public fun setFillerToken(fillerToken: String?) {
+        this.fillerToken = fillerToken ?: ""
     }
 
     private class WindowToken(
@@ -208,5 +257,8 @@ public class ShingleFilter(
 
         /** Default separator inserted between terms in a shingle. */
         public const val DEFAULT_TOKEN_SEPARATOR: String = " "
+
+        /** Default token type string for emitted shingles (`"shingle"`). */
+        public const val DEFAULT_TOKEN_TYPE: String = "shingle"
     }
 }

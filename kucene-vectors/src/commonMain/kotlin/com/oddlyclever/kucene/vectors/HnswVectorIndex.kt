@@ -168,7 +168,7 @@ public class HnswVectorIndex(
         val scoreDocs = candidates
             .sortedWith(compareByDescending<Candidate> { it.score }.thenBy { nodes[it.nodeIndex].docId })
             .take(topK)
-            .map { ScoreDoc(docId = nodes[it.nodeIndex].docId, score = it.score.toDouble()) }
+            .map { ScoreDoc(docId = nodes[it.nodeIndex].docId, score = it.score) }
 
         return TopDocs(totalHits = scoreDocs.size, scoreDocs = scoreDocs)
     }
@@ -439,7 +439,7 @@ public fun fuseReciprocalRank(
     val ranked = scores.entries
         .sortedWith(compareByDescending<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
         .take(topN)
-        .map { ScoreDoc(docId = it.key, score = it.value) }
+        .map { ScoreDoc(docId = it.key, score = it.value.toFloat()) }
 
     return TopDocs(totalHits = scores.size, scoreDocs = ranked)
 }

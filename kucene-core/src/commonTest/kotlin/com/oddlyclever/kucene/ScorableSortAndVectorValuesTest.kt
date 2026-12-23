@@ -174,7 +174,7 @@ class ScorableSortAndVectorValuesTest {
         val reader = object : IndexReader() {
             private val leavesList = listOf(LeafReaderContext(leaf, 0, 0))
             override fun leaves(): List<LeafReaderContext> = leavesList
-            override fun close() {}
+            override fun doClose() {}
         }
         val ctx = reader.leaves().single()
 
@@ -197,7 +197,7 @@ class ScorableSortAndVectorValuesTest {
         assertFalse(DoubleValuesSource.similarityToQueryVector(ctx, byteArrayOf(1, 1), "missing").advanceExact(0))
 
         val searcher = IndexSearcher(reader)
-        val fqHits = searcher.search(FunctionQuery(fSrc), 10).scoreDocs.associate { it.docId to it.score }
+        val fqHits = searcher.search(FunctionQuery(fSrc), 10).scoreDocs.associate { it.docId to it.score.toDouble() }
         assertTrue(abs(1.0 - fqHits.getValue(0)) < 1e-6)
         assertEquals(0.0, fqHits[1])
         assertTrue(abs(0.5 - fqHits.getValue(2)) < 1e-6)
@@ -205,7 +205,7 @@ class ScorableSortAndVectorValuesTest {
         val bHits = searcher.search(
             FunctionQuery(DoubleValuesSource.similarityToQueryVector(byteArrayOf(3, 4), "bv")),
             10,
-        ).scoreDocs.associate { it.docId to it.score }
+        ).scoreDocs.associate { it.docId to it.score.toDouble() }
         assertEquals(0.0, bHits[0])
         assertTrue(bHits.getValue(1) > 0.5)
     }

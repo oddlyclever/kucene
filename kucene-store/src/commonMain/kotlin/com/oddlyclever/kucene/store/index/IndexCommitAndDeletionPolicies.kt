@@ -1,5 +1,6 @@
 package com.oddlyclever.kucene.store.index
 
+import com.oddlyclever.kucene.store.CorruptIndexException
 import com.oddlyclever.kucene.store.Directory
 import com.oddlyclever.kucene.store.InfoStream
 import kotlin.jvm.JvmOverloads
@@ -231,12 +232,16 @@ public open class SnapshotDeletionPolicy(
                 indexCommits[gen] = ic
             }
         }
-        lastCommit = commits.lastOrNull()
+        if (commits.isNotEmpty()) lastCommit = commits.last()
     }
 
-    /** Pins and returns the most recent [IndexCommit], throwing if no commit exists yet. */
+    /**
+     * Pins and returns the most recent [IndexCommit].
+     *
+     * @throws IllegalStateException if no writer has initialised this policy, or the index has no commit yet.
+     */
     public open fun snapshot(): IndexCommit {
-        check(initCalled) { "this instance is not being used by IndexWriter; call setIndexDeletionPolicy first" }
+        check(initCalled) { NOT_USED_BY_WRITER }
         val commit = lastCommit ?: throw IllegalStateException("No index commit to snapshot")
         incRef(commit)
         return commit
@@ -247,8 +252,14 @@ public open class SnapshotDeletionPolicy(
         releaseGen(commit.getGeneration())
     }
 
-    /** Decrements the pin count for [gen] and deletes the commit if the primary marked it deleted. */
+    /**
+     * Decrements the pin count for [gen]; once it reaches zero the commit can be deleted at the next commit.
+     *
+     * @throws IllegalStateException if no writer has initialised this policy.
+     * @throws IllegalArgumentException if [gen] is not snapshotted.
+     */
     protected fun releaseGen(gen: Long) {
+        check(initCalled) { NOT_USED_BY_WRITER }
         val count = refCounts[gen]
             ?: throw IllegalArgumentException("commit gen=$gen is not currently snapshotted")
         if (count <= 1) {
@@ -262,9 +273,9 @@ public open class SnapshotDeletionPolicy(
     /** Increments snapshot pin count for [ic]. */
     protected fun incRef(ic: IndexCommit) {
         val gen = ic.getGeneration()
-        val prev = refCounts[gen] ?: 0
-        refCounts[gen] = prev + 1
-        indexCommits[gen] = ic
+        val prev = refCounts[gen]
+        if (prev == null) indexCommits[gen] = lastCommit ?: ic
+        refCounts[gen] = (prev ?: 0) + 1
     }
 
     /** Returns all currently snapshotted [IndexCommit] instances. */
@@ -275,6 +286,10 @@ public open class SnapshotDeletionPolicy(
 
     /** Returns the pinned [IndexCommit] for [gen], or `null` if not currently snapshotted. */
     public fun getIndexCommit(gen: Long): IndexCommit? = indexCommits[gen]
+
+    private companion object {
+        const val NOT_USED_BY_WRITER: String = "this instance is not being used by IndexWriter; be sure to use the instance returned from writer.getConfig().getIndexDeletionPolicy()"
+    }
 
     private fun wrapCommits(commits: List<IndexCommit>): List<IndexCommit> =
         commits.map { SnapshotCommitPoint(it) }
@@ -302,7 +317,13 @@ public open class SnapshotDeletionPolicy(
 /**
  * [SnapshotDeletionPolicy] persisting active snapshot generation pins into [SNAPSHOTS_PREFIX]`N`
  * files inside [dir], matching Apache Lucene's
- * `org.apache.lucene.index.PersistentSnapshotDeletionPolicy`.
+ * `org.apache.lucene.index.PersistentSnapshotDeletionPolicy`, file format included: a codec header
+ * (`snapshots`, version 0), the number of pinned generations, then each generation and its count.
+ *
+ * [createFresh] deletes any saved snapshots first, as Lucene's `OpenMode.CREATE`; otherwise the newest
+ * readable `snapshots_N` file is loaded and older ones are deleted, as `OpenMode.CREATE_OR_APPEND`.
+ *
+ * @throws CorruptIndexException if no saved snapshots file can be read.
  */
 public open class PersistentSnapshotDeletionPolicy @JvmOverloads constructor(
     primary: IndexDeletionPolicy,
@@ -312,38 +333,51 @@ public open class PersistentSnapshotDeletionPolicy @JvmOverloads constructor(
     private var nextWriteGen: Long = 0L
 
     init {
-        if (!createFresh) {
-            loadPriorSnapshots()
-        } else {
+        if (createFresh) {
             for (name in dir.listAll()) {
-                if (name.startsWith(SNAPSHOTS_PREFIX)) {
-                    dir.deleteFile(name)
-                }
+                if (name.startsWith(SNAPSHOTS_PREFIX)) dir.deleteFile(name)
             }
         }
+        loadPriorSnapshots()
     }
 
     /** Returns the most recently persisted `snapshots_N` file name, or `null` if none saved. */
     public fun getLastSaveFile(): String? =
         if (nextWriteGen == 0L) null else "$SNAPSHOTS_PREFIX${nextWriteGen - 1L}"
 
+    /** Snapshots the last commit and persists the pins before returning, as Lucene does. */
     override fun snapshot(): IndexCommit {
         val ic = super.snapshot()
         var success = false
         try {
             persist()
             success = true
-            return ic
         } finally {
             if (!success) {
-                super.release(ic)
+                try {
+                    super.release(ic)
+                } catch (_: Exception) {
+                }
             }
         }
+        return ic
     }
 
+    /** Releases [commit] and persists the pins before returning. */
     override fun release(commit: IndexCommit) {
         super.release(commit)
-        persist()
+        var success = false
+        try {
+            persist()
+            success = true
+        } finally {
+            if (!success) {
+                try {
+                    incRef(commit)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     /** Releases a persisted snapshot identified purely by commit generation [gen]. */
@@ -354,51 +388,100 @@ public open class PersistentSnapshotDeletionPolicy @JvmOverloads constructor(
 
     private fun persist() {
         val fileName = "$SNAPSHOTS_PREFIX$nextWriteGen"
-        dir.createOutput(fileName).use { out ->
-            out.writeVInt(refCounts.size)
-            for ((gen, count) in refCounts) {
-                out.writeVLong(gen)
-                out.writeVInt(count)
+        var success = false
+        try {
+            dir.createOutput(fileName).use { out ->
+                out.writeBEInt(CODEC_MAGIC)
+                out.writeString(CODEC_NAME)
+                out.writeBEInt(VERSION_CURRENT)
+                out.writeVInt(refCounts.size)
+                for ((gen, count) in refCounts) {
+                    out.writeVLong(gen)
+                    out.writeVInt(count)
+                }
+            }
+            success = true
+        } finally {
+            if (!success) {
+                try {
+                    dir.deleteFile(fileName)
+                } catch (_: Exception) {
+                }
             }
         }
+        dir.sync(listOf(fileName))
         if (nextWriteGen > 0L) {
-            val prevFile = "$SNAPSHOTS_PREFIX${nextWriteGen - 1L}"
             try {
-                dir.deleteFile(prevFile)
-            } catch (_: Throwable) {
+                dir.deleteFile("$SNAPSHOTS_PREFIX${nextWriteGen - 1L}")
+            } catch (_: Exception) {
             }
         }
         nextWriteGen++
     }
 
     private fun loadPriorSnapshots() {
-        var maxGen = -1L
-        var bestFile: String? = null
+        var genLoaded = -1L
+        var failure: Exception? = null
+        val snapshotFiles = ArrayList<String>()
         for (file in dir.listAll()) {
-            if (file.startsWith(SNAPSHOTS_PREFIX)) {
-                val gen = file.substring(SNAPSHOTS_PREFIX.length).toLongOrNull() ?: continue
-                if (gen > maxGen) {
-                    maxGen = gen
-                    bestFile = file
+            if (!file.startsWith(SNAPSHOTS_PREFIX)) continue
+            val gen = file.substring(SNAPSHOTS_PREFIX.length).toLong()
+            if (genLoaded != -1L && gen <= genLoaded) continue
+            snapshotFiles += file
+            val loaded = HashMap<Long, Int>()
+            try {
+                dir.openInput(file).use { input ->
+                    val magic = input.readBEInt()
+                    if (magic != CODEC_MAGIC) {
+                        throw CorruptIndexException("codec header mismatch: actual header=$magic vs expected header=$CODEC_MAGIC", input)
+                    }
+                    val codec = input.readString()
+                    if (codec != CODEC_NAME) {
+                        throw CorruptIndexException("codec mismatch: actual codec=$codec vs expected codec=$CODEC_NAME", input)
+                    }
+                    val version = input.readBEInt()
+                    if (version != VERSION_START) {
+                        throw CorruptIndexException("unsupported snapshots version $version", input)
+                    }
+                    val count = input.readVInt()
+                    repeat(count) {
+                        val commitGen = input.readVLong()
+                        loaded[commitGen] = input.readVInt()
+                    }
                 }
+            } catch (e: Exception) {
+                if (failure == null) failure = e
             }
+            genLoaded = gen
+            refCounts.clear()
+            refCounts.putAll(loaded)
         }
-        if (bestFile != null) {
-            dir.openInput(bestFile).use { input ->
-                val count = input.readVInt()
-                for (i in 0 until count) {
-                    val gen = input.readVLong()
-                    val rc = input.readVInt()
-                    refCounts[gen] = rc
+        if (genLoaded == -1L) {
+            failure?.let { throw it }
+        } else {
+            if (snapshotFiles.size > 1) {
+                val current = "$SNAPSHOTS_PREFIX$genLoaded"
+                for (file in snapshotFiles) {
+                    if (file != current) {
+                        try {
+                            dir.deleteFile(file)
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
             }
-            nextWriteGen = maxGen + 1L
+            nextWriteGen = genLoaded + 1L
         }
     }
 
     public companion object {
         /** Filename prefix for persisted snapshot pin files (`"snapshots_"`). */
         public const val SNAPSHOTS_PREFIX: String = "snapshots_"
+
+        private const val CODEC_NAME = "snapshots"
+        private const val CODEC_MAGIC = 0x3fd76c17
+        private const val VERSION_START = 0
+        private const val VERSION_CURRENT = VERSION_START
     }
 }
 

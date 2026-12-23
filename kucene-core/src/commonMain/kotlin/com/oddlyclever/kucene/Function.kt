@@ -25,6 +25,21 @@ public abstract class DoubleValues {
     public abstract fun advanceExact(doc: Int): Boolean
 
     public companion object {
+        /**
+         * [values], reporting [missingValue] for documents it has no value for, like Lucene's
+         * `DoubleValues.withDefault`.
+         */
+        public fun withDefault(values: DoubleValues, missingValue: Double): DoubleValues = object : DoubleValues() {
+            private var hasValue = false
+
+            override fun doubleValue(): Double = if (hasValue) values.doubleValue() else missingValue
+
+            override fun advanceExact(doc: Int): Boolean {
+                hasValue = values.advanceExact(doc)
+                return true
+            }
+        }
+
         /** Empty [DoubleValues] instance with no values for any document. */
         public val EMPTY: DoubleValues = object : DoubleValues() {
             override fun doubleValue(): Double {
@@ -349,6 +364,48 @@ public class FullPrecisionFloat16VectorSimilarityValuesSource(
  * [FunctionRangeQuery].
  */
 public sealed class DoubleValuesSource {
+    /** A sort by this source's values, like Lucene's `DoubleValuesSource.getSortField`. */
+    public fun getSortField(reverse: Boolean): SortField = SortField.Values(this, reverse)
+
+    /** Returns a rewritten [DoubleValuesSource] specialized for [searcher], matching Lucene's `DoubleValuesSource.rewrite`. */
+    public open fun rewrite(searcher: IndexSearcher): DoubleValuesSource = this
+
+    /** Converts this source to a [LongValuesSource] by truncating double values to `Long`, matching Lucene's `DoubleValuesSource.toLongValuesSource`. */
+    public fun toLongValuesSource(): LongValuesSource =
+        LongValuesSource.FromDoubleValuesSource(this, sortable = false)
+
+    /** Converts this source to a [LongValuesSource] via sortable long bit encoding, matching Lucene's `DoubleValuesSource.toSortableLongDoubleValuesSource`. */
+    public fun toSortableLongDoubleValuesSource(): LongValuesSource =
+        LongValuesSource.FromDoubleValuesSource(this, sortable = true)
+
+    /** Explains this source's value for local [docId] in [ctx], matching Lucene's `DoubleValuesSource.explain`. */
+    public fun explain(ctx: LeafReaderContext, docId: Int, scoreExplanation: Explanation): Explanation {
+        val evaluator = FunctionEvaluator(listOf(ctx), BM25Similarity()) { emptyMap() }
+        val globalDoc = ctx.docBase + docId
+        val vals = evaluator.values(
+            source = this,
+            docs = listOf(globalDoc),
+            scores = mapOf(globalDoc to scoreExplanation.value),
+        )
+        val v = vals[globalDoc]
+        return if (v != null) Explanation.match(v, toString()) else Explanation.noMatch(toString())
+    }
+
+    /** Custom decoded numeric doc-values field source created via [fromField]. */
+    public class DecodedField(
+        public val field: String,
+        public val decoder: (Long) -> Double,
+    ) : DoubleValuesSource() {
+        override fun toString(): String = "field($field)"
+    }
+
+    /** Wraps a [LongValuesSource] as a [DoubleValuesSource], created by [LongValuesSource.toDoubleValuesSource]. */
+    public data class FromLongValuesSource(
+        public val source: LongValuesSource,
+    ) : DoubleValuesSource() {
+        override fun toString(): String = "double($source)"
+    }
+
     /** How a numeric doc-values field's 64-bit value is turned into a double. */
     public enum class FieldDecoding {
         /** The value is a long (or int): converted with `toDouble()`. */
@@ -942,6 +999,17 @@ public sealed class DoubleValuesSource {
 
         /** Document frequency in [queryField] for the term stored in sorted doc-values [field], matching `JoinDocFreqValueSource`. */
         public fun joinDocFreq(field: String, queryField: String): DoubleValuesSource = JoinDocFreq(field, queryField)
+
+        /** Creates a [DoubleValuesSource] wrapping a numeric doc-values [field] with custom [decoder], matching Lucene's `DoubleValuesSource.fromField`. */
+        public fun fromField(field: String, decoder: (Long) -> Double): DoubleValuesSource =
+            DecodedField(field, decoder)
+
+        /** Creates a [DoubleValues] exposing [scorer]'s current score, matching Lucene's `DoubleValuesSource.fromScorer`. */
+        public fun fromScorer(scorer: Scorable): DoubleValues = object : DoubleValues() {
+            override fun doubleValue(): Double = scorer.score().toDouble()
+
+            override fun advanceExact(doc: Int): Boolean = true
+        }
     }
 }
 
@@ -968,6 +1036,7 @@ internal fun DoubleValuesSource.needsScores(): Boolean = when (this) {
     is DoubleValuesSource.Def -> sources.any { it.needsScores() }
     is DoubleValuesSource.If -> condition.needsScores() || trueSource.needsScores() || falseSource.needsScores()
     is DoubleValuesSource.ExpressionValues -> sources.any { it.needsScores() }
+    is DoubleValuesSource.FromLongValuesSource -> source.needsScores()
     else -> false
 }
 
@@ -978,6 +1047,12 @@ internal fun DoubleValuesSource.needsScores(): Boolean = when (this) {
 public data class FunctionQuery(public val source: DoubleValuesSource) : Query {
     /** Creates a [FunctionQuery] backed by [source]. */
     public constructor(source: ValueSource) : this(source.asDoubleValuesSource())
+
+    /** The values source scored, as Lucene's `FunctionQuery.getValueSource`. */
+    public fun getValueSource(): DoubleValuesSource = source
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost) { searcher.functionValues.functionQueryLeaf(this, boost, it) }
 }
 
 /**
@@ -995,6 +1070,14 @@ public data class FunctionScoreQuery(public val query: Query, public val source:
         public fun boostByQuery(query: Query, boostMatch: Query, boostValue: Float): FunctionScoreQuery =
             FunctionScoreQuery(query, DoubleValuesSource.MultiplicativeBoost(DoubleValuesSource.QueryBoost(boostMatch, boostValue)))
     }
+
+    /** The query whose matches are rescored, like Lucene's `FunctionScoreQuery.getWrappedQuery`. */
+    public fun getWrappedQuery(): Query = query
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val inner = searcher.createWeight(query, ScoreMode.COMPLETE, 1f)
+        return boostedLeafWeight(searcher, this, boost) { searcher.functionValues.functionScoresLeaf(this, boost, it, inner) }
+    }
 }
 
 /**
@@ -1003,6 +1086,9 @@ public data class FunctionScoreQuery(public val query: Query, public val source:
  */
 public class FunctionMatchQuery(public val source: DoubleValuesSource, public val filter: (Double) -> Boolean) : Query {
     override fun toString(): String = "FunctionMatchQuery($source)"
+
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { searcher.functionValues.functionMatchLeaf(this, it) }
 }
 
 /**
@@ -1020,6 +1106,9 @@ public data class FunctionRangeQuery(
     public val includeLower: Boolean = true,
     public val includeUpper: Boolean = true,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost) { searcher.functionValues.functionRangeLeaf(this, boost, it) }
+
     /** Creates a [FunctionRangeQuery] backed by [source]. */
     public constructor(
         source: ValueSource,
@@ -1339,6 +1428,70 @@ internal class FunctionEvaluator(
             }
             val v = total.toDouble()
             docs.associateWith { v }
+        }
+        is DoubleValuesSource.DecodedField -> decodedFieldValues(source, docs, defaultMissingZero)
+        is DoubleValuesSource.FromLongValuesSource -> fromLongSourceValues(source.source, docs, scores, defaultMissingZero)
+    }
+
+    private fun decodedFieldValues(
+        source: DoubleValuesSource.DecodedField,
+        docs: List<Int>,
+        defaultMissingZero: Boolean,
+    ): Map<Int, Double> {
+        val result = HashMap<Int, Double>()
+        var i = 0
+        for (ctx in leaves) {
+            val end = ctx.docBase + ctx.reader.maxDoc
+            while (i < docs.size && docs[i] < ctx.docBase) i++
+            val dv = ctx.reader.numericDocValues(source.field)
+            while (i < docs.size && docs[i] < end) {
+                val doc = docs[i++]
+                if (dv != null && dv.advanceExact(doc - ctx.docBase)) {
+                    result[doc] = source.decoder(dv.longValue())
+                } else if (defaultMissingZero) {
+                    result[doc] = 0.0
+                }
+            }
+        }
+        return result
+    }
+
+    private fun fromLongSourceValues(
+        source: LongValuesSource,
+        docs: List<Int>,
+        scores: Map<Int, Double>?,
+        defaultMissingZero: Boolean,
+    ): Map<Int, Double> = when (source) {
+        is LongValuesSource.Constant -> docs.associateWith { source.value.toDouble() }
+        is LongValuesSource.Field -> {
+            val result = HashMap<Int, Double>()
+            var i = 0
+            for (ctx in leaves) {
+                val end = ctx.docBase + ctx.reader.maxDoc
+                while (i < docs.size && docs[i] < ctx.docBase) i++
+                val dv = ctx.reader.numericDocValues(source.field)
+                while (i < docs.size && docs[i] < end) {
+                    val doc = docs[i++]
+                    if (dv != null && dv.advanceExact(doc - ctx.docBase)) {
+                        result[doc] = dv.longValue().toDouble()
+                    } else if (defaultMissingZero) {
+                        result[doc] = 0.0
+                    }
+                }
+            }
+            result
+        }
+        is LongValuesSource.SumTotalTermFreq -> {
+            val sumTtf = fieldSumTotalTermFreq(source.field).toDouble()
+            docs.associateWith { sumTtf }
+        }
+        is LongValuesSource.FromValueSource -> fromValueSourceValues(source.valueSource, docs, defaultMissingZero)
+        is LongValuesSource.FromDoubleValuesSource -> {
+            val vals = values(source.source, docs, scores, defaultMissingZero)
+            vals.mapValues { (_, v) ->
+                if (source.sortable) com.oddlyclever.kucene.store.NumericUtils.doubleToSortableLong(v).toDouble()
+                else v.toLong().toDouble()
+            }
         }
     }
 
@@ -1781,6 +1934,60 @@ internal class FunctionEvaluator(
             }
         }
         return result
+    }
+
+    /** Every global doc id of [ctx]'s segment, ascending. */
+    private fun segmentDocIds(ctx: LeafReaderContext): List<Int> = (ctx.docBase until ctx.docBase + ctx.reader.maxDoc).toList()
+
+    /** [FunctionQuery] scores for one segment, keyed by segment-local doc id; see [functionQuery]. */
+    fun functionQueryLeaf(query: FunctionQuery, boost: Float, ctx: LeafReaderContext): Map<Int, Float> {
+        val docs = segmentDocIds(ctx)
+        if (docs.isEmpty()) return emptyMap()
+        val evaluated = values(query.source, docs, null, defaultMissingZero = true)
+        val out = HashMap<Int, Float>(docs.size * 2)
+        for (doc in docs) {
+            val f = evaluated[doc]?.let { f32(it) } ?: 0.0f
+            out[doc - ctx.docBase] = if (f >= 0.0f) f32(boost * f) else 0.0f
+        }
+        return out
+    }
+
+    /** [FunctionScoreQuery] scores for one segment over [inner]'s matches and scores there; see [functionScores]. */
+    fun functionScoresLeaf(query: FunctionScoreQuery, boost: Float, ctx: LeafReaderContext, inner: Weight): Map<Int, Float> {
+        val scorer = inner.scorer(ctx) ?: return emptyMap()
+        val innerScores = LinkedHashMap<Int, Double>()
+        val it = scorer.iterator()
+        val twoPhase = scorer.twoPhaseIterator()
+        while (true) {
+            val d = it.nextDoc()
+            if (d == com.oddlyclever.kucene.store.index.DocIdSetIterator.NO_MORE_DOCS) break
+            if (twoPhase == null || twoPhase.matches()) innerScores[ctx.docBase + d] = scorer.score().toDouble()
+        }
+        if (innerScores.isEmpty()) return emptyMap()
+        val values = values(query.source, innerScores.keys.toList(), innerScores)
+        val out = HashMap<Int, Float>(innerScores.size * 2)
+        for (doc in innerScores.keys) {
+            val v = values[doc]
+            out[doc - ctx.docBase] = if (v != null && v >= 0) (v * boost).toFloat() else 0.0f
+        }
+        return out
+    }
+
+    /** [FunctionMatchQuery] matches for one segment, as segment-local doc ids. */
+    fun functionMatchLeaf(query: FunctionMatchQuery, ctx: LeafReaderContext): Sequence<Int> =
+        values(query.source, segmentDocIds(ctx), null).filterValues { query.filter(it) }.keys.map { it - ctx.docBase }.asSequence()
+
+    /** [FunctionRangeQuery] scores for one segment, keyed by segment-local doc id; see [functionRange]. */
+    fun functionRangeLeaf(query: FunctionRangeQuery, boost: Float, ctx: LeafReaderContext): Map<Int, Float> {
+        val lower = query.lowerVal ?: Double.NEGATIVE_INFINITY
+        val upper = query.upperVal ?: Double.POSITIVE_INFINITY
+        val out = HashMap<Int, Float>()
+        for ((doc, value) in values(query.source, segmentDocIds(ctx), null)) {
+            val passLower = if (query.includeLower) value >= lower else value > lower
+            val passUpper = if (query.includeUpper) value <= upper else value < upper
+            if (passLower && passUpper) out[doc - ctx.docBase] = if (boost == 1f) value.toFloat() else (value.toFloat().toDouble() * boost).toFloat()
+        }
+        return out
     }
 
     private fun liveDocIds(): List<Int> {

@@ -6,12 +6,12 @@ description: >-
   polygon (including very large polygons), or along a path or route, with
   accurate math on a sphere or the WGS84 ellipsoid, and sort results by
   distance. Use instead of hand-rolling great-circle (haversine) distance or
-  point-in-polygon tests over latitude and longitude. Ports Apache Lucene's
+  point-in-polygon tests over latitude and longitude. Ports Apache Lucene®'s
   spatial3d (Geo3D) module: Geo3DPoint, Geo3DDocValuesField, PlanetModel and
   the GeoShape family.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -43,7 +43,7 @@ val inPolygon: Query = Geo3DPoint.newPolygonQuery("location", PlanetModel.WGS84,
 
 ## What moved, and what it used to be called
 
-This is the first release. Packages are `com.oddlyclever.kucene.spatial3d` and `com.oddlyclever.kucene.spatial3d.geom`, not `org.apache.lucene.spatial3d`. Flat-earth latitude/longitude points (`LatLonPoint`-style queries) are in `com.oddlyclever:kucene-core`.
+This is the first release. Packages are `com.oddlyclever.kucene.spatial3d` and `com.oddlyclever.kucene.spatial3d.geom`, not `org.apache.lucene.spatial3d`. `Geo3DDocValuesField` supports both stateful instances (`setLocationValue`, `toDocValuesField`) and static factories/distance sorts, and `SerializableObject` provides `writeClass`, `writeHomogeneousArray`, `readHomogeneousArray`, and `readHeterogeneousArray` alongside `writeObject`/`readObject`. Flat-earth latitude/longitude points (`LatLonPoint`-style queries) are in `com.oddlyclever:kucene-core`.
 
 ## What it is not for
 

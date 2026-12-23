@@ -10,9 +10,15 @@ import com.oddlyclever.kucene.MultiPhraseQuery
 import com.oddlyclever.kucene.Occur
 import com.oddlyclever.kucene.PhraseQuery
 import com.oddlyclever.kucene.PrefixQuery
+import com.oddlyclever.kucene.DateTools
+import io.github.aughtone.types.locale.Locale
+import kotlinx.datetime.TimeZone
+import com.oddlyclever.kucene.MultiTermRewrite
+import com.oddlyclever.kucene.MultiTermScoringQuery
 import com.oddlyclever.kucene.Query
 import com.oddlyclever.kucene.RegexpQuery
 import com.oddlyclever.kucene.StandardAnalyzer
+import com.oddlyclever.kucene.SynonymQuery
 import com.oddlyclever.kucene.TermQuery
 import com.oddlyclever.kucene.TermRangeQuery
 import com.oddlyclever.kucene.WildcardQuery
@@ -38,14 +44,112 @@ public enum class DefaultOperator {
  * As in Lucene's grammar, only space, tab, CR, LF and U+3000 separate clauses; a no-break space is
  * part of the term it sits in. Wildcard, prefix and range terms are lowercased one code point at a
  * time, as Lucene's `LowerCaseFilter` would.
+ *
+ * The settable properties mirror Lucene's `QueryParser` setters and defaults: [defaultOperator],
+ * [allowLeadingWildcard], [phraseSlop], [fuzzyMinSim], [fuzzyPrefixLength],
+ * [autoGeneratePhraseQueries] and [splitOnWhitespace]. Terms that analyze to several tokens at one
+ * position become a [SynonymQuery], as Lucene's `QueryBuilder` does.
  */
 public open class QueryParser internal constructor(
     internal val defaultField: String?,
     internal val analyzer: Analyzer,
-    protected val defaultOperator: DefaultOperator,
+    defaultOperator: DefaultOperator,
     internal val fieldAnalyzers: Map<String, Analyzer>,
     @Suppress("UNUSED_PARAMETER") allowNullField: Boolean,
 ) {
+    /** The operator between clauses that have none, like Lucene's `setDefaultOperator`. */
+    public var defaultOperator: DefaultOperator = defaultOperator
+
+    /**
+     * Whether `*` or `?` may start a wildcard term, like Lucene's `setAllowLeadingWildcard`. Off by
+     * default, so `*eout` throws [QueryParseException]; a leading wildcard has to scan every term.
+     */
+    public var allowLeadingWildcard: Boolean = false
+
+    /**
+     * How prefix, wildcard, regexp and range queries score their matching terms, like Lucene's
+     * `setMultiTermRewriteMethod`. `null`, the default, keeps Lucene's constant-score rewrite.
+     */
+    public var multiTermRewriteMethod: MultiTermRewrite? = null
+
+    /**
+     * The most automaton states regexp and wildcard construction may create, like Lucene's `setDeterminizeWorkLimit`
+     * (default 10,000). Kucene's regexp and wildcard queries match without determinizing, so the limit is validated
+     * and kept for API parity but never reached.
+     */
+    public var determinizeWorkLimit: Int = 10_000
+        set(value) {
+            require(value > 0) { "determinizeWorkLimit must be > 0, got $value" }
+            field = value
+        }
+
+    /**
+     * The resolution range endpoints that read as dates are converted at, like Lucene's `setDateResolution`.
+     * `null`, the default, leaves range endpoints as typed, as Lucene does when no resolution is set.
+     */
+    public var dateResolution: DateTools.Resolution? = null
+
+    private val fieldDateResolutions = HashMap<String, DateTools.Resolution>()
+
+    /** Sets the date resolution for [field] alone, like Lucene's `setDateResolution(String, Resolution)`. */
+    public fun setDateResolution(field: String, resolution: DateTools.Resolution) {
+        fieldDateResolutions[field] = resolution
+    }
+
+    /** The date resolution for [field], like Lucene's `getDateResolution`. */
+    public fun getDateResolution(field: String): DateTools.Resolution? = fieldDateResolutions[field] ?: dateResolution
+
+    /**
+     * The locale whose short date format range bounds are read in, like Lucene's `setLocale`; the current locale by
+     * default, as in Lucene.
+     */
+    public var locale: Locale = Locale.current
+
+    /**
+     * The time zone an inclusive upper date bound runs to the end of its day in, like Lucene's `setTimeZone`; the
+     * system zone by default, as in Lucene. Dates themselves are read in the system zone, as Lucene's `DateFormat`
+     * reads them.
+     */
+    public var timeZone: TimeZone = TimeZone.currentSystemDefault()
+
+    /** [query] scored with [multiTermRewriteMethod], when one is set. */
+    private fun withRewrite(query: Query): Query = multiTermRewriteMethod?.let { MultiTermScoringQuery(query, it) } ?: query
+
+    /** Slop for quoted phrases that give none, like Lucene's `setPhraseSlop`. */
+    public var phraseSlop: Int = 0
+
+    /**
+     * Similarity for `term~` without a number, like Lucene's `setFuzzyMinSim`: a whole number is an
+     * edit distance, a fraction below 1 a similarity. Defaults to 2 edits.
+     */
+    public var fuzzyMinSim: Float = FuzzyQuery.DEFAULT_MAX_EDITS.toFloat()
+
+    /** Leading characters a fuzzy term must match exactly, like Lucene's `setFuzzyPrefixLength`. */
+    public var fuzzyPrefixLength: Int = FuzzyQuery.DEFAULT_PREFIX_LENGTH
+
+    /**
+     * Whether an unquoted term that analyzes to several positions becomes a phrase, like Lucene's
+     * `setAutoGeneratePhraseQueries`. Throws [IllegalArgumentException] when set to `true` while
+     * [splitOnWhitespace] is `false` (the default), as Lucene does: set [splitOnWhitespace] first.
+     */
+    public var autoGeneratePhraseQueries: Boolean = false
+        set(value) {
+            require(!(value && !splitOnWhitespace)) { "setAutoGeneratePhraseQueries(true) is disallowed when getSplitOnWhitespace() == false" }
+            field = value
+        }
+
+    /**
+     * Whether query text is split on whitespace before analysis, like Lucene's `setSplitOnWhitespace`.
+     * Off by default, as in Lucene: consecutive plain terms are analyzed together, so multi-word
+     * synonyms can apply. Throws [IllegalArgumentException] when set to `false` while
+     * [autoGeneratePhraseQueries] is on.
+     */
+    public var splitOnWhitespace: Boolean = false
+        set(value) {
+            require(!(!value && autoGeneratePhraseQueries)) { "setSplitOnWhitespace(false) is disallowed when getAutoGeneratePhraseQueries() == true" }
+            field = value
+        }
+
     /** Creates a classic [QueryParser] targeting [defaultField]. */
     public constructor(
         defaultField: String,
@@ -54,8 +158,18 @@ public open class QueryParser internal constructor(
         fieldAnalyzers: Map<String, Analyzer> = emptyMap(),
     ) : this(defaultField, analyzer, defaultOperator, fieldAnalyzers, false)
 
-    /** Parses [queryText] into a [Query], throwing [QueryParseException] on invalid syntax. */
-    public open fun parse(queryText: String): Query {
+    /**
+     * Parses [queryText] into a [Query], throwing [QueryParseException] on invalid syntax, and also when
+     * a boolean query would exceed [com.oddlyclever.kucene.IndexSearcher.maxClauseCount], as Lucene does.
+     */
+    public open fun parse(queryText: String): Query =
+        try {
+            parseUnchecked(queryText)
+        } catch (e: com.oddlyclever.kucene.IndexSearcher.TooManyClauses) {
+            throw QueryParseException("Cannot parse '$queryText': too many boolean clauses")
+        }
+
+    private fun parseUnchecked(queryText: String): Query {
         val tokens = tokenize(queryText)
         if (tokens.isEmpty()) {
             throw QueryParseException("Cannot parse empty query")
@@ -86,7 +200,7 @@ public open class QueryParser internal constructor(
         data object Or : LexToken
         data object Not : LexToken
         data class Boost(val value: Float) : LexToken
-        data class Phrase(val text: String, val slop: Int) : LexToken
+        data class Phrase(val text: String, val slop: Int?) : LexToken
         data class Range(
             val lower: String?,
             val upper: String?,
@@ -98,7 +212,7 @@ public open class QueryParser internal constructor(
             val wildcardPattern: String?,
             val isSimplePrefix: Boolean,
         ) : LexToken
-        data class Fuzzy(val term: String, val similarity: Float) : LexToken
+        data class Fuzzy(val term: String, val similarity: Float?) : LexToken
         data class Regexp(val pattern: String) : LexToken
     }
 
@@ -156,7 +270,7 @@ public open class QueryParser internal constructor(
                 '"' -> {
                     val (phrase, nextIdx) = readQuoted(input, i)
                     i = nextIdx
-                    var slop = 0
+                    var slop: Int? = null
                     if (i < n && input[i] == '~') {
                         i++
                         val numStart = i
@@ -164,9 +278,10 @@ public open class QueryParser internal constructor(
                             i++
                         }
                         val slopStr = input.substring(numStart, i)
-                        slop = slopStr.toIntOrNull()
+                        val parsedSlop = slopStr.toIntOrNull()
                             ?: throw QueryParseException("Invalid phrase slop value: '$slopStr'")
-                        if (slop < 0) {
+                        slop = parsedSlop
+                        if (parsedSlop < 0) {
                             throw QueryParseException("Phrase slop must be non-negative: $slop")
                         }
                     }
@@ -266,8 +381,8 @@ public open class QueryParser internal constructor(
                         ) {
                             i++
                         }
-                        val sim = if (i == simStart) {
-                            FuzzyQuery.DEFAULT_MAX_EDITS.toFloat()
+                        val sim: Float? = if (i == simStart) {
+                            null
                         } else {
                             val rawSim = input.substring(simStart, i)
                             val parsed = rawSim.toFloatOrNull()
@@ -393,6 +508,22 @@ public open class QueryParser internal constructor(
 
         fun advance(): LexToken = tokens[pos++]
 
+        private fun isPlainTerm(t: LexToken?): Boolean = t is LexToken.Term && t.wildcardPattern == null
+
+        /**
+         * A plain term that Lucene's grammar lets join a multi-term run: not followed by `:`, `^`, a lone
+         * `*`, `AND` or `OR` (Lucene's `disallowedPostMultiTerm`; a fuzzy `~` is already its own token).
+         */
+        fun isMergeableTermAt(offset: Int): Boolean {
+            if (!isPlainTerm(peek(offset))) return false
+            val after = peek(offset + 1)
+            return after !is LexToken.Colon && after !is LexToken.Boost && after !is LexToken.And && after !is LexToken.Or &&
+                !(after is LexToken.Term && after.literal == "*" && after.wildcardPattern != null)
+        }
+
+        /** Two plain terms in a row, the second free to join, start Lucene's MultiTerm production. */
+        fun isMultiTermStart(): Boolean = isPlainTerm(peek(0)) && peek(1) !is LexToken.Colon && isMergeableTermAt(1)
+
         fun parseQuery(field: String?, requireClosingParen: Boolean): Query? {
             val clauses = mutableListOf<BooleanClause>()
 
@@ -453,6 +584,14 @@ public open class QueryParser internal constructor(
                     throw QueryParseException("Expected clause after modifier")
                 }
 
+                if (!splitOnWhitespace && conj == Conjunction.None && mod == Modifier.None && isMultiTermStart()) {
+                    // Lucene's MultiTerm production: consecutive plain terms are analyzed as one text.
+                    val words = mutableListOf((advance() as LexToken.Term).literal)
+                    while (isMergeableTermAt(0)) words.add((advance() as LexToken.Term).literal)
+                    addClause(clauses, Conjunction.None, Modifier.None, getFieldQuery(field, words.joinToString(" "), quoted = false))
+                    continue
+                }
+
                 val q = parseClause(field)
                 addClause(clauses, conj, mod, q)
             }
@@ -496,7 +635,7 @@ public open class QueryParser internal constructor(
 
             var q: Query? = when (val tok = advance()) {
                 LexToken.LParen -> parseQuery(targetField, requireClosingParen = true)
-                is LexToken.Phrase -> getPhraseQuery(targetField, tok.text, tok.slop)
+                is LexToken.Phrase -> getPhraseQuery(targetField, tok.text, tok.slop ?: phraseSlop)
                 is LexToken.Range -> getRangeQuery(
                     targetField,
                     tok.lower,
@@ -504,7 +643,7 @@ public open class QueryParser internal constructor(
                     tok.includeLower,
                     tok.includeUpper,
                 )
-                is LexToken.Fuzzy -> getFuzzyQuery(targetField, tok.term, tok.similarity)
+                is LexToken.Fuzzy -> getFuzzyQuery(targetField, tok.term, tok.similarity ?: fuzzyMinSim)
                 is LexToken.Regexp -> getRegexpQuery(targetField, tok.pattern)
                 is LexToken.Term -> {
                     val pattern = tok.wildcardPattern
@@ -583,7 +722,7 @@ public open class QueryParser internal constructor(
     protected open fun getFieldQuery(field: String?, queryText: String, quoted: Boolean): Query? {
         val target = requireNotNull(field) { "Field must not be null" }
         val occur = if (defaultOperator == DefaultOperator.And) Occur.Must else Occur.Should
-        return buildAnalyzedFieldQuery(analyzerFor(target), target, queryText, quoted, occur, 0)
+        return buildAnalyzedFieldQuery(analyzerFor(target), target, queryText, quoted || autoGeneratePhraseQueries, occur, phraseSlop)
     }
 
     /** Builds a phrase query for [queryText] with [slop]. */
@@ -599,6 +738,9 @@ public open class QueryParser internal constructor(
     /** Builds a prefix query for [termStr] (without the trailing `*`). */
     protected open fun getPrefixQuery(field: String?, termStr: String): Query? {
         val target = requireNotNull(field) { "Field must not be null" }
+        if (!allowLeadingWildcard && termStr.startsWith("*")) {
+            throw QueryParseException("'*' not allowed as first character in PrefixQuery")
+        }
         val normalized = if (termStr.isEmpty()) {
             ""
         } else if (foldsCase(target)) {
@@ -606,14 +748,17 @@ public open class QueryParser internal constructor(
         } else {
             termStr
         }
-        return PrefixQuery(target, normalized)
+        return withRewrite(PrefixQuery(target, normalized))
     }
 
     /** Builds a wildcard query for [termStr]. */
     protected open fun getWildcardQuery(field: String?, termStr: String): Query? {
         val target = requireNotNull(field) { "Field must not be null" }
+        if (!allowLeadingWildcard && (termStr.startsWith("*") || termStr.startsWith("?"))) {
+            throw QueryParseException("'*' or '?' not allowed as first character in WildcardQuery")
+        }
         val normalizedPattern = if (foldsCase(target)) lowercaseLikeLucene(termStr) else termStr
-        return WildcardQuery(target, normalizedPattern)
+        return withRewrite(WildcardQuery(target, normalizedPattern))
     }
 
     /** Builds a fuzzy query for [termStr] with [minSimilarity]. */
@@ -630,7 +775,7 @@ public open class QueryParser internal constructor(
             cpCount++
         }
         val edits = FuzzyQuery.floatToEdits(minSimilarity, cpCount)
-        return FuzzyQuery(field = target, term = normalized, maxEdits = edits)
+        return FuzzyQuery(field = target, term = normalized, maxEdits = edits, prefixLength = fuzzyPrefixLength)
     }
 
     /** Builds a regular-expression query for [termStr]. */
@@ -638,7 +783,7 @@ public open class QueryParser internal constructor(
         val target = requireNotNull(field) { "Field must not be null" }
         val normalized = if (foldsCase(target)) lowercaseLikeLucene(termStr) else termStr
         return try {
-            RegexpQuery(field = target, pattern = normalized)
+            withRewrite(RegexpQuery(field = target, pattern = normalized))
         } catch (e: IllegalArgumentException) {
             throw QueryParseException(e.message ?: "Invalid regexp: '$termStr'")
         }
@@ -653,15 +798,26 @@ public open class QueryParser internal constructor(
         endInclusive: Boolean,
     ): Query? {
         val target = requireNotNull(field) { "Field must not be null" }
+        // Lucene converts endpoints that parse as dates, the upper one to the end of its day when inclusive.
+        val resolution = getDateResolution(target)
+        var p1 = part1
+        var p2 = part2
+        if (resolution != null) {
+            p1 = part1?.let { parseShortDate(it, locale) }?.let { DateTools.timeToString(it.toEpochMilliseconds(), resolution) } ?: part1
+            p2 = part2?.let { parseShortDate(it, locale) }
+                ?.let { DateTools.timeToString((if (endInclusive) endOfDay(it, timeZone) else it).toEpochMilliseconds(), resolution) } ?: part2
+        }
         val fold = foldsCase(target)
-        val lower = part1?.let { if (fold) lowercaseLikeLucene(it) else it }
-        val upper = part2?.let { if (fold) lowercaseLikeLucene(it) else it }
-        return TermRangeQuery(
-            field = target,
-            lowerTerm = lower,
-            upperTerm = upper,
-            includeLower = startInclusive,
-            includeUpper = endInclusive,
+        val lower = p1?.let { if (fold) lowercaseLikeLucene(it) else it }
+        val upper = p2?.let { if (fold) lowercaseLikeLucene(it) else it }
+        return withRewrite(
+            TermRangeQuery(
+                field = target,
+                lowerTerm = lower,
+                upperTerm = upper,
+                includeLower = startInclusive,
+                includeUpper = endInclusive,
+            ),
         )
     }
 
@@ -722,7 +878,7 @@ internal fun buildAnalyzedFieldQuery(
             return if (terms.size == 1) {
                 TermQuery(field, terms[0])
             } else {
-                BooleanQuery(terms.map { BooleanClause(TermQuery(field, it), Occur.Should) })
+                synonymQuery(field, terms)
             }
         }
         return if (grouped.all { it.size == 1 }) {
@@ -746,19 +902,22 @@ internal fun buildAnalyzedFieldQuery(
         return if (terms.size == 1) {
             TermQuery(field, terms[0])
         } else {
-            BooleanQuery(terms.map { BooleanClause(TermQuery(field, it), Occur.Should) })
+            synonymQuery(field, terms)
         }
     }
     val clauses = grouped.map { group ->
         val sub = if (group.size == 1) {
             TermQuery(field, group[0])
         } else {
-            BooleanQuery(group.map { BooleanClause(TermQuery(field, it), Occur.Should) })
+            synonymQuery(field, group)
         }
         BooleanClause(sub, operator)
     }
     return BooleanQuery(clauses)
 }
+
+/** Several terms at one position, scored as one term like Lucene's `QueryBuilder.newSynonymQuery`. */
+internal fun synonymQuery(field: String, terms: List<String>): Query = SynonymQuery(field, terms.associateWith { 1f })
 
 /**
  * Whitespace as Lucene's classic query grammar defines it: space, tab, CR, LF and the ideographic
@@ -766,3 +925,4 @@ internal fun buildAnalyzedFieldQuery(
  */
 private fun isQueryWhitespace(ch: Char): Boolean =
     ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\u3000'
+

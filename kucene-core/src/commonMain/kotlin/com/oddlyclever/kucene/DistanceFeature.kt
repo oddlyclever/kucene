@@ -14,6 +14,10 @@ public data class LongDistanceFeatureQuery(
     public val pivotDistance: Long,
     public val weight: Float = 1f,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost, searcher.docValuesLeafScores(field) { score(select(it), weight * boost) })
+
+
     init {
         require(pivotDistance > 0) { "pivotDistance must be > 0, got $pivotDistance" }
     }
@@ -54,6 +58,10 @@ public data class LatLonPointDistanceFeatureQuery(
     public val pivotDistanceMeters: Double,
     public val weight: Float = 1f,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        boostedLeafWeight(searcher, this, boost, searcher.docValuesLeafScores(field) { score(it, weight * boost) })
+
+
     init {
         GeoEncoding.checkLatitude(originLatitude)
         GeoEncoding.checkLongitude(originLongitude)
@@ -95,10 +103,17 @@ public class PointInSetQuery(
     packedPoints: Collection<ByteArray>,
     public val bytesPerDim: Int,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.pointInSetLeafDocs(this))
+
+
     /** The distinct packed points, in sorted unsigned byte order. */
     public val packedPoints: List<ByteArray> = packedPoints.map { it.copyOf() }
         .sortedWith { a, b -> compareUnsigned(a, b) }
         .fold(ArrayList<ByteArray>()) { acc, p -> if (acc.isEmpty() || !acc.last().contentEquals(p)) acc.add(p); acc }
+
+    /** Returns the number of indexed point dimensions, matching Lucene's `PointInSetQuery.getNumDims`. */
+    public fun getNumDims(): Int = packedPoints.firstOrNull()?.let { it.size / bytesPerDim } ?: 1
 
     init {
         require(bytesPerDim > 0) { "bytesPerDim must be > 0" }
@@ -154,10 +169,22 @@ public class PointInSetQuery(
  * `newSlowPolygonQuery`. It reads doc values instead of points, so it suits filtering a small set of
  * documents; a document matches when any of its values does.
  */
-public data class LatLonDocValuesQuery(public val field: String, public val shape: GeoShape) : Query
+public data class LatLonDocValuesQuery(public val field: String, public val shape: GeoShape) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight {
+        val test = GeoMatcher.of(shape).test
+        return constantLeafWeight(this, boost, searcher.docValuesLeafDocs(field) { values -> values.any { v -> test((v shr 32).toInt(), v.toInt()) } })
+    }
+}
 
 /**
  * Runs [indexQuery], which [dvQuery] must match identically, like Lucene's `IndexOrDocValuesQuery`.
  * Lucene picks whichever is cheaper per segment; this implementation always evaluates [indexQuery].
  */
-public data class IndexOrDocValuesQuery(public val indexQuery: Query, public val dvQuery: Query) : Query
+public data class IndexOrDocValuesQuery(public val indexQuery: Query, public val dvQuery: Query) : Query {
+    /** Returns the doc-values fallback query, matching Lucene's `IndexOrDocValuesQuery.getRandomAccessQuery`. */
+    public fun getRandomAccessQuery(): Query = dvQuery
+
+    /** Scores through the index query; both queries match the same documents, as Lucene requires. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(indexQuery, scoreMode, boost)
+}

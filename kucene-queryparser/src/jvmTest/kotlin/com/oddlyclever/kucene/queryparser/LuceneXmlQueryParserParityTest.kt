@@ -137,7 +137,7 @@ class LuceneXmlQueryParserParityTest {
                         assertEquals(lTop.scoreDocs.size, kTop.scoreDocs.size, "$label count")
                         for (i in kTop.scoreDocs.indices) {
                             assertEquals(lTop.scoreDocs[i].doc, kTop.scoreDocs[i].docId, "$label doc[$i]")
-                            assertEquals(lTop.scoreDocs[i].score.toDouble(), kTop.scoreDocs[i].score, 1e-5, "$label score[$i]")
+                            assertEquals(lTop.scoreDocs[i].score.toDouble(), kTop.scoreDocs[i].score.toDouble(), 1e-5, "$label score[$i]")
                         }
                     }
                 }

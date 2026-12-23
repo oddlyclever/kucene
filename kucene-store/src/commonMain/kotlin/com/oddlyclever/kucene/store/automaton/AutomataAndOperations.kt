@@ -1760,6 +1760,12 @@ public object Operations {
     }
 
     /**
+     * Alias for [getCommonPrefixBytes], matching Lucene's `Operations.getCommonPrefixBytesRef`
+     * (returning `ByteArray` in `kucene-store`, where `BytesRef` is defined in higher modules).
+     */
+    public fun getCommonPrefixBytesRef(a: Automaton): ByteArray = getCommonPrefixBytes(a)
+
+    /**
      * If deterministic automaton [a] accepts exactly one string, returns its code-point sequence;
      * otherwise returns `null`.
      */
@@ -1798,6 +1804,12 @@ public object Operations {
         bytes.reverse()
         return bytes
     }
+
+    /**
+     * Alias for [getCommonSuffixBytes], matching Lucene's `Operations.getCommonSuffixBytesRef`
+     * (returning `ByteArray` in `kucene-store`, where `BytesRef` is defined in higher modules).
+     */
+    public fun getCommonSuffixBytesRef(a: Automaton): ByteArray = getCommonSuffixBytes(a)
 
     /** Returns an automaton accepting the reverse of the language accepted by [a]. */
     public fun reverse(a: Automaton): Automaton {

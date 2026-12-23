@@ -5,14 +5,14 @@ description: >-
   completions as the user types (type-ahead, search-as-you-type), rank them by
   popularity or weight, tolerate typos in the prefix (fuzzy autocomplete),
   match words in the middle of a phrase (infix suggestions), predict the next
-  word, and offer "did you mean" spelling corrections. Use instead of hand-
-  rolling prefix tries, autocomplete ranking or spell checkers. Ports Apache
-  Lucene's suggest module: AnalyzingSuggester, FuzzySuggester,
+  word, and offer "did you mean" spelling corrections. Use instead of
+  hand-rolling prefix tries, autocomplete ranking or spell checkers. Ports
+  Apache Lucene®'s suggest module: AnalyzingSuggester, FuzzySuggester,
   AnalyzingInfixSuggester, BlendedInfixSuggester, FreeTextSuggester, WFST and
   TST lookups, and the SpellChecker.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -45,7 +45,7 @@ results.map { it.key to it.weight }
 
 ## What moved, and what it used to be called
 
-This is the first release. Entries are `SuggestEntry(key, weight)` and lookups return results with `key` and `weight`. Lucene's `InputIterator` and `Lookup.LookupResult` shapes also exist for ported code.
+This is the first release. Entries are `SuggestEntry(key, weight)` and lookups return results with `key` and `weight`. Lucene's `InputIterator` (including `InputIterator.InputIteratorWrapper`), `Lookup.LookupPriorityQueue`, pull-based `SuggestStopFilter`, `DocumentDictionary.DocumentInputIterator`, `AnalyzingInfixSuggester` incremental updates/commits/refreshes/`BooleanQuery` context filtering, `FreeTextSuggester` Lucene 10.6 wire-compatible `store`/`load`, and `CompletionQuery` as a full `Query` (`createWeight`, `rewrite`, `visit`, `SuggestField.wrapTokenStream`/`tokenStream`, `CompletionTokenStream.toAutomaton`) also exist for ported code.
 
 ## What it is not for
 

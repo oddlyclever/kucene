@@ -9,10 +9,10 @@ description: >-
   calling an external vector database for an on-device or in-process index.
   Also provides vector math utilities (dot product, L2 normalization), scalar
   and int4 quantization to shrink embeddings, and k-means clustering, ported
-  from Apache Lucene.
+  from Apache Lucene®.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -35,7 +35,7 @@ val keyword: TopDocs = textIndex.search(TermQuery("body", "timeout"), topN = 10)
 val hybrid: TopDocs = fuseReciprocalRank(keyword, nearest, topN = 10)   // one ranking from both
 ```
 
-Use the same doc ids in the vector index and the text index, for example the id `InMemoryIndex.addDocument` returned, so the two result lists can be fused.
+Use the same doc ids in the vector index and the text index, for example the id `InMemoryIndex.addDocument` returned, so the two result lists can be fused. For custom HNSW scoring, merging, and quantization integrations, the module also exposes `RandomVectorScorer.AbstractRandomVectorScorer`, `UpdateableRandomVectorScorer.AbstractUpdateableRandomVectorScorer`, `HnswGraph.CollectionNodesIterator`, `HnswUtil.graphIsRooted`, `IncrementalHnswGraphMerger.GraphReader.reader`, `ScalarQuantizedVectorSimilarity.ByteVectorComparator`, and `SampleReader` (`copy`, `getVectorByteLength`).
 
 ## Invariants and traps
 

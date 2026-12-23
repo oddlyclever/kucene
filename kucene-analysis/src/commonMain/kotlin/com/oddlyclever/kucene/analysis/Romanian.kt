@@ -697,4 +697,9 @@ public class RomanianAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [RomanianAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = RomanianStopWords
+    }
 }

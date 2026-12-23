@@ -90,8 +90,8 @@ class LuceneRegexpAndSpanCompatibilityTest {
 
             assertEquals(lIds, kMemHits.scoreDocs.map { kIndex.document(it.docId).get("id")!! }.toSet(), "inMem/$pat")
             assertEquals(lIds, kReaderHits.scoreDocs.map { kSearcher.storedDocument(it.docId).get("id")!! }.toSet(), "reader/$pat")
-            for (hit in kMemHits.scoreDocs) assertEquals(1.0, hit.score)
-            for (hit in kReaderHits.scoreDocs) assertEquals(1.0, hit.score)
+            for (hit in kMemHits.scoreDocs) assertEquals(1.0, hit.score.toDouble())
+            for (hit in kReaderHits.scoreDocs) assertEquals(1.0, hit.score.toDouble())
         }
     }
 

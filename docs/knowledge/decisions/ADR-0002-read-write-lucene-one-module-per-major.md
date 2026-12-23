@@ -26,10 +26,10 @@ So the two majors differ in **postings, the terms index and quantized vectors**,
 We read **and** write Lucene's format from the start, with one storage module per Lucene major version, alongside the native format, all behind one common storage interface:
 
 1. **Storage interface module.** The random-access directory and `IndexInput`/`IndexOutput` layer, and the read and write contracts for segments, terms, postings, norms, stored fields, doc values, points and vectors. Query and indexing code depend only on this.
-2. **`kucene-apache`: the shared Lucene base.** The per-format implementations that Lucene 9.x and 10.x have in common: the `Lucene90*` stored fields, norms, doc values, points, live docs, compound and term vector formats, plus field infos, segment info, the HNSW graph, `segments_N` handling, codec headers and footers, LZ4, and the building blocks both terms dictionaries need (the FST used by 9.x and the prefix trie used by 10.3+). Each version module depends on it, so shared formats exist exactly once.
-3. **Lucene 10 module**, on `kucene-apache`. Reads and writes `Lucene104Codec`, producing indexes real Lucene 10.x opens. It also reads the earlier 10.x codecs (`Lucene100`, `Lucene101`, `Lucene103`), as Lucene's backward codecs do.
-4. **Lucene 9 module**, on `kucene-apache`. Reads and writes `Lucene912Codec`, producing indexes real Lucene 9.x opens, and reads the earlier 9.x codecs.
-5. **Native format, built the same way**: a native base plus a module per native format version, so the native format can change without breaking indexes written by an earlier version. It reuses `kucene-apache` building blocks wherever Lucene's approach already fits, and departs from Lucene only where its own design is **truly simpler or more efficient, or where Lucene's approach does not work well in a Kotlin Multiplatform environment**. RAD-0001 records which parts meet that bar and why. A part that doesn't meet it uses Lucene's encoding.
+2. **`kucene-compat-lucene`: the shared Lucene base.** The per-format implementations that Lucene 9.x and 10.x have in common: the `Lucene90*` stored fields, norms, doc values, points, live docs, compound and term vector formats, plus field infos, segment info, the HNSW graph, `segments_N` handling, codec headers and footers, LZ4, and the building blocks both terms dictionaries need (the FST used by 9.x and the prefix trie used by 10.3+). Each version module depends on it, so shared formats exist exactly once.
+3. **Lucene 10 module**, on `kucene-compat-lucene`. Reads and writes `Lucene104Codec`, producing indexes real Lucene 10.x opens. It also reads the earlier 10.x codecs (`Lucene100`, `Lucene101`, `Lucene103`), as Lucene's backward codecs do.
+4. **Lucene 9 module**, on `kucene-compat-lucene`. Reads and writes `Lucene912Codec`, producing indexes real Lucene 9.x opens, and reads the earlier 9.x codecs.
+5. **Native format, built the same way**: a native base plus a module per native format version, so the native format can change without breaking indexes written by an earlier version. It reuses `kucene-compat-lucene` building blocks wherever Lucene's approach already fits, and departs from Lucene only where its own design is **truly simpler or more efficient, or where Lucene's approach does not work well in a Kotlin Multiplatform environment**. RAD-0001 records which parts meet that bar and why. A part that doesn't meet it uses Lucene's encoding.
 
 Each version module **writes its major's newest codec** and reads that major's older ones. Correctness is proved by round-tripping in `jvmTest`: indexes written by real Lucene of that major are read by Kucene, and indexes written by Kucene are opened and searched by real Lucene of that major, with results compared. Supporting a future major (Lucene 11) means adding a module, plus moving any format it retires into the read-only side, without touching the interface.
 
@@ -40,7 +40,7 @@ All the modules are built together, as ADR-0001 required, so the interface is sh
 - **Read-only Lucene support first** (RAD-0001's recommendation, and ADR-0001's deferral). It lost on cohesion: write support is intended, and an interface designed for reading alone would have to change when writing arrives.
 - **One Lucene module for every version.** It's simpler to start with. It lost because version-specific code for postings and terms would accumulate in one module, and every user would carry every generation. A module per major keeps each one small and makes adding a version an addition rather than an edit.
 - **A module per codec version (100, 101, 103, 104 and so on).** It lost because those codecs differ in one or two formats each. Splitting at that grain means a dozen modules mostly re-exporting shared code. Per major version matches what interoperability requires: a Lucene major reads its own older codecs.
-- **Duplicating shared formats in each version module.** It lost because a fix to a shared format would have to be made twice. The `kucene-apache` base mirrors how Lucene keeps `Lucene90*` formats in use across both majors.
+- **Duplicating shared formats in each version module.** It lost because a fix to a shared format would have to be made twice. The `kucene-compat-lucene` base mirrors how Lucene keeps `Lucene90*` formats in use across both majors.
 - **A native format designed from scratch.** It lost to "reuse Lucene's encoding unless there is a reason not to": once Kucene implements Lucene's formats anyway, every native departure is extra code to maintain, so each one has to earn its place on simplicity, efficiency or KMP fit.
 - **Native only, or Lucene only.** These were rejected in ADR-0001 for reasons that still hold.
 
@@ -61,7 +61,7 @@ All the modules are built together, as ADR-0001 required, so the interface is sh
 
 ## Open questions
 
-- Module names other than `kucene-apache`. Illustrative only: `kucene-store` for the interface, `kucene-apache-lucene9`, `kucene-apache-lucene10`, `kucene-native` and `kucene-native-v1`.
+- Module names other than `kucene-compat-lucene`. Illustrative only: `kucene-store` for the interface, `kucene-compat-lucene9`, `kucene-compat-lucene10`, `kucene-native` and `kucene-native-v1`.
 - How far back each version module reads: every 9.x codec from `Lucene90`, or only the later ones. Lucene 10 reads all of 9.x.
 - How commits are made durable in the browser (from RAD-0001).
 

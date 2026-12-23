@@ -16,7 +16,7 @@ class FeatureQueryTest {
     fun scoresDecodedFeatureValues() {
         val hits = index.search(FeatureQuery("f", "pr", FeatureFunction.Linear, 2f), 10).scoreDocs
         assertEquals(listOf(0, 1), hits.map { it.docId })
-        assertEquals((2f * Float.fromBits(3 shl 15)).toDouble(), hits[0].score)
+        assertEquals((2f * Float.fromBits(3 shl 15)).toDouble(), hits[0].score.toDouble())
         val sat = index.search(FeatureQuery("f", "pr", FeatureFunction.Saturation()), 10).scoreDocs
         assertEquals(listOf(0, 1), sat.map { it.docId })
         assertFailsWith<IllegalArgumentException> { FeatureQuery("f", "pr", FeatureFunction.Linear, 100f) }

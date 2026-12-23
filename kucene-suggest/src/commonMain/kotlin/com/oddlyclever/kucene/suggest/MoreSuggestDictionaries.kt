@@ -45,6 +45,8 @@ public class FileDictionary private constructor(
 
     override fun iterator(): Iterator<SuggestEntry> = buildEntries().iterator()
 
+    override fun getEntryIterator(): InputIterator = BufferedInputIterator(buildEntries())
+
     private fun buildEntries(): List<SuggestEntry> {
         if (lines.isEmpty()) return emptyList()
         val out = ArrayList<SuggestEntry>(lines.size)
@@ -112,6 +114,8 @@ public class PlainTextDictionary private constructor(
 
     override fun iterator(): Iterator<SuggestEntry> =
         lines.asSequence().map { SuggestEntry(term = it, weight = 1L) }.iterator()
+
+    override fun getEntryIterator(): InputIterator = InputIterator.InputIteratorWrapper(lines.iterator())
 }
 
 /**
@@ -124,6 +128,9 @@ public class LuceneDictionary(
 ) : SuggestDictionary {
 
     override fun iterator(): Iterator<SuggestEntry> = buildEntries().iterator()
+
+    override fun getEntryIterator(): InputIterator =
+        InputIterator.InputIteratorWrapper(buildEntries().asSequence().map { it.term }.iterator())
 
     private fun buildEntries(): List<SuggestEntry> {
         val terms = HashSet<String>()
@@ -156,6 +163,16 @@ public class DocumentValueSourceDictionary(
 ) : SuggestDictionary {
 
     override fun iterator(): Iterator<SuggestEntry> = buildEntries().iterator()
+
+    override fun getEntryIterator(): InputIterator {
+        val entries = buildEntries()
+        val payloadsEnabled = payloadField != null
+        val contextsEnabled = contextsField != null
+        return object : BufferedInputIterator(entries) {
+            override val hasPayloads: Boolean = payloadsEnabled
+            override val hasContexts: Boolean = contextsEnabled
+        }
+    }
 
     private fun buildEntries(): List<SuggestEntry> {
         val scoreMap: Map<Int, Long>? = when (weightsValueSource) {

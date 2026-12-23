@@ -1,7 +1,23 @@
 package com.oddlyclever.kucene.suggest
 
 import com.oddlyclever.kucene.Analyzer
+import com.oddlyclever.kucene.BooleanClause
+import com.oddlyclever.kucene.BooleanQuery
+import com.oddlyclever.kucene.BoostQuery
+import com.oddlyclever.kucene.ConstantScoreQuery
+import com.oddlyclever.kucene.MatchAllDocsQuery
+import com.oddlyclever.kucene.MatchNoDocsQuery
+import com.oddlyclever.kucene.Occur
+import com.oddlyclever.kucene.PrefixQuery
+import com.oddlyclever.kucene.Query
+import com.oddlyclever.kucene.RegexpQuery
 import com.oddlyclever.kucene.StandardAnalyzer
+import com.oddlyclever.kucene.TermInSetQuery
+import com.oddlyclever.kucene.TermQuery
+import com.oddlyclever.kucene.WildcardQuery
+import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
+import com.oddlyclever.kucene.store.DataInput
+import com.oddlyclever.kucene.store.DataOutput
 
 /**
  * Context-aware infix suggester that matches prefix or whole tokens anywhere inside analyzed
@@ -23,11 +39,12 @@ public open class AnalyzingInfixSuggester(
     public val indexAnalyzer: Analyzer = StandardAnalyzer,
     public val queryAnalyzer: Analyzer = indexAnalyzer,
     public val minPrefixChars: Int = DEFAULT_MIN_PREFIX_CHARS,
-    public val allTermsRequired: Boolean = true,
-    public val highlight: Boolean = true,
-) {
+    public val allTermsRequired: Boolean = DEFAULT_ALL_TERMS_REQUIRED,
+    public val highlight: Boolean = DEFAULT_HIGHLIGHT,
+) : AutoCloseable {
     private val indexedEntries = ArrayList<IndexedEntry>()
     private var built: Boolean = false
+    private var closed: Boolean = false
     protected var hasPayloads: Boolean = false
         private set
     protected var hasContexts: Boolean = false
@@ -47,6 +64,7 @@ public open class AnalyzingInfixSuggester(
      * Replaces all entries and builds the suggester index from [entries].
      */
     public fun build(entries: Iterable<SuggestEntry>) {
+        closed = false
         indexedEntries.clear()
         val list = entries.toList()
         hasPayloads = list.any { it.payload != null }
@@ -62,6 +80,7 @@ public open class AnalyzingInfixSuggester(
      * empty instance to add suggestions incrementally).
      */
     public fun add(entry: SuggestEntry) {
+        closed = false
         if (!built) {
             built = true
         }
@@ -73,6 +92,140 @@ public open class AnalyzingInfixSuggester(
         }
         appendInternal(entry)
     }
+
+    /**
+     * Incrementally adds a suggestion with [text], optional [contexts], [weight], and optional
+     * [payload], matching Apache Lucene's `AnalyzingInfixSuggester.add(BytesRef, Set, long, BytesRef)`.
+     */
+    public fun add(
+        text: String,
+        contexts: Set<String>?,
+        weight: Long,
+        payload: ByteArray?,
+    ) {
+        add(
+            SuggestEntry(
+                term = text,
+                weight = weight,
+                payload = payload,
+                contexts = contexts ?: emptySet(),
+            ),
+        )
+    }
+
+    /**
+     * Replaces any previously indexed suggestion with the exact same `term` as [entry], or adds
+     * [entry] if none exists, matching Apache Lucene's `AnalyzingInfixSuggester.update`.
+     */
+    public fun update(entry: SuggestEntry) {
+        closed = false
+        indexedEntries.removeAll { it.entry.term == entry.term }
+        add(entry)
+    }
+
+    /**
+     * Replaces any previously indexed suggestion matching [text] with updated [contexts], [weight],
+     * and [payload], matching Apache Lucene's `AnalyzingInfixSuggester.update(BytesRef, Set, long, BytesRef)`.
+     */
+    public fun update(
+        text: String,
+        contexts: Set<String>?,
+        weight: Long,
+        payload: ByteArray?,
+    ) {
+        update(
+            SuggestEntry(
+                term = text,
+                weight = weight,
+                payload = payload,
+                contexts = contexts ?: emptySet(),
+            ),
+        )
+    }
+
+    /**
+     * Commits pending suggester updates; throws [IllegalStateException] if not built or closed,
+     * matching Apache Lucene's `AnalyzingInfixSuggester.commit`.
+     */
+    public open fun commit() {
+        check(built && !closed) { "Cannot commit on a closed suggester. Add documents first" }
+    }
+
+    /**
+     * Refreshes the internal reader state; throws [IllegalStateException] if not built or closed,
+     * matching Apache Lucene's `AnalyzingInfixSuggester.refresh`.
+     */
+    public open fun refresh() {
+        check(built && !closed) { "suggester was not built" }
+    }
+
+    /**
+     * Not supported by [AnalyzingInfixSuggester]; always returns `false`, matching Apache Lucene.
+     */
+    public open fun store(@Suppress("UNUSED_PARAMETER") output: DataOutput): Boolean = false
+
+    /**
+     * Not supported by [AnalyzingInfixSuggester]; always returns `false`, matching Apache Lucene.
+     */
+    public open fun load(@Suppress("UNUSED_PARAMETER") input: DataInput): Boolean = false
+
+    /**
+     * Releases internal suggester state, matching Apache Lucene's `AnalyzingInfixSuggester.close`.
+     */
+    override fun close() {
+        indexedEntries.clear()
+        built = false
+        closed = true
+        hasPayloads = false
+        hasContexts = false
+    }
+
+    /**
+     * Appends a context filter clause over [CONTEXTS_FIELD_NAME] to [clauses], matching Apache
+     * Lucene's `AnalyzingInfixSuggester.addContextToQuery`.
+     */
+    public fun addContextToQuery(
+        clauses: MutableList<BooleanClause>,
+        context: String,
+        occur: Occur,
+    ) {
+        clauses.add(BooleanClause(TermQuery(CONTEXTS_FIELD_NAME, context), occur))
+    }
+
+    /**
+     * Appends a UTF-8 [context] filter clause over [CONTEXTS_FIELD_NAME] to [clauses], matching
+     * Apache Lucene's `AnalyzingInfixSuggester.addContextToQuery`.
+     */
+    public fun addContextToQuery(
+        clauses: MutableList<BooleanClause>,
+        context: BytesRef,
+        occur: Occur,
+    ) {
+        addContextToQuery(clauses, context.utf8ToString(), occur)
+    }
+
+    /**
+     * Returns a copy of [query] with an added context clause over [CONTEXTS_FIELD_NAME] for
+     * [context] and [occur].
+     */
+    public fun addContextToQuery(
+        query: BooleanQuery,
+        context: String,
+        occur: Occur,
+    ): BooleanQuery = BooleanQuery(
+        clauses = query.clauses + BooleanClause(TermQuery(CONTEXTS_FIELD_NAME, context), occur),
+        minimumNumberShouldMatch = query.minimumNumberShouldMatch,
+    )
+
+    /**
+     * Returns a copy of [query] with an added context clause over [CONTEXTS_FIELD_NAME] for
+     * UTF-8 [context] and [occur].
+     */
+    public fun addContextToQuery(
+        query: BooleanQuery,
+        context: BytesRef,
+        occur: Occur,
+    ): BooleanQuery = addContextToQuery(query, context.utf8ToString(), occur)
 
     private fun appendInternal(entry: SuggestEntry) {
         val tokens = indexAnalyzer.tokenize("", entry.term)
@@ -111,6 +264,36 @@ public open class AnalyzingInfixSuggester(
         doHighlight: Boolean = this.highlight,
     ): List<LookupResult> {
         val prepared = collectCandidates(key, num, contexts, allTermsRequired) ?: return emptyList()
+        return formatResults(prepared, num, doHighlight)
+    }
+
+    /**
+     * Looks up up to [num] matching suggestions for [key] filtered by an arbitrary context
+     * [BooleanQuery] (typically built with [addContextToQuery]), matching Apache Lucene's
+     * `AnalyzingInfixSuggester.lookup(CharSequence, BooleanQuery, int, boolean, boolean)`.
+     */
+    public open fun lookup(
+        key: CharSequence,
+        contextFilterQuery: BooleanQuery?,
+        num: Int,
+        allTermsRequired: Boolean = this.allTermsRequired,
+        doHighlight: Boolean = this.highlight,
+    ): List<LookupResult> {
+        check(built && !closed) { "suggester was not built" }
+        if (contextFilterQuery == null) {
+            return lookup(key, num, null, allTermsRequired, doHighlight)
+        }
+        if (num <= 0) return emptyList()
+
+        val prepared = collectCandidatesWithQueryFilter(key, contextFilterQuery, allTermsRequired) ?: return emptyList()
+        return formatResults(prepared, num, doHighlight)
+    }
+
+    private fun formatResults(
+        prepared: PreparedLookup,
+        num: Int,
+        doHighlight: Boolean,
+    ): List<LookupResult> {
         val limit = minOf(num, prepared.candidates.size)
         val results = ArrayList<LookupResult>(limit)
         for (i in 0 until limit) {
@@ -153,11 +336,66 @@ public open class AnalyzingInfixSuggester(
         contexts: Set<String>?,
         allTermsRequired: Boolean,
     ): PreparedLookup? {
-        check(built) { "suggester was not built" }
+        check(built && !closed) { "suggester was not built" }
         if (num <= 0) {
             return null
         }
 
+        val (keyStr, matchedTokens, prefixToken) = analyzeLookupKey(key)
+        val hasTextQuery = matchedTokens.isNotEmpty() || prefixToken != null
+        val hasContextFilter = !contexts.isNullOrEmpty()
+        if (!hasTextQuery && !hasContextFilter) {
+            return null
+        }
+
+        val candidates = ArrayList<IndexedEntry>()
+        for (item in indexedEntries) {
+            if (hasContextFilter && item.entry.contexts.none { it in contexts }) {
+                continue
+            }
+            if (hasTextQuery && !matchesTerms(item.terms, matchedTokens, prefixToken, allTermsRequired)) {
+                continue
+            }
+            candidates.add(item)
+        }
+
+        sortCandidates(candidates)
+        return PreparedLookup(keyStr, matchedTokens, prefixToken, candidates)
+    }
+
+    private fun collectCandidatesWithQueryFilter(
+        key: CharSequence,
+        contextFilterQuery: BooleanQuery,
+        allTermsRequired: Boolean,
+    ): PreparedLookup? {
+        val (keyStr, matchedTokens, prefixToken) = analyzeLookupKey(key)
+        val hasTextQuery = matchedTokens.isNotEmpty() || prefixToken != null
+        val allMustNot = contextFilterQuery.clauses.isNotEmpty() &&
+            contextFilterQuery.clauses.all { it.occur == Occur.MustNot }
+
+        if (!hasTextQuery && (contextFilterQuery.clauses.isEmpty() || allMustNot)) {
+            return null
+        }
+
+        val candidates = ArrayList<IndexedEntry>()
+        for (item in indexedEntries) {
+            if (hasTextQuery && !matchesTerms(item.terms, matchedTokens, prefixToken, allTermsRequired)) {
+                continue
+            }
+            val contextMatches = if (allMustNot) {
+                contextFilterQuery.clauses.none { matchesContextQuery(it.query, item.entry.contexts) }
+            } else {
+                matchesContextQuery(contextFilterQuery, item.entry.contexts)
+            }
+            if (!contextMatches) continue
+            candidates.add(item)
+        }
+
+        sortCandidates(candidates)
+        return PreparedLookup(keyStr, matchedTokens, prefixToken, candidates)
+    }
+
+    private fun analyzeLookupKey(key: CharSequence): Triple<String, Set<String>, String?> {
         val keyStr = key.toString()
         val tokens = queryAnalyzer.tokenize("", keyStr)
         val matchedTokens = HashSet<String>()
@@ -175,29 +413,107 @@ public open class AnalyzingInfixSuggester(
                 matchedTokens.add(lastToken.term)
             }
         }
+        return Triple(keyStr, matchedTokens, prefixToken)
+    }
 
-        val hasTextQuery = matchedTokens.isNotEmpty() || prefixToken != null
-        val hasContextFilter = !contexts.isNullOrEmpty()
-        if (!hasTextQuery && !hasContextFilter) {
-            return null
-        }
-
-        val candidates = ArrayList<IndexedEntry>()
-        for (item in indexedEntries) {
-            if (hasContextFilter && item.entry.contexts.none { it in contexts!! }) {
-                continue
-            }
-            if (hasTextQuery && !matchesTerms(item.terms, matchedTokens, prefixToken, allTermsRequired)) {
-                continue
-            }
-            candidates.add(item)
-        }
-
+    private fun sortCandidates(candidates: ArrayList<IndexedEntry>) {
         candidates.sortWith { a, b ->
             val wCmp = b.entry.weight.compareTo(a.entry.weight)
             if (wCmp != 0) wCmp else a.order.compareTo(b.order)
         }
-        return PreparedLookup(keyStr, matchedTokens, prefixToken, candidates)
+    }
+
+    private fun matchesContextQuery(query: Query, docContexts: Set<String>): Boolean = when (query) {
+        is TermQuery -> query.field == CONTEXTS_FIELD_NAME && query.term in docContexts
+        is PrefixQuery -> query.field == CONTEXTS_FIELD_NAME && docContexts.any { it.startsWith(query.prefix) }
+        is TermInSetQuery -> query.field == CONTEXTS_FIELD_NAME && docContexts.any { it in query.terms }
+        is WildcardQuery -> query.field == CONTEXTS_FIELD_NAME && docContexts.any { matchesWildcard(it, query.pattern) }
+        is RegexpQuery -> query.field == CONTEXTS_FIELD_NAME && docContexts.any { query.matches(it) }
+        is MatchAllDocsQuery -> true
+        is MatchNoDocsQuery -> false
+        is BoostQuery -> matchesContextQuery(query.query, docContexts)
+        is ConstantScoreQuery -> matchesContextQuery(query.query, docContexts)
+        is BooleanQuery -> {
+            if (query.clauses.isEmpty()) {
+                false
+            } else {
+                var mustOrFilterCount = 0
+                var shouldCount = 0
+                var shouldMatched = 0
+                var allRequiredOk = true
+                for (clause in query.clauses) {
+                    val matched = matchesContextQuery(clause.query, docContexts)
+                    when (clause.occur) {
+                        Occur.Must, Occur.Filter -> {
+                            mustOrFilterCount++
+                            if (!matched) {
+                                allRequiredOk = false
+                                break
+                            }
+                        }
+                        Occur.Should -> {
+                            shouldCount++
+                            if (matched) shouldMatched++
+                        }
+                        Occur.MustNot -> {
+                            if (matched) {
+                                allRequiredOk = false
+                                break
+                            }
+                        }
+                    }
+                }
+                if (!allRequiredOk) {
+                    false
+                } else {
+                    val requiredMinShould = if (mustOrFilterCount == 0 && query.minimumNumberShouldMatch == 0) {
+                        1
+                    } else {
+                        query.minimumNumberShouldMatch
+                    }
+                    if (shouldCount == 0 && mustOrFilterCount == 0) {
+                        false
+                    } else {
+                        shouldMatched >= requiredMinShould
+                    }
+                }
+            }
+        }
+        else -> false
+    }
+
+    private fun matchesWildcard(text: String, pattern: String): Boolean {
+        var ti = 0
+        var pi = 0
+        var starPi = -1
+        var starTi = 0
+        while (ti < text.length) {
+            if (pi < pattern.length && pattern[pi] == '\\' && pi + 1 < pattern.length) {
+                if (text[ti] == pattern[pi + 1]) {
+                    ti++
+                    pi += 2
+                    continue
+                }
+            } else if (pi < pattern.length && (pattern[pi] == '?' || pattern[pi] == text[ti])) {
+                ti++
+                pi++
+                continue
+            } else if (pi < pattern.length && pattern[pi] == '*') {
+                starPi = pi++
+                starTi = ti
+                continue
+            }
+            if (starPi != -1) {
+                pi = starPi + 1
+                ti = ++starTi
+            } else {
+                return false
+            }
+        }
+        while (pi < pattern.length && pattern[pi] == '*') {
+            pi++
+        }
+        return pi == pattern.length
     }
 
     private fun matchesTerms(
@@ -290,5 +606,23 @@ public open class AnalyzingInfixSuggester(
     public companion object {
         /** Default minimum prefix length (`4`), matching Lucene's `DEFAULT_MIN_PREFIX_CHARS`. */
         public const val DEFAULT_MIN_PREFIX_CHARS: Int = 4
+
+        /** Default all-terms-required setting (`true`), matching Lucene's `DEFAULT_ALL_TERMS_REQUIRED`. */
+        public const val DEFAULT_ALL_TERMS_REQUIRED: Boolean = true
+
+        /** Default highlight setting (`true`), matching Lucene's `DEFAULT_HIGHLIGHT`. */
+        public const val DEFAULT_HIGHLIGHT: Boolean = true
+
+        /** Field name used to store analyzed text tokens (`"text"`). */
+        public const val TEXT_FIELD_NAME: String = "text"
+
+        /** Field name used to store edge n-gram prefix tokens (`"textgrams"`). */
+        public const val TEXTGRAMS_FIELD_NAME: String = "textgrams"
+
+        /** Field name used to store exact surface text (`"exacttext"`). */
+        public const val EXACT_TEXT_FIELD_NAME: String = "exacttext"
+
+        /** Field name used when filtering suggestions by context (`"contexts"`). */
+        public const val CONTEXTS_FIELD_NAME: String = "contexts"
     }
 }

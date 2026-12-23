@@ -12,7 +12,7 @@ class DistanceFeatureTest {
         addDocument(Document(listOf(LongPointField("n", 9))))
     }
 
-    private fun scores(q: Query) = index.search(q, 10).scoreDocs.associate { it.docId to it.score }
+    private fun scores(q: Query) = index.search(q, 10).scoreDocs.associate { it.docId to it.score.toDouble() }
 
     @Test
     fun distanceFeaturesScoreByCloseness() {

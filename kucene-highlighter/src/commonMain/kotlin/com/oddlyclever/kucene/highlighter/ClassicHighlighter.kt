@@ -772,6 +772,9 @@ public open class QueryTermScorer(weightedTerms: List<WeightedTerm>) : Highlight
     }
 
     override fun getFragmentScore(): Float = totalScore
+
+    /** Hook invoked once all fragments for a document have been processed, matching Lucene. */
+    public open fun allFragmentsProcessed(): Unit = Unit
 }
 
 /**
@@ -797,8 +800,20 @@ public open class QueryScorer : HighlightScorer {
     /** Whether prefix/wildcard/fuzzy/regexp/range queries expand against document tokens (`true` by default). */
     public var expandMultiTermQuery: Boolean = true
 
+    /** Whether payloads are inspected during extraction (`false` by default, parity toggle). */
+    public var usePayloads: Boolean = false
+
+    /**
+     * Whether non-caching token streams would be wrapped for reset (`true` by default; parity toggle
+     * for Lucene's `QueryScorer.setWrapIfNotCachingTokenFilter`).
+     */
+    public var wrapIfNotCachingTokenFilter: Boolean = true
+
     /** Maximum character offset inspected while extracting span terms (`51_200` by default). */
     public var maxDocCharsToAnalyze: Int = ClassicHighlighter.DEFAULT_MAX_CHARS_TO_ANALYZE
+
+    /** Returns whether payloads are enabled on this scorer, matching Lucene's `isUsePayloads()`. */
+    public fun isUsePayloads(): Boolean = usePayloads
 
     /** Creates a position-aware scorer for [query], optionally scoped to [field] with fallback [defaultField]. */
     public constructor(
@@ -1387,6 +1402,7 @@ internal fun putWeightedSpanTerm(map: MutableMap<String, WeightedSpanTerm>, inco
 
 private fun collectFlatSpanTerms(query: SpanQuery, out: MutableSet<String>) {
     when (query) {
+        is com.oddlyclever.kucene.SpanGapQuery -> Unit
         is SpanTermQuery -> out.add(query.term)
         is SpanNearQuery -> query.clauses.forEach { collectFlatSpanTerms(it, out) }
         is SpanOrQuery -> query.clauses.forEach { collectFlatSpanTerms(it, out) }
@@ -1411,6 +1427,7 @@ private fun collectFlatSpanTerms(query: SpanQuery, out: MutableSet<String>) {
 
 private fun collectSpanMatchingTerms(query: SpanQuery, vocabulary: Set<String>, out: MutableSet<String>) {
     when (query) {
+        is com.oddlyclever.kucene.SpanGapQuery -> Unit
         is SpanTermQuery -> out.add(query.term)
         is SpanNearQuery -> query.clauses.forEach { collectSpanMatchingTerms(it, vocabulary, out) }
         is SpanOrQuery -> query.clauses.forEach { collectSpanMatchingTerms(it, vocabulary, out) }

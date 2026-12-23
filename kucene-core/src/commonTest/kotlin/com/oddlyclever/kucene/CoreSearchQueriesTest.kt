@@ -129,9 +129,9 @@ class CoreSearchQueriesTest {
         val topK = TopDocs(
             totalHits = 42,
             scoreDocs = listOf(
-                ScoreDoc(docId = 4, score = 0.95),
-                ScoreDoc(docId = 1, score = 0.72),
-                ScoreDoc(docId = 3, score = 0.51),
+                ScoreDoc(docId = 4, score = 0.95f),
+                ScoreDoc(docId = 1, score = 0.72f),
+                ScoreDoc(docId = 3, score = 0.51f),
             ),
         )
         val noMatchHook = NoMatchExplainer { _, doc, topN ->
@@ -267,7 +267,7 @@ class CoreSearchQueriesTest {
         return object : IndexReader() {
             private val ctx = listOf(LeafReaderContext(wrappedLeaf, ord = 0, docBase = 0))
             override fun leaves(): List<LeafReaderContext> = ctx
-            override fun close() = wrappedLeaf.close()
+            override fun doClose() = wrappedLeaf.close()
         }
     }
 

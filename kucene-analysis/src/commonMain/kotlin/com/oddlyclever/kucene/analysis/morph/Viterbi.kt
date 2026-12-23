@@ -81,6 +81,9 @@ public open class ViterbiPosition {
     /** Returns the word dictionary ID of incoming path [index]. */
     public fun getBackId(index: Int): Int = backIds[index]
 
+    /** Returns the word dictionary ID of incoming path [index] (matching Lucene's `getBackID`). */
+    public fun getBackID(index: Int): Int = getBackId(index)
+
     /** Returns the path slot index at the backpointer position of incoming path [index]. */
     public fun getBackIndex(index: Int): Int = backIndices[index]
 
@@ -89,148 +92,19 @@ public open class ViterbiPosition {
 
     /** Returns the right context ID produced by incoming path [index]. */
     public fun getLastRightId(index: Int): Int = lastRightIds[index]
+
+    /** Returns the right context ID produced by incoming path [index] (matching Lucene's `getLastRightID`). */
+    public fun getLastRightID(index: Int): Int = getLastRightId(index)
 }
 
-/**
- * Extended [ViterbiPosition] recording forward links used for N-best lattice construction, matching
- * Apache Lucene's `ViterbiNBest.PositionNBest`.
- */
-public class ViterbiPositionNBest : ViterbiPosition() {
-    internal var forwardCount: Int = 0
-    internal var forwardPos: IntArray = IntArray(8)
-    internal var forwardId: IntArray = IntArray(8)
-    internal var forwardIndex: IntArray = IntArray(8)
-    internal var forwardType: Array<MorphTokenType?> = arrayOfNulls(8)
+/** Alias for [ViterbiNBest.PositionNBest] matching `org.apache.lucene.analysis.morph.ViterbiNBest.PositionNBest`. */
+public typealias ViterbiPositionNBest = ViterbiNBest.PositionNBest
 
-    private fun growForward() {
-        val newLen = forwardPos.size * 2
-        forwardPos = forwardPos.copyOf(newLen)
-        forwardId = forwardId.copyOf(newLen)
-        forwardIndex = forwardIndex.copyOf(newLen)
-        forwardType = forwardType.copyOf(newLen)
-    }
+/** Alias for [Viterbi.WrappedPositionArray] matching `org.apache.lucene.analysis.morph.Viterbi.WrappedPositionArray`. */
+public typealias ViterbiPositionArray<U> = Viterbi.WrappedPositionArray<U>
 
-    /** Appends a forward arc link from this position. */
-    public fun addForward(
-        forwardPosValue: Int,
-        forwardIndexValue: Int,
-        forwardIdValue: Int,
-        forwardTypeValue: MorphTokenType,
-    ) {
-        if (forwardCount == forwardPos.size) {
-            growForward()
-        }
-        forwardPos[forwardCount] = forwardPosValue
-        forwardIndex[forwardCount] = forwardIndexValue
-        forwardId[forwardCount] = forwardIdValue
-        forwardType[forwardCount] = forwardTypeValue
-        forwardCount++
-    }
-
-    override fun reset() {
-        super.reset()
-        forwardCount = 0
-    }
-
-    /** Returns the count of forward arcs stored on this position. */
-    public fun getForwardCount(): Int = forwardCount
-
-    /** Sets the forward arc count. */
-    public fun setForwardCount(forwardCount: Int) {
-        this.forwardCount = forwardCount
-    }
-
-    /** Returns the [MorphTokenType] of forward arc [index]. */
-    public fun getForwardType(index: Int): MorphTokenType = forwardType[index]!!
-
-    /** Returns the word dictionary ID of forward arc [index]. */
-    public fun getForwardId(index: Int): Int = forwardId[index]
-
-    /** Returns the destination position of forward arc [index]. */
-    public fun getForwardPos(index: Int): Int = forwardPos[index]
-}
-
-/**
- * Circular power-of-two ring buffer holding [ViterbiPosition] instances indexed by input offset,
- * matching Apache Lucene's `Viterbi.WrappedPositionArray`.
- */
-public class ViterbiPositionArray<U : ViterbiPosition>(
-    private val factory: () -> U,
-) {
-    private var positions: Array<ViterbiPosition?> = Array(8) { idx ->
-        factory().also { it.pos = idx }
-    }
-    private var nextWrite: Int = 0
-    internal var nextPos: Int = 0
-    private var count: Int = 0
-
-    /** Resets all positions and cursor pointers to the beginning of an input buffer. */
-    public fun reset() {
-        nextWrite--
-        while (count > 0) {
-            if (nextWrite == -1) {
-                nextWrite = positions.size - 1
-            }
-            positions[nextWrite--]!!.reset()
-            count--
-        }
-        nextWrite = 0
-        nextPos = 0
-        count = 0
-    }
-
-    /** Returns the position object for [pos], growing and advancing the ring buffer as needed. */
-    @Suppress("UNCHECKED_CAST")
-    public fun get(pos: Int): U {
-        while (pos >= nextPos) {
-            if (count == positions.size) {
-                val newPositions = arrayOfNulls<ViterbiPosition>(positions.size * 2)
-                positions.copyInto(newPositions, destinationOffset = 0, startIndex = nextWrite, endIndex = positions.size)
-                positions.copyInto(newPositions, destinationOffset = positions.size - nextWrite, startIndex = 0, endIndex = nextWrite)
-                for (i in positions.size until newPositions.size) {
-                    newPositions[i] = factory()
-                }
-                nextWrite = positions.size
-                positions = newPositions
-            }
-            if (nextWrite == positions.size) {
-                nextWrite = 0
-            }
-            val slot = positions[nextWrite++]!!
-            require(slot.count == 0) { "Slot at write cursor was not reset before reuse" }
-            slot.pos = nextPos++
-            count++
-        }
-        require(inBounds(pos)) { "Position $pos out of bounds (nextPos=$nextPos, count=$count)" }
-        val index = getIndex(pos)
-        return positions[index] as U
-    }
-
-    /** Frees circular buffer slots strictly before [pos]. */
-    public fun freeBefore(pos: Int) {
-        val toFree = count - (nextPos - pos)
-        var index = nextWrite - count
-        if (index < 0) {
-            index += positions.size
-        }
-        for (i in 0 until toFree) {
-            if (index == positions.size) {
-                index = 0
-            }
-            positions[index]!!.reset()
-            index++
-        }
-        count -= toFree
-    }
-
-    internal fun inBounds(pos: Int): Boolean = pos < nextPos && pos >= nextPos - count
-
-    private fun getIndex(pos: Int): Int {
-        var index = nextWrite - (nextPos - pos)
-        if (index < 0) index += positions.size
-        return index
-    }
-}
+/** Alias for [ViterbiNBest.Lattice] matching `org.apache.lucene.analysis.morph.ViterbiNBest.Lattice`. */
+public typealias ViterbiLattice<U> = ViterbiNBest.Lattice<U>
 
 /**
  * Abstract Viterbi dynamic programming search engine over character sequences, matching Apache
@@ -244,8 +118,90 @@ public abstract class Viterbi<T : MorphToken, U : ViterbiPosition> protected con
     protected val costs: ConnectionCosts,
     positionFactory: () -> U,
 ) {
+    /**
+     * Circular power-of-two ring buffer holding [ViterbiPosition] instances indexed by input offset,
+     * matching Apache Lucene's `Viterbi.WrappedPositionArray`.
+     */
+    public class WrappedPositionArray<U : ViterbiPosition>(
+        private val factory: () -> U,
+    ) {
+        private var positions: Array<ViterbiPosition?> = Array(8) { idx ->
+            factory().also { it.pos = idx }
+        }
+        private var nextWrite: Int = 0
+        internal var nextPos: Int = 0
+        private var count: Int = 0
+
+        /** Resets all positions and cursor pointers to the beginning of an input buffer. */
+        public fun reset() {
+            nextWrite--
+            while (count > 0) {
+                if (nextWrite == -1) {
+                    nextWrite = positions.size - 1
+                }
+                positions[nextWrite--]!!.reset()
+                count--
+            }
+            nextWrite = 0
+            nextPos = 0
+            count = 0
+        }
+
+        /** Returns the position object for [pos], growing and advancing the ring buffer as needed. */
+        @Suppress("UNCHECKED_CAST")
+        public fun get(pos: Int): U {
+            while (pos >= nextPos) {
+                if (count == positions.size) {
+                    val newPositions = arrayOfNulls<ViterbiPosition>(positions.size * 2)
+                    positions.copyInto(newPositions, destinationOffset = 0, startIndex = nextWrite, endIndex = positions.size)
+                    positions.copyInto(newPositions, destinationOffset = positions.size - nextWrite, startIndex = 0, endIndex = nextWrite)
+                    for (i in positions.size until newPositions.size) {
+                        newPositions[i] = factory()
+                    }
+                    nextWrite = positions.size
+                    positions = newPositions
+                }
+                if (nextWrite == positions.size) {
+                    nextWrite = 0
+                }
+                val slot = positions[nextWrite++]!!
+                require(slot.count == 0) { "Slot at write cursor was not reset before reuse" }
+                slot.pos = nextPos++
+                count++
+            }
+            require(inBounds(pos)) { "Position $pos out of bounds (nextPos=$nextPos, count=$count)" }
+            val index = getIndex(pos)
+            return positions[index] as U
+        }
+
+        /** Frees circular buffer slots strictly before [pos]. */
+        public fun freeBefore(pos: Int) {
+            val toFree = count - (nextPos - pos)
+            var index = nextWrite - count
+            if (index < 0) {
+                index += positions.size
+            }
+            for (i in 0 until toFree) {
+                if (index == positions.size) {
+                    index = 0
+                }
+                positions[index]!!.reset()
+                index++
+            }
+            count -= toFree
+        }
+
+        internal fun inBounds(pos: Int): Boolean = pos < nextPos && pos >= nextPos - count
+
+        private fun getIndex(pos: Int): Int {
+            var index = nextWrite - (nextPos - pos)
+            if (index < 0) index += positions.size
+            return index
+        }
+    }
+
     /** Circular array of active lattice positions. */
-    protected val positions: ViterbiPositionArray<U> = ViterbiPositionArray(positionFactory)
+    protected val positions: WrappedPositionArray<U> = WrappedPositionArray(positionFactory)
 
     /** Current input sequence being analyzed. */
     protected var input: CharSequence = ""
@@ -279,6 +235,11 @@ public abstract class Viterbi<T : MorphToken, U : ViterbiPosition> protected con
     public fun resetInput(text: CharSequence) {
         input = text
         resetState()
+    }
+
+    /** Resets the backing character input buffer to empty or [text], matching `Viterbi.resetBuffer`. */
+    public open fun resetBuffer(text: CharSequence = "") {
+        input = text
     }
 
     /** Clears pending tokens and initializes the BOS sentinel at position `0`. */
@@ -536,292 +497,8 @@ public abstract class Viterbi<T : MorphToken, U : ViterbiPosition> protected con
 }
 
 /**
- * Forward/backward cost lattice constructed over a [ViterbiNBest] segment for exact N-best path
- * enumeration and `probeDelta` queries, matching Apache Lucene's `ViterbiNBest.Lattice`.
- */
-public class ViterbiLattice<U : MorphData> {
-    internal var rootBase: Int = 0
-        private set
-    private var rootSize: Int = 0
-    private var lRoot: IntArray = IntArray(0)
-    private var rRoot: IntArray = IntArray(0)
-
-    private var nodeCount: Int = 0
-    private var nodeDicType: Array<MorphTokenType?> = emptyArray()
-    private var nodeWordId: IntArray = IntArray(0)
-    private var nodeMark: IntArray = IntArray(0)
-    private var nodeLeftId: IntArray = IntArray(0)
-    private var nodeRightId: IntArray = IntArray(0)
-    private var nodeWordCost: IntArray = IntArray(0)
-    private var nodeLeftCost: IntArray = IntArray(0)
-    private var nodeRightCost: IntArray = IntArray(0)
-    private var nodeLeftNode: IntArray = IntArray(0)
-    private var nodeRightNode: IntArray = IntArray(0)
-    private var nodeLeft: IntArray = IntArray(0)
-    private var nodeRight: IntArray = IntArray(0)
-    private var nodeLeftChain: IntArray = IntArray(0)
-    private var nodeRightChain: IntArray = IntArray(0)
-
-    private var useEOS: Boolean = false
-    private var dictionaryMap: Map<MorphTokenType, MorphDictionary<out U>> = emptyMap()
-
-    /** Returns the relative left offset of [node]. */
-    public fun getNodeLeft(node: Int): Int = nodeLeft[node]
-
-    /** Returns the relative right offset of [node]. */
-    public fun getNodeRight(node: Int): Int = nodeRight[node]
-
-    /** Returns the [MorphTokenType] of [node]. */
-    public fun getNodeDicType(node: Int): MorphTokenType = nodeDicType[node]!!
-
-    /** Returns the dictionary word ID of [node]. */
-    public fun getNodeWordId(node: Int): Int = nodeWordId[node]
-
-    /** Returns the buffer offset of the lattice origin (`rootBase`). */
-    public fun getRootBase(): Int = rootBase
-
-    private fun setupRoot(baseOffset: Int, lastOffset: Int) {
-        val size = lastOffset - baseOffset + 1
-        if (lRoot.size < size) {
-            lRoot = IntArray(size)
-            rRoot = IntArray(size)
-        }
-        lRoot.fill(-1, 0, size)
-        rRoot.fill(-1, 0, size)
-        rootSize = size
-        rootBase = baseOffset
-    }
-
-    private fun reserve(n: Int) {
-        if (nodeWordId.size >= n) return
-        nodeDicType = arrayOfNulls(n)
-        nodeWordId = IntArray(n)
-        nodeMark = IntArray(n)
-        nodeLeftId = IntArray(n)
-        nodeRightId = IntArray(n)
-        nodeWordCost = IntArray(n)
-        nodeLeftCost = IntArray(n)
-        nodeRightCost = IntArray(n)
-        nodeLeftNode = IntArray(n)
-        nodeRightNode = IntArray(n)
-        nodeLeft = IntArray(n)
-        nodeRight = IntArray(n)
-        nodeLeftChain = IntArray(n)
-        nodeRightChain = IntArray(n)
-    }
-
-    private fun addNode(dicType: MorphTokenType, wordId: Int, left: Int, right: Int): Int {
-        val node = nodeCount++
-        nodeDicType[node] = dicType
-        nodeWordId[node] = wordId
-        nodeMark[node] = 0
-        if (wordId < 0) {
-            nodeWordCost[node] = 0
-            nodeLeftCost[node] = 0
-            nodeRightCost[node] = 0
-            nodeLeftId[node] = 0
-            nodeRightId[node] = 0
-        } else {
-            val dic = dictionaryMap.getValue(dicType)
-            nodeWordCost[node] = dic.getWordCost(wordId)
-            nodeLeftId[node] = dic.getLeftId(wordId)
-            nodeRightId[node] = dic.getRightId(wordId)
-        }
-        nodeLeft[node] = left
-        nodeRight[node] = right
-        if (left >= 0) {
-            nodeLeftChain[node] = lRoot[left]
-            lRoot[left] = node
-        } else {
-            nodeLeftChain[node] = -1
-        }
-        if (right >= 0) {
-            nodeRightChain[node] = rRoot[right]
-            rRoot[right] = node
-        } else {
-            nodeRightChain[node] = -1
-        }
-        return node
-    }
-
-    internal fun setup(
-        dictionaryMap: Map<MorphTokenType, MorphDictionary<out U>>,
-        positions: ViterbiPositionArray<ViterbiPositionNBest>,
-        prevOffset: Int,
-        endOffset: Int,
-        useEOS: Boolean,
-    ) {
-        this.dictionaryMap = dictionaryMap
-        this.useEOS = useEOS
-        setupRoot(prevOffset, endOffset)
-        var posCount = 2
-        for (i in prevOffset + 1..endOffset) {
-            posCount += positions.get(i).count
-        }
-        reserve(posCount)
-        nodeCount = 0
-
-        val first = positions.get(prevOffset)
-        addNode(first.getBackType(0), first.getBackId(0), -1, 0) // node 0 = BOS
-        addNode(MorphTokenType.KNOWN, -1, endOffset - rootBase, -1) // node 1 = EOS
-
-        for (offset in endOffset downTo prevOffset + 1) {
-            val right = offset - rootBase
-            if (lRoot[right] >= 0) {
-                val p = positions.get(offset)
-                for (i in 0 until p.count) {
-                    addNode(p.getBackType(i), p.getBackId(i), p.getBackPos(i) - rootBase, right)
-                }
-            }
-        }
-    }
-
-    internal fun markUnreachable() {
-        for (index in 1 until rootSize - 1) {
-            if (rRoot[index] < 0) {
-                var node = lRoot[index]
-                while (node >= 0) {
-                    nodeMark[node] = -1
-                    node = nodeLeftChain[node]
-                }
-            }
-        }
-    }
-
-    private fun connectionCost(costs: ConnectionCosts, left: Int, right: Int): Int {
-        val leftId = nodeLeftId[right]
-        return if (leftId == 0 && !useEOS) 0 else costs.get(nodeRightId[left], leftId)
-    }
-
-    internal fun calcLeftCost(costs: ConnectionCosts) {
-        for (index in 0 until rootSize) {
-            var node = lRoot[index]
-            while (node >= 0) {
-                if (nodeMark[node] >= 0) {
-                    var leastNode = -1
-                    var leastCost = Int.MAX_VALUE
-                    var leftNode = rRoot[index]
-                    while (leftNode >= 0) {
-                        if (nodeMark[leftNode] >= 0) {
-                            val cost = nodeLeftCost[leftNode] +
-                                nodeWordCost[leftNode] +
-                                connectionCost(costs, leftNode, node)
-                            if (cost < leastCost) {
-                                leastCost = cost
-                                leastNode = leftNode
-                            }
-                        }
-                        leftNode = nodeRightChain[leftNode]
-                    }
-                    nodeLeftNode[node] = leastNode
-                    nodeLeftCost[node] = leastCost
-                }
-                node = nodeLeftChain[node]
-            }
-        }
-    }
-
-    internal fun calcRightCost(costs: ConnectionCosts) {
-        for (index in rootSize - 1 downTo 0) {
-            var node = rRoot[index]
-            while (node >= 0) {
-                if (nodeMark[node] >= 0) {
-                    var leastNode = -1
-                    var leastCost = Int.MAX_VALUE
-                    var rightNode = lRoot[index]
-                    while (rightNode >= 0) {
-                        if (nodeMark[rightNode] >= 0) {
-                            val cost = nodeRightCost[rightNode] +
-                                nodeWordCost[rightNode] +
-                                connectionCost(costs, node, rightNode)
-                            if (cost < leastCost) {
-                                leastCost = cost
-                                leastNode = rightNode
-                            }
-                        }
-                        rightNode = nodeLeftChain[rightNode]
-                    }
-                    nodeRightNode[node] = leastNode
-                    nodeRightCost[node] = leastCost
-                }
-                node = nodeRightChain[node]
-            }
-        }
-    }
-
-    internal fun bestCost(): Int = nodeLeftCost[1]
-
-    /** Returns the total cost of paths passing through [node]. */
-    public fun cost(node: Int): Int = nodeLeftCost[node] + nodeWordCost[node] + nodeRightCost[node]
-
-    private fun markSameSpanNode(refNode: Int, value: Int) {
-        val left = nodeLeft[refNode]
-        val right = nodeRight[refNode]
-        var node = lRoot[left]
-        while (node >= 0) {
-            if (nodeRight[node] == right) {
-                nodeMark[node] = value
-            }
-            node = nodeLeftChain[node]
-        }
-    }
-
-    internal fun bestPathNodeList(): IntArray {
-        val list = ArrayList<Int>()
-        var node = nodeRightNode[0]
-        while (node != 1) {
-            list.add(node)
-            markSameSpanNode(node, 1)
-            node = nodeRightNode[node]
-        }
-        return list.toIntArray()
-    }
-
-    internal fun nBestNodeList(n: Int): IntArray {
-        val list = ArrayList<Int>()
-        var leastCost = Int.MAX_VALUE
-        var leastLeft = -1
-        var leastRight = -1
-        for (node in 2 until nodeCount) {
-            if (nodeMark[node] == 0) {
-                val c = cost(node)
-                if (c < leastCost) {
-                    leastCost = c
-                    leastLeft = nodeLeft[node]
-                    leastRight = nodeRight[node]
-                    list.clear()
-                    list.add(node)
-                } else if (c == leastCost && (nodeLeft[node] != leastLeft || nodeRight[node] != leastRight)) {
-                    list.add(node)
-                }
-            }
-        }
-        for (node in list) {
-            markSameSpanNode(node, n)
-        }
-        return list.toIntArray()
-    }
-
-    /** Returns the minimum cost difference relative to [bestCost] for a token spanning `[start, end)`. */
-    public fun probeDelta(start: Int, end: Int): Int {
-        val left = start - rootBase
-        val right = end - rootBase
-        if (left < 0 || rootSize < right) return Int.MAX_VALUE
-        var probedCost = Int.MAX_VALUE
-        var node = lRoot[left]
-        while (node >= 0) {
-            if (nodeRight[node] == right) {
-                probedCost = minOf(probedCost, cost(node))
-            }
-            node = nodeLeftChain[node]
-        }
-        return probedCost - bestCost()
-    }
-}
-
-/**
  * [Viterbi] subclass supporting N-best alternative path generation via a forward/backward
- * [ViterbiLattice], matching Apache Lucene's `org.apache.lucene.analysis.morph.ViterbiNBest`.
+ * [Lattice], matching Apache Lucene's `org.apache.lucene.analysis.morph.ViterbiNBest`.
  */
 public abstract class ViterbiNBest<T : MorphToken, U : MorphData> protected constructor(
     systemMatcher: MorphPrefixMatcher,
@@ -829,19 +506,362 @@ public abstract class ViterbiNBest<T : MorphToken, U : MorphData> protected cons
     userMatcher: MorphPrefixMatcher?,
     userDictionary: MorphDictionary<out MorphData>?,
     costs: ConnectionCosts,
-) : Viterbi<T, ViterbiPositionNBest>(
+) : Viterbi<T, ViterbiNBest.PositionNBest>(
     systemMatcher = systemMatcher,
     systemDictionary = systemDictionary,
     userMatcher = userMatcher,
     userDictionary = userDictionary,
     costs = costs,
-    positionFactory = ::ViterbiPositionNBest,
+    positionFactory = { PositionNBest() },
 ) {
+    /**
+     * Extended [ViterbiPosition] recording forward links used for N-best lattice construction,
+     * matching Apache Lucene's `ViterbiNBest.PositionNBest`.
+     */
+    public class PositionNBest : ViterbiPosition() {
+        internal var forwardCount: Int = 0
+        internal var forwardPos: IntArray = IntArray(8)
+        internal var forwardId: IntArray = IntArray(8)
+        internal var forwardIndex: IntArray = IntArray(8)
+        internal var forwardType: Array<MorphTokenType?> = arrayOfNulls(8)
+
+        private fun growForward() {
+            val newLen = forwardPos.size * 2
+            forwardPos = forwardPos.copyOf(newLen)
+            forwardId = forwardId.copyOf(newLen)
+            forwardIndex = forwardIndex.copyOf(newLen)
+            forwardType = forwardType.copyOf(newLen)
+        }
+
+        /** Appends a forward arc link from this position. */
+        public fun addForward(
+            forwardPosValue: Int,
+            forwardIndexValue: Int,
+            forwardIdValue: Int,
+            forwardTypeValue: MorphTokenType,
+        ) {
+            if (forwardCount == forwardPos.size) {
+                growForward()
+            }
+            forwardPos[forwardCount] = forwardPosValue
+            forwardIndex[forwardCount] = forwardIndexValue
+            forwardId[forwardCount] = forwardIdValue
+            forwardType[forwardCount] = forwardTypeValue
+            forwardCount++
+        }
+
+        override fun reset() {
+            super.reset()
+            forwardCount = 0
+        }
+
+        /** Returns the count of forward arcs stored on this position. */
+        public fun getForwardCount(): Int = forwardCount
+
+        /** Sets the forward arc count. */
+        public fun setForwardCount(forwardCount: Int) {
+            this.forwardCount = forwardCount
+        }
+
+        /** Returns the [MorphTokenType] of forward arc [index]. */
+        public fun getForwardType(index: Int): MorphTokenType = forwardType[index]!!
+
+        /** Returns the word dictionary ID of forward arc [index]. */
+        public fun getForwardId(index: Int): Int = forwardId[index]
+
+        /** Returns the destination position of forward arc [index]. */
+        public fun getForwardPos(index: Int): Int = forwardPos[index]
+    }
+
+    /**
+     * Forward/backward cost lattice constructed over a [ViterbiNBest] segment for exact N-best
+     * path enumeration and `probeDelta` queries, matching Apache Lucene's `ViterbiNBest.Lattice`.
+     */
+    public class Lattice<U : MorphData> {
+        internal var rootBase: Int = 0
+            private set
+        private var rootSize: Int = 0
+        private var lRoot: IntArray = IntArray(0)
+        private var rRoot: IntArray = IntArray(0)
+
+        private var nodeCount: Int = 0
+        private var nodeDicType: Array<MorphTokenType?> = emptyArray()
+        private var nodeWordId: IntArray = IntArray(0)
+        private var nodeMark: IntArray = IntArray(0)
+        private var nodeLeftId: IntArray = IntArray(0)
+        private var nodeRightId: IntArray = IntArray(0)
+        private var nodeWordCost: IntArray = IntArray(0)
+        private var nodeLeftCost: IntArray = IntArray(0)
+        private var nodeRightCost: IntArray = IntArray(0)
+        private var nodeLeftNode: IntArray = IntArray(0)
+        private var nodeRightNode: IntArray = IntArray(0)
+        private var nodeLeft: IntArray = IntArray(0)
+        private var nodeRight: IntArray = IntArray(0)
+        private var nodeLeftChain: IntArray = IntArray(0)
+        private var nodeRightChain: IntArray = IntArray(0)
+
+        private var useEOS: Boolean = false
+        private var dictionaryMap: Map<MorphTokenType, MorphDictionary<out U>> = emptyMap()
+
+        /** Returns the relative left offset of [node]. */
+        public fun getNodeLeft(node: Int): Int = nodeLeft[node]
+
+        /** Returns the relative right offset of [node]. */
+        public fun getNodeRight(node: Int): Int = nodeRight[node]
+
+        /** Returns the [MorphTokenType] of [node]. */
+        public fun getNodeDicType(node: Int): MorphTokenType = nodeDicType[node]!!
+
+        /** Returns the dictionary word ID of [node]. */
+        public fun getNodeWordId(node: Int): Int = nodeWordId[node]
+
+        /** Returns the buffer offset of the lattice origin (`rootBase`). */
+        public fun getRootBase(): Int = rootBase
+
+        private fun setupRoot(baseOffset: Int, lastOffset: Int) {
+            val size = lastOffset - baseOffset + 1
+            if (lRoot.size < size) {
+                lRoot = IntArray(size)
+                rRoot = IntArray(size)
+            }
+            lRoot.fill(-1, 0, size)
+            rRoot.fill(-1, 0, size)
+            rootSize = size
+            rootBase = baseOffset
+        }
+
+        private fun reserve(n: Int) {
+            if (nodeWordId.size >= n) return
+            nodeDicType = arrayOfNulls(n)
+            nodeWordId = IntArray(n)
+            nodeMark = IntArray(n)
+            nodeLeftId = IntArray(n)
+            nodeRightId = IntArray(n)
+            nodeWordCost = IntArray(n)
+            nodeLeftCost = IntArray(n)
+            nodeRightCost = IntArray(n)
+            nodeLeftNode = IntArray(n)
+            nodeRightNode = IntArray(n)
+            nodeLeft = IntArray(n)
+            nodeRight = IntArray(n)
+            nodeLeftChain = IntArray(n)
+            nodeRightChain = IntArray(n)
+        }
+
+        private fun addNode(dicType: MorphTokenType, wordId: Int, left: Int, right: Int): Int {
+            val node = nodeCount++
+            nodeDicType[node] = dicType
+            nodeWordId[node] = wordId
+            nodeMark[node] = 0
+            if (wordId < 0) {
+                nodeWordCost[node] = 0
+                nodeLeftCost[node] = 0
+                nodeRightCost[node] = 0
+                nodeLeftId[node] = 0
+                nodeRightId[node] = 0
+            } else {
+                val dic = dictionaryMap.getValue(dicType)
+                nodeWordCost[node] = dic.getWordCost(wordId)
+                nodeLeftId[node] = dic.getLeftId(wordId)
+                nodeRightId[node] = dic.getRightId(wordId)
+            }
+            nodeLeft[node] = left
+            nodeRight[node] = right
+            if (left >= 0) {
+                nodeLeftChain[node] = lRoot[left]
+                lRoot[left] = node
+            } else {
+                nodeLeftChain[node] = -1
+            }
+            if (right >= 0) {
+                nodeRightChain[node] = rRoot[right]
+                rRoot[right] = node
+            } else {
+                nodeRightChain[node] = -1
+            }
+            return node
+        }
+
+        internal fun setup(
+            dictionaryMap: Map<MorphTokenType, MorphDictionary<out U>>,
+            positions: WrappedPositionArray<PositionNBest>,
+            prevOffset: Int,
+            endOffset: Int,
+            useEOS: Boolean,
+        ) {
+            this.dictionaryMap = dictionaryMap
+            this.useEOS = useEOS
+            setupRoot(prevOffset, endOffset)
+            var posCount = 2
+            for (i in prevOffset + 1..endOffset) {
+                posCount += positions.get(i).count
+            }
+            reserve(posCount)
+            nodeCount = 0
+
+            val first = positions.get(prevOffset)
+            addNode(first.getBackType(0), first.getBackId(0), -1, 0) // node 0 = BOS
+            addNode(MorphTokenType.KNOWN, -1, endOffset - rootBase, -1) // node 1 = EOS
+
+            for (offset in endOffset downTo prevOffset + 1) {
+                val right = offset - rootBase
+                if (lRoot[right] >= 0) {
+                    val p = positions.get(offset)
+                    for (i in 0 until p.count) {
+                        addNode(p.getBackType(i), p.getBackId(i), p.getBackPos(i) - rootBase, right)
+                    }
+                }
+            }
+        }
+
+        internal fun markUnreachable() {
+            for (index in 1 until rootSize - 1) {
+                if (rRoot[index] < 0) {
+                    var node = lRoot[index]
+                    while (node >= 0) {
+                        nodeMark[node] = -1
+                        node = nodeLeftChain[node]
+                    }
+                }
+            }
+        }
+
+        private fun connectionCost(costs: ConnectionCosts, left: Int, right: Int): Int {
+            val leftId = nodeLeftId[right]
+            return if (leftId == 0 && !useEOS) 0 else costs.get(nodeRightId[left], leftId)
+        }
+
+        internal fun calcLeftCost(costs: ConnectionCosts) {
+            for (index in 0 until rootSize) {
+                var node = lRoot[index]
+                while (node >= 0) {
+                    if (nodeMark[node] >= 0) {
+                        var leastNode = -1
+                        var leastCost = Int.MAX_VALUE
+                        var leftNode = rRoot[index]
+                        while (leftNode >= 0) {
+                            if (nodeMark[leftNode] >= 0) {
+                                val cost = nodeLeftCost[leftNode] +
+                                    nodeWordCost[leftNode] +
+                                    connectionCost(costs, leftNode, node)
+                                if (cost < leastCost) {
+                                    leastCost = cost
+                                    leastNode = leftNode
+                                }
+                            }
+                            leftNode = nodeRightChain[leftNode]
+                        }
+                        nodeLeftNode[node] = leastNode
+                        nodeLeftCost[node] = leastCost
+                    }
+                    node = nodeLeftChain[node]
+                }
+            }
+        }
+
+        internal fun calcRightCost(costs: ConnectionCosts) {
+            for (index in rootSize - 1 downTo 0) {
+                var node = rRoot[index]
+                while (node >= 0) {
+                    if (nodeMark[node] >= 0) {
+                        var leastNode = -1
+                        var leastCost = Int.MAX_VALUE
+                        var rightNode = lRoot[index]
+                        while (rightNode >= 0) {
+                            if (nodeMark[rightNode] >= 0) {
+                                val cost = nodeRightCost[rightNode] +
+                                    nodeWordCost[rightNode] +
+                                    connectionCost(costs, node, rightNode)
+                                if (cost < leastCost) {
+                                    leastCost = cost
+                                    leastNode = rightNode
+                                }
+                            }
+                            rightNode = nodeLeftChain[rightNode]
+                        }
+                        nodeRightNode[node] = leastNode
+                        nodeRightCost[node] = leastCost
+                    }
+                    node = nodeRightChain[node]
+                }
+            }
+        }
+
+        internal fun bestCost(): Int = nodeLeftCost[1]
+
+        /** Returns the total cost of paths passing through [node]. */
+        public fun cost(node: Int): Int = nodeLeftCost[node] + nodeWordCost[node] + nodeRightCost[node]
+
+        private fun markSameSpanNode(refNode: Int, value: Int) {
+            val left = nodeLeft[refNode]
+            val right = nodeRight[refNode]
+            var node = lRoot[left]
+            while (node >= 0) {
+                if (nodeRight[node] == right) {
+                    nodeMark[node] = value
+                }
+                node = nodeLeftChain[node]
+            }
+        }
+
+        internal fun bestPathNodeList(): IntArray {
+            val list = ArrayList<Int>()
+            var node = nodeRightNode[0]
+            while (node != 1) {
+                list.add(node)
+                markSameSpanNode(node, 1)
+                node = nodeRightNode[node]
+            }
+            return list.toIntArray()
+        }
+
+        internal fun nBestNodeList(n: Int): IntArray {
+            val list = ArrayList<Int>()
+            var leastCost = Int.MAX_VALUE
+            var leastLeft = -1
+            var leastRight = -1
+            for (node in 2 until nodeCount) {
+                if (nodeMark[node] == 0) {
+                    val c = cost(node)
+                    if (c < leastCost) {
+                        leastCost = c
+                        leastLeft = nodeLeft[node]
+                        leastRight = nodeRight[node]
+                        list.clear()
+                        list.add(node)
+                    } else if (c == leastCost && (nodeLeft[node] != leastLeft || nodeRight[node] != leastRight)) {
+                        list.add(node)
+                    }
+                }
+            }
+            for (node in list) {
+                markSameSpanNode(node, n)
+            }
+            return list.toIntArray()
+        }
+
+        /** Returns the minimum cost difference relative to [bestCost] for a token spanning `[start, end)`. */
+        public fun probeDelta(start: Int, end: Int): Int {
+            val left = start - rootBase
+            val right = end - rootBase
+            if (left < 0 || rootSize < right) return Int.MAX_VALUE
+            var probedCost = Int.MAX_VALUE
+            var node = lRoot[left]
+            while (node >= 0) {
+                if (nodeRight[node] == right) {
+                    probedCost = minOf(probedCost, cost(node))
+                }
+                node = nodeLeftChain[node]
+            }
+            return probedCost - bestCost()
+        }
+    }
+
     /** Dictionaries keyed by [MorphTokenType] used by [lattice] cost lookups. */
     protected val dictionaryMap: MutableMap<MorphTokenType, MorphDictionary<out U>> = HashMap()
 
     /** Most recently constructed N-best lattice segment. */
-    protected var lattice: ViterbiLattice<U>? = null
+    protected var lattice: Lattice<U>? = null
 
     private var nBestCost: Int = 0
 

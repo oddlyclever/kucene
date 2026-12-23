@@ -142,6 +142,23 @@ class LuceneSurroundAndExtendableParityTest {
             }
         }
 
+        // makeLuceneQueryField expands terms against the index as Lucene does, so hits and scores match exactly.
+        withBothIndexes { kucene, searcher ->
+            for (qStr in validQueries) {
+                val lQuery = LuceneSurroundParser.parse(qStr).makeLuceneQueryField("body", LuceneBasicQueryFactory())
+                val kQuery = SurroundQueryParser.parse(qStr).makeLuceneQueryField("body", com.oddlyclever.kucene.queryparser.surround.query.BasicQueryFactory())
+                val lHits = searcher.search(lQuery, 20).scoreDocs.map { searcher.storedFields().document(it.doc).get("id") to it.score }
+                val kHits = kucene.search(kQuery, topN = 20).scoreDocs.map { kucene.document(it.docId).get("id")!! to it.score }
+                assertEquals(lHits, kHits, "Scored hits for makeLuceneQueryField '$qStr'")
+            }
+            // The basic-query budget is enforced while terms expand, as in Lucene.
+            val lTight = LuceneSurroundParser.parse("com* OR sys* OR qui*").makeLuceneQueryField("body", LuceneBasicQueryFactory(2))
+            val kTight = SurroundQueryParser.parse("com* OR sys* OR qui*").makeLuceneQueryField("body", com.oddlyclever.kucene.queryparser.surround.query.BasicQueryFactory(2))
+            val lFailed = runCatching { searcher.search(lTight, 20) }.isFailure
+            val kFailed = runCatching { kucene.search(kTight, topN = 20) }.isFailure
+            assertEquals(lFailed, kFailed, "basic query budget")
+        }
+
         val invalidQueries = listOf(
             "",
             "ab*",

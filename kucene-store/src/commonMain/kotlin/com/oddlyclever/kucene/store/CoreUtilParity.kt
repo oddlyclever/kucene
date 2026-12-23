@@ -97,6 +97,10 @@ public object SmallFloat {
 /**
  * Resource lifecycle, cleanup, and directory file-deletion utilities matching Apache Lucene's
  * `org.apache.lucene.util.IOUtils`.
+ *
+ * Lucene's JVM `java.nio.file.Path` / `java.io.Reader` / `Charset` helpers (`fsync`, `rm`,
+ * `getDecodingReader`) are intentionally omitted in pure-Kotlin `commonMain`; use [Directory.sync]
+ * and [Directory.deleteFile] for portable storage operations.
  */
 public object IOUtils {
     /** Standard UTF-8 charset name (`"UTF-8"`). */
@@ -140,6 +144,46 @@ public object IOUtils {
             }
         }
         // Explicitly ignored while already handling an upstream exception, matching Lucene IOUtils.
+    }
+
+    /**
+     * Closes [objects] attaching any close exceptions as suppressed on [priorException] (or
+     * throwing if [priorException] is `null`), matching `IOUtils.closeWhileSuppressingExceptions`.
+     */
+    public fun <T : Throwable> closeWhileSuppressingExceptions(priorException: T?, vararg objects: AutoCloseable?): T? =
+        closeWhileSuppressingExceptions(priorException, objects.asIterable())
+
+    /**
+     * Closes [objects] attaching any close exceptions as suppressed on [priorException], matching
+     * `IOUtils.closeWhileSuppressingExceptions`.
+     */
+    public fun <T : Throwable> closeWhileSuppressingExceptions(
+        priorException: T?,
+        objects: Iterable<AutoCloseable?>,
+    ): T? {
+        var result: Throwable? = priorException
+        for (obj in objects) {
+            if (obj == null) continue
+            try {
+                obj.close()
+            } catch (t: Throwable) {
+                result = useOrSuppress(result, t)
+            }
+        }
+        @Suppress("UNCHECKED_CAST")
+        return result as T?
+    }
+
+    /**
+     * Returns [resource] if non-null or throws [IllegalStateException] naming [name], matching
+     * Lucene's `IOUtils.requireResourceNonNull`.
+     */
+    public fun <T> requireResourceNonNull(resource: T?, name: String): T =
+        resource ?: throw IllegalStateException("The resource $name could not be found")
+
+    /** Rethrows [th], matching Lucene's `IOUtils.rethrowAlways`. */
+    public fun rethrowAlways(th: Throwable): Nothing {
+        throw th
     }
 
     /** Returns [first] with [second] attached as suppressed, or [second] when [first] is `null`. */
@@ -195,6 +239,30 @@ public object IOUtils {
             throw th
         }
     }
+
+    /**
+     * Deletes any existing [files] present in [dir], ignoring missing-file errors, matching
+     * Lucene's `IOUtils.deleteFilesIfExist`.
+     */
+    public fun deleteFilesIfExist(dir: Directory, vararg files: String) {
+        deleteFilesIfExist(dir, files.asIterable())
+    }
+
+    /**
+     * Deletes any existing [files] present in [dir], ignoring missing-file errors, matching
+     * Lucene's `IOUtils.deleteFilesIfExist`.
+     */
+    public fun deleteFilesIfExist(dir: Directory, files: Iterable<String>) {
+        val present = dir.listAll().toHashSet()
+        for (name in files) {
+            if (name in present) {
+                try {
+                    dir.deleteFile(name)
+                } catch (_: FileNotFoundStoreException) {
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -243,6 +311,12 @@ public open class PrintStreamInfoStream(
 
     override fun isEnabled(component: String): Boolean = true
 
+    /**
+     * Returns `true` when writing directly to system stdout/stderr; always `false` for generic KMP
+     * line sinks, matching Lucene's `PrintStreamInfoStream.isSystemStream` contract.
+     */
+    public open fun isSystemStream(): Boolean = false
+
     override fun close(): Unit = Unit
 
     public companion object {
@@ -255,6 +329,9 @@ public open class PrintStreamInfoStream(
 /**
  * Pure-Kotlin named service registry and service-name validator, matching Apache Lucene's
  * `org.apache.lucene.util.NamedSPILoader`.
+ *
+ * Lucene's JVM `ServiceLoader`-based `reload(ClassLoader)` is intentionally omitted in `commonMain`;
+ * services are registered explicitly via [register] or constructor initialization.
  */
 public class NamedSPILoader<S : NamedSPILoader.NamedSPI>(
     initialServices: Iterable<S> = emptyList(),

@@ -10,6 +10,9 @@ import com.oddlyclever.kucene.Token
  * Each accepted token adds `token.endOffset - token.startOffset` to the running count as long as
  * the count before that token is strictly less than [offsetLimit]. Once [offsetLimit] is reached
  * or exceeded, all subsequent tokens are omitted.
+ *
+ * Intentionally omits Lucene's streaming `incrementToken()` and `reset()` methods per RAD-0002,
+ * because Kucene's analysis pipeline operates over `List<Token>` via [filter] and [wrap].
  */
 public class OffsetLimitTokenFilter(
     public val offsetLimit: Int,

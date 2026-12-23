@@ -4,7 +4,7 @@ import com.oddlyclever.kucene.CharTermAttribute
 import com.oddlyclever.kucene.PositionIncrementAttribute
 import com.oddlyclever.kucene.StandardAnalyzer
 import com.oddlyclever.kucene.TokenStream
-import com.oddlyclever.kucene.apache.fst.IntsRef
+import com.oddlyclever.kucene.compat.lucene.fst.IntsRef
 import com.oddlyclever.kucene.store.ByteBuffersDirectory
 import com.oddlyclever.kucene.store.InfoStream
 import com.oddlyclever.kucene.store.automaton.Automata

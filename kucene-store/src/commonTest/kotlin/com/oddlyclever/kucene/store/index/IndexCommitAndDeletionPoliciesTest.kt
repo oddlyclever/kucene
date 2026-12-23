@@ -70,6 +70,9 @@ class IndexCommitAndDeletionPoliciesTest {
         // Reload persisted snapshot generation from Directory
         val reloaded = PersistentSnapshotDeletionPolicy(KeepOnlyLastCommitDeletionPolicy(), dir)
         assertEquals(1, reloaded.getSnapshotCount())
+        // As in Lucene, a policy can release only once a writer has initialised it.
+        assertFailsWith<IllegalStateException> { reloaded.release(pinned.getGeneration()) }
+        reloaded.onInit(listOf(s1, s2))
         reloaded.release(pinned.getGeneration())
         assertEquals(0, reloaded.getSnapshotCount())
     }

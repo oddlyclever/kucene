@@ -96,7 +96,7 @@ class ConcurrentSortedSetFacetCountsTest {
                 LeafReaderContext(reader = seg1, ord = 1, docBase = seg0.maxDoc),
             )
             override fun leaves(): List<LeafReaderContext> = contexts
-            override fun close() {
+            override fun doClose() {
                 seg0.close()
                 seg1.close()
             }

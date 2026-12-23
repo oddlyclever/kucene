@@ -108,7 +108,7 @@ class LuceneQueryParserUtilParityTest {
                 assertEquals(lTop.scoreDocs.size, kTop.scoreDocs.size, "Count mismatch on overload $i")
                 for (h in lTop.scoreDocs.indices) {
                     assertEquals(lTop.scoreDocs[h].doc, kTop.scoreDocs[h].docId, "Doc mismatch overload $i hit $h")
-                    assertEquals(lTop.scoreDocs[h].score.toDouble(), kTop.scoreDocs[h].score, 1e-5, "Score mismatch overload $i hit $h")
+                    assertEquals(lTop.scoreDocs[h].score.toDouble(), kTop.scoreDocs[h].score.toDouble(), 1e-5, "Score mismatch overload $i hit $h")
                 }
             }
         }

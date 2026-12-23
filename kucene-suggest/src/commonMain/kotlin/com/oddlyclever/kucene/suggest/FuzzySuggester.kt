@@ -2,8 +2,8 @@ package com.oddlyclever.kucene.suggest
 
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.StandardAnalyzer
-import com.oddlyclever.kucene.apache.fst.BytesRef
-import com.oddlyclever.kucene.apache.fst.Fst
+import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
+import com.oddlyclever.kucene.compat.lucene.fst.Fst
 
 /**
  * Autocomplete suggester extending [AnalyzingSuggester] with fuzzy edit-distance prefix matching
@@ -191,7 +191,7 @@ public class FuzzySuggester(
 
     private fun searchByteDfs(
         fst: Fst<OutputPair<Long, BytesRef>>,
-        bytesReader: com.oddlyclever.kucene.apache.fst.BytesReader,
+        bytesReader: com.oddlyclever.kucene.compat.lucene.fst.BytesReader,
         arc: Fst.Arc<OutputPair<Long, BytesRef>>,
         accOutput: OutputPair<Long, BytesRef>,
         accInput: MutableList<Int>,
@@ -250,7 +250,7 @@ public class FuzzySuggester(
 
     private fun searchUnicodeDfs(
         fst: Fst<OutputPair<Long, BytesRef>>,
-        bytesReader: com.oddlyclever.kucene.apache.fst.BytesReader,
+        bytesReader: com.oddlyclever.kucene.compat.lucene.fst.BytesReader,
         arc: Fst.Arc<OutputPair<Long, BytesRef>>,
         accOutput: OutputPair<Long, BytesRef>,
         accInput: MutableList<Int>,
@@ -306,7 +306,7 @@ public class FuzzySuggester(
 
     private fun collectUtf8CodePoints(
         fst: Fst<OutputPair<Long, BytesRef>>,
-        bytesReader: com.oddlyclever.kucene.apache.fst.BytesReader,
+        bytesReader: com.oddlyclever.kucene.compat.lucene.fst.BytesReader,
         startArc: Fst.Arc<OutputPair<Long, BytesRef>>,
         startOutput: OutputPair<Long, BytesRef>,
         startInput: MutableList<Int>,
@@ -347,7 +347,7 @@ public class FuzzySuggester(
 
     private fun descendContinuation(
         fst: Fst<OutputPair<Long, BytesRef>>,
-        bytesReader: com.oddlyclever.kucene.apache.fst.BytesReader,
+        bytesReader: com.oddlyclever.kucene.compat.lucene.fst.BytesReader,
         parentArc: Fst.Arc<OutputPair<Long, BytesRef>>,
         parentOut: OutputPair<Long, BytesRef>,
         accInput: MutableList<Int>,

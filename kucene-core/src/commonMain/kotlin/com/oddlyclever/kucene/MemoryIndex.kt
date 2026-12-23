@@ -409,7 +409,7 @@ public class MemoryIndex(
 
         override fun leaves(): List<LeafReaderContext> = contextList
 
-        override fun close() {
+        override fun doClose() {
             leaf.close()
         }
     }
@@ -570,7 +570,15 @@ public class MemoryIndex(
             return docId == target
         }
 
-        override fun stringValue(): String = value
+        // One document, one value: the dictionary holds just that value, with ordinal 0.
+        override fun ordValue(): Int = 0
+
+        override fun lookupOrd(ord: Int): ByteArray {
+            if (ord != 0) throw IndexOutOfBoundsException("ord $ord out of range 0..0")
+            return value.encodeToByteArray()
+        }
+
+        override fun getValueCount(): Int = 1
 
         override fun cost(): Long = 1L
     }

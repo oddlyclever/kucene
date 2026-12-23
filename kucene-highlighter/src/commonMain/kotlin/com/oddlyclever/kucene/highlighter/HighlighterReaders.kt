@@ -15,6 +15,7 @@ import com.oddlyclever.kucene.store.index.NumericDocValues
 import com.oddlyclever.kucene.store.index.PostingsEnum
 import com.oddlyclever.kucene.store.index.StoredDocument
 import com.oddlyclever.kucene.store.index.StoredFields
+import com.oddlyclever.kucene.store.index.TermVectors
 import com.oddlyclever.kucene.store.index.Terms
 import com.oddlyclever.kucene.store.index.TermsEnum
 import com.oddlyclever.kucene.store.index.VectorEncoding
@@ -27,6 +28,13 @@ import com.oddlyclever.kucene.store.index.VectorSimilarityKind
  *
  * The exposed [fieldInfos] derives its [IndexOptions] from [Terms.hasFreqs],
  * [Terms.hasPositions], and [Terms.hasOffsets], and sets `storePayloads = fieldTerms.hasPayloads()`.
+ *
+ * All Kucene [LeafReader] data accessors (`numericDocValues`, `binaryDocValues`,
+ * `sortedDocValues`, `sortedSetDocValues`, `sortedNumericDocValues`, `floatVectorValues`,
+ * `byteVectorValues`, `norms`, point queries, and [termVectors]) are inherited or implemented under
+ * Kotlin names. Lucene-internal segment/cache plumbing (`checkIntegrity`, `getCoreCacheHelper`,
+ * `getReaderCacheHelper`, `getDocValuesSkipper`, `getMetaData`, `searchNearestVectors`) is
+ * intentionally omitted.
  */
 public class TermVectorLeafReader(
     /** Single indexed field exposed by this reader. */
@@ -72,6 +80,8 @@ public class TermVectorLeafReader(
 
     override fun storedFields(): StoredFields = EMPTY_STORED_FIELDS
 
+    override fun termVectors(): TermVectors = TermVectors.EMPTY
+
     override fun close(): Unit = Unit
 
     private companion object {
@@ -86,6 +96,9 @@ public class TermVectorLeafReader(
  * field ([overlayField]), remapping its single document ID `0` to [targetDocId], while delegating
  * all other fields and reader metadata to [delegate], matching Apache Lucene's
  * `org.apache.lucene.search.uhighlight.OverlaySingleDocTermsLeafReader`.
+ *
+ * Lucene-internal cache helpers (`getCoreCacheHelper`, `getReaderCacheHelper`) are intentionally
+ * omitted as JVM segment-cache plumbing.
  */
 public open class OverlaySingleDocTermsLeafReader(
     delegate: LeafReader,

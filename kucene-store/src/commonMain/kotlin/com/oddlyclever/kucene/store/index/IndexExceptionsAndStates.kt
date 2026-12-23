@@ -16,15 +16,20 @@ import com.oddlyclever.kucene.store.RamUsageEstimator
 
 /**
  * Thrown when segment metadata fails validation for a named segment, matching Apache Lucene's
- * `org.apache.lucene.index.CorruptSegmentInfoException`.
+ * `org.apache.lucene.index.CorruptSegmentInfoException`. The optional [resourceDescription]
+ * is passed through to [CorruptIndexException] and exposed via [getResourceDescription].
  */
 public open class CorruptSegmentInfoException(
     message: String,
     private val segmentName: String,
-    /** Optional resource description associated with the failing input. */
-    public val resourceDescription: String? = null,
+    resourceDescription: String? = null,
     cause: Throwable? = null,
-) : CorruptIndexException(message, cause) {
+) : CorruptIndexException(
+    fullMessage = if (resourceDescription != null) "$message (resource=$resourceDescription)" else message,
+    originalMessage = message,
+    resourceDescriptionValue = resourceDescription,
+    cause = cause,
+) {
     /** Returns the name of the corrupt segment. */
     public fun getSegmentName(): String = segmentName
 }

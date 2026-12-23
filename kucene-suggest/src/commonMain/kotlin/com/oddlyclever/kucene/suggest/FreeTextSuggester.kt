@@ -3,6 +3,14 @@ package com.oddlyclever.kucene.suggest
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.StandardAnalyzer
 import com.oddlyclever.kucene.Token
+import com.oddlyclever.kucene.compat.lucene.CodecUtil
+import com.oddlyclever.kucene.compat.lucene.fst.BytesRefFstEnum
+import com.oddlyclever.kucene.compat.lucene.fst.Fst
+import com.oddlyclever.kucene.compat.lucene.fst.FstCompiler
+import com.oddlyclever.kucene.compat.lucene.fst.InputType
+import com.oddlyclever.kucene.compat.lucene.fst.PositiveIntOutputs
+import com.oddlyclever.kucene.store.DataInput
+import com.oddlyclever.kucene.store.DataOutput
 
 /**
  * Predictive text autocompleter that completes the current (or next) word from an indexed n-gram
@@ -29,7 +37,7 @@ public class FreeTextSuggester(
     private var totTokens: Long = 0L
     private var built: Boolean = false
 
-    /** Number of suggestion documents processed during the most recent [build]. */
+    /** Number of suggestion documents processed during the most recent [build] or [load]. */
     public var count: Long = 0L
         private set
 
@@ -161,6 +169,81 @@ public class FreeTextSuggester(
         return if (results.size > num) results.subList(0, num) else results
     }
 
+    /**
+     * Persists this n-gram language model to [output] in Apache Lucene's `freetextsuggest` wire
+     * format (`CodecUtil` header, metadata, and FST). Returns `false` if the suggester has not
+     * been built yet.
+     */
+    public fun store(output: DataOutput): Boolean {
+        if (!built || ngramCounts.isEmpty()) {
+            return false
+        }
+        val sortedUtf8 = ngramCounts.entries
+            .map { (term, freq) -> term.encodeToByteArray() to freq }
+            .sortedWith { a, b -> compareUnsignedBytes(a.first, b.first) }
+        val compiler = FstCompiler(InputType.Byte1, PositiveIntOutputs)
+        for ((utf8, freq) in sortedUtf8) {
+            compiler.add(utf8, Long.MAX_VALUE - freq)
+        }
+        val fst = compiler.compileToFst() ?: return false
+        CodecUtil.writeHeader(output, CODEC_NAME, VERSION_CURRENT)
+        output.writeVLong(count)
+        output.writeByte(separator)
+        output.writeVInt(grams)
+        output.writeVLong(totTokens)
+        fst.save(output, output)
+        return true
+    }
+
+    /**
+     * Loads a previously stored n-gram language model from [input] in Apache Lucene's
+     * `freetextsuggest` wire format.
+     *
+     * @throws IllegalStateException if the stored [separator] or [grams] do not match this
+     *   instance's configuration.
+     */
+    public fun load(input: DataInput): Boolean {
+        CodecUtil.checkHeader(input, CODEC_NAME, VERSION_START, VERSION_CURRENT)
+        val loadedCount = input.readVLong()
+        val separatorOrig = input.readByte()
+        if (separatorOrig != separator) {
+            throw IllegalStateException(
+                "separator=$separator is incorrect: original model was built with separator=$separatorOrig",
+            )
+        }
+        val gramsOrig = input.readVInt()
+        if (gramsOrig != grams) {
+            throw IllegalStateException(
+                "grams=$grams is incorrect: original model was built with grams=$gramsOrig",
+            )
+        }
+        val loadedTotTokens = input.readVLong()
+        val loadedFst = Fst.read(input, input, PositiveIntOutputs)
+        val loadedCounts = HashMap<String, Long>()
+        val fstEnum = BytesRefFstEnum(loadedFst)
+        while (true) {
+            val pair = fstEnum.next() ?: break
+            val term = pair.input.utf8ToString()
+            val freq = Long.MAX_VALUE - pair.output
+            loadedCounts[term] = freq
+        }
+        ngramCounts = loadedCounts
+        entriesSorted = loadedCounts.entries
+            .sortedBy { it.key }
+            .map { it.key to it.value }
+        count = loadedCount
+        totTokens = loadedTotTokens
+        built = true
+        return true
+    }
+
+    /**
+     * Throws [UnsupportedOperationException] matching Apache Lucene's `FreeTextSuggester.get`.
+     */
+    public fun get(@Suppress("UNUSED_PARAMETER") key: CharSequence): Any? {
+        throw UnsupportedOperationException()
+    }
+
     private data class NgramToken(
         val text: String,
         val gramCount: Int,
@@ -286,6 +369,15 @@ public class FreeTextSuggester(
     }
 
     public companion object {
+        /** Codec header name written by [store] and verified by [load] (`"freetextsuggest"`). */
+        public const val CODEC_NAME: String = "freetextsuggest"
+
+        /** Initial binary format version (`0`). */
+        public const val VERSION_START: Int = 0
+
+        /** Current binary format version (`0`). */
+        public const val VERSION_CURRENT: Int = VERSION_START
+
         /** Default backoff multiplier (`0.4`), matching Lucene's `FreeTextSuggester.ALPHA`. */
         public const val ALPHA: Double = 0.4
 
@@ -296,5 +388,15 @@ public class FreeTextSuggester(
         public const val DEFAULT_SEPARATOR: Byte = 0x1e
 
         private const val FILLER_TOKEN: String = "_"
+
+        private fun compareUnsignedBytes(a: ByteArray, b: ByteArray): Int {
+            val minLen = minOf(a.size, b.size)
+            for (i in 0 until minLen) {
+                val ai = a[i].toInt() and 0xFF
+                val bi = b[i].toInt() and 0xFF
+                if (ai != bi) return ai - bi
+            }
+            return a.size - b.size
+        }
     }
 }

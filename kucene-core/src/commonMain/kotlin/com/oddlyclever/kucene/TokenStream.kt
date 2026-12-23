@@ -485,11 +485,11 @@ public abstract class AnalyzerWrapper protected constructor() : Analyzer {
     /** Optionally wraps a [TokenStream] produced for [fieldName]. */
     protected open fun wrapTokenStream(fieldName: String, stream: TokenStream): TokenStream = stream
 
-    /** Returns the position increment gap inserted between multiple values of [fieldName]. */
-    public open fun getPositionIncrementGap(fieldName: String): Int = 0
+    /** The wrapped analyzer's position increment gap for [fieldName], as Lucene's `AnalyzerWrapper` delegates it. */
+    override fun getPositionIncrementGap(fieldName: String): Int = getWrappedAnalyzer(fieldName).getPositionIncrementGap(fieldName)
 
-    /** Returns the character offset gap inserted between multiple values of [fieldName]. */
-    public open fun getOffsetGap(fieldName: String): Int = 1
+    /** The wrapped analyzer's offset gap for [fieldName], as Lucene's `AnalyzerWrapper` delegates it. */
+    override fun getOffsetGap(fieldName: String): Int = getWrappedAnalyzer(fieldName).getOffsetGap(fieldName)
 
     /** Applies [wrapText] to [text] for [fieldName]. */
     public fun initReader(fieldName: String, text: String): String = wrapText(fieldName, text)

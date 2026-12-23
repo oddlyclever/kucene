@@ -2,6 +2,10 @@ package com.oddlyclever.kucene.queryparser.flexible.standard.processors
 
 import com.oddlyclever.kucene.DateTools
 import com.oddlyclever.kucene.lowercaseLikeLucene
+import com.oddlyclever.kucene.queryparser.endOfDay
+import com.oddlyclever.kucene.queryparser.parseShortDate
+import io.github.aughtone.types.locale.Locale
+import kotlinx.datetime.TimeZone
 import com.oddlyclever.kucene.queryparser.PointsType
 import com.oddlyclever.kucene.queryparser.analyzerFoldsCase
 import com.oddlyclever.kucene.queryparser.flexible.core.QueryNodeException
@@ -347,7 +351,8 @@ internal fun parseConfiguredNumber(text: String, type: PointsType): Number = whe
 /**
  * Processes string bounds of [TermRangeQueryNode]s using [ConfigurationKeys.DATE_RESOLUTION] and
  * [ConfigurationKeys.ANALYZER] normalization, matching Apache Lucene's
- * `org.apache.lucene.queryparser.flexible.standard.processors.TermRangeQueryNodeProcessor`.
+ * `org.apache.lucene.queryparser.flexible.standard.processors.TermRangeQueryNodeProcessor`. Dates are read in
+ * the `LOCALE` key's short date format, as Lucene reads them.
  */
 public open class TermRangeQueryNodeProcessor : QueryNodeProcessorImpl() {
     override fun preProcessNode(node: QueryNode): QueryNode = node
@@ -358,38 +363,33 @@ public open class TermRangeQueryNodeProcessor : QueryNodeProcessorImpl() {
             val fieldStr = node.getField()?.toString()
             val fieldConfig = fieldStr?.let { config?.getFieldConfig(it) }
             val dateRes = fieldConfig?.get(ConfigurationKeys.DATE_RESOLUTION)
-                ?: config?.get(ConfigurationKeys.DATE_RESOLUTION)
-            val analyzer = config?.get(ConfigurationKeys.ANALYZER)
-            val fold = analyzer != null && analyzerFoldsCase(analyzer, fieldStr ?: "")
-
-            val lower = node.getLowerBound()
-            val upper = node.getUpperBound()
-
-            if (lower != null) {
-                var p1 = lower.getTextAsString()
-                if (p1.isNotEmpty()) {
-                    if (dateRes != null) {
-                        val ms = parseIsoDateMillisOrNull(p1)
-                        if (ms != null) {
-                            p1 = DateTools.timeToString(ms, dateRes)
-                        }
-                    }
-                    if (fold) p1 = lowercaseLikeLucene(p1)
-                    lower.setText(p1)
+            val locale = config?.get(ConfigurationKeys.LOCALE) ?: Locale.current
+            val timeZone = config?.get(ConfigurationKeys.TIMEZONE) ?: TimeZone.currentSystemDefault()
+            val lower = node.getLowerBound() ?: return node
+            val upper = node.getUpperBound() ?: return node
+            var part1 = lower.getTextAsString()
+            var part2 = upper.getTextAsString()
+            // As Lucene: both bounds convert as dates, or the first that is not a date (or no resolution) stops
+            // conversion and both bounds, as they stand, are normalized by the analyzer instead.
+            val converted = run {
+                if (dateRes == null) return@run false
+                if (part1.isNotEmpty()) {
+                    val d1 = parseShortDate(part1, locale) ?: return@run false
+                    part1 = DateTools.timeToString(d1.toEpochMilliseconds(), dateRes)
+                    lower.setText(part1)
                 }
+                if (part2.isNotEmpty()) {
+                    val d2 = parseShortDate(part2, locale) ?: return@run false
+                    part2 = DateTools.timeToString((if (node.isUpperInclusive()) endOfDay(d2, timeZone) else d2).toEpochMilliseconds(), dateRes)
+                    upper.setText(part2)
+                }
+                true
             }
-            if (upper != null) {
-                var p2 = upper.getTextAsString()
-                if (p2.isNotEmpty()) {
-                    if (dateRes != null) {
-                        val ms = parseIsoDateMillisOrNull(p2)
-                        if (ms != null) {
-                            p2 = DateTools.timeToString(ms, dateRes)
-                        }
-                    }
-                    if (fold) p2 = lowercaseLikeLucene(p2)
-                    upper.setText(p2)
-                }
+            if (!converted && config?.get(ConfigurationKeys.ANALYZER) != null &&
+                analyzerFoldsCase(config.get(ConfigurationKeys.ANALYZER)!!, fieldStr ?: "")
+            ) {
+                lower.setText(lowercaseLikeLucene(part1))
+                upper.setText(lowercaseLikeLucene(part2))
             }
         }
         return node
@@ -397,20 +397,6 @@ public open class TermRangeQueryNodeProcessor : QueryNodeProcessorImpl() {
 
     override fun setChildrenOrder(children: List<QueryNode>): List<QueryNode> = children
 
-    private fun parseIsoDateMillisOrNull(text: String): Long? {
-        val digits = buildString(text.length) {
-            for (c in text.trim()) {
-                if (c in '0'..'9') append(c)
-                else if (c != '-' && c != 'T' && c != ':' && c != 'Z') return null
-            }
-        }
-        if (digits.length < 4) return null
-        return try {
-            DateTools.stringToTime(digits)
-        } catch (_: Throwable) {
-            null
-        }
-    }
 }
 
 /**

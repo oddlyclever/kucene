@@ -61,13 +61,23 @@ public class XmlElement(
     public val tagName: String,
     /** Attribute map of this element. */
     public val attributes: Map<String, String>,
-    /** Direct child elements in document order. */
-    public val children: List<XmlElement>,
+    children: List<XmlElement>,
     /** Direct concatenated text and CDATA content of this element. */
     public val textContent: String,
     /** Enclosing parent element, or `null` for the document root. */
     public var parent: XmlElement? = null,
 ) {
+    private val childList: MutableList<XmlElement> = children.toMutableList()
+
+    /** Direct child elements in document order. */
+    public val children: List<XmlElement> get() = childList
+
+    /** Appends [child] as this element's last child, as a DOM `appendChild` does. */
+    public fun appendChild(child: XmlElement): XmlElement {
+        child.parent = this
+        childList += child
+        return child
+    }
     /** Returns the raw attribute value for [name], or `null` if absent. */
     public fun getAttribute(name: String): String? = attributes[name]
 
@@ -267,10 +277,18 @@ public open class XmlCoreParser private constructor(
         queryFactory.addBuilder(nodeName, builder)
     }
 
-    /** Registers a custom [XmlSpanQueryBuilder] for [nodeName] in both query and span factories. */
+    /** Registers a custom [XmlSpanQueryBuilder] for [nodeName] in the span factory only, as Lucene's `addSpanBuilder`. */
     public fun addSpanBuilder(nodeName: String, builder: XmlSpanQueryBuilder) {
         spanFactory.addBuilder(nodeName, builder)
+    }
+
+    /**
+     * Registers a custom [XmlSpanQueryBuilder] for [nodeName] in both the query and span factories, as Lucene's
+     * `addSpanQueryBuilder`.
+     */
+    public fun addSpanQueryBuilder(nodeName: String, builder: XmlSpanQueryBuilder) {
         queryFactory.addBuilder(nodeName, builder)
+        spanFactory.addBuilder(nodeName, builder)
     }
 
     /** Parses [xml] into a Kucene [Query], throwing [XmlParserException] on invalid XML or tags. */

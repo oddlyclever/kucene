@@ -15,7 +15,7 @@ class SimilarityTest {
     }
 
     private fun scores(similarity: Similarity, query: Query) =
-        IndexSearcher(index.asReader(), similarity = similarity).search(query, 10).scoreDocs.associate { it.docId to it.score }
+        IndexSearcher(index.asReader(), similarity = similarity).search(query, 10).scoreDocs.associate { it.docId to it.score.toDouble() }
 
     @Test
     fun booleanSimilarityScoresTheBoost() {
@@ -38,7 +38,7 @@ class SimilarityTest {
             val searcher = IndexSearcher(index.asReader(), similarity = sim)
             val hits = searcher.search(TermQuery("body", "red"), 10).scoreDocs
             assertEquals(setOf(0, 1), hits.map { it.docId }.toSet(), "$sim")
-            for (h in hits) assertEquals(h.score, searcher.explain(TermQuery("body", "red"), h.docId).value, "$sim explain")
+            for (h in hits) assertEquals(h.score.toDouble(), searcher.explain(TermQuery("body", "red"), h.docId).value, "$sim explain")
             assertTrue(searcher.similarity === sim)
         }
     }

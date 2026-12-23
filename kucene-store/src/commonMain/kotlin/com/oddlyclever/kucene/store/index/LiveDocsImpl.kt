@@ -20,7 +20,7 @@ public interface LiveDocs : Bits {
      *
      * @throws IllegalArgumentException if any set bit `i` in [bitSet] satisfies `offset + i >= length`.
      */
-    public fun applyMask(bitSet: FixedBitSet, offset: Int) {
+    override fun applyMask(bitSet: FixedBitSet, offset: Int) {
         val len = minOf(bitSet.length, length - offset)
         var i = if (bitSet.length > 0) bitSet.nextSetBit(0) else -1
         while (i != -1 && i < len) {

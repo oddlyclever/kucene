@@ -164,6 +164,21 @@ public class GeoRectangle(
         public val AXISLAT_ERROR: Double = GeoEncoding.toDegrees(0.1 / 6_371_008.7714)
 
         /**
+         * The latitude at which a circle of [radiusMeters] around [centerLat] touches the meridians of its bounding
+         * box, like Lucene's `Rectangle.axisLat`.
+         */
+        public fun axisLat(centerLat: Double, radiusMeters: Double): Double {
+            val pio2 = kotlin.math.PI / 2.0
+            var l1 = GeoEncoding.toRadians(centerLat)
+            val r = (radiusMeters + 7E-2) / 6_371_008.7714
+            if (kotlin.math.abs(l1) + r >= GeoUtils.MAX_LAT_RADIANS) return if (centerLat >= 0) 90.0 else -90.0
+            l1 = if (centerLat >= 0) pio2 - l1 else l1 + pio2
+            var l2 = kotlin.math.acos(kotlin.math.cos(l1) / kotlin.math.cos(r))
+            l2 = if (centerLat >= 0) pio2 - l2 else l2 - pio2
+            return GeoEncoding.toDegrees(l2)
+        }
+
+        /**
          * Returns `true` if the rectangle defined by `(minLat..maxLat, minLon..maxLon)` contains
          * `(lat, lon)`.
          */
@@ -205,6 +220,45 @@ public class GeoRectangle(
             return GeoRectangle(minLat, maxLat, minLon, maxLon)
         }
     }
+}
+
+/**
+ * Geographic circle defined by center `(lat, lon)` in degrees and `radius` in meters,
+ * matching Apache Lucene's `org.apache.lucene.geo.Circle`.
+ */
+public class Circle(
+    private val lat: Double,
+    private val lon: Double,
+    private val radiusMeters: Double,
+) : LatLonGeometry() {
+    init {
+        GeoEncoding.checkLatitude(lat)
+        GeoEncoding.checkLongitude(lon)
+        require(radiusMeters.isFinite() && radiusMeters >= 0.0) {
+            "radiusMeters: '$radiusMeters' is invalid"
+        }
+    }
+
+    /** Returns the center's latitude in degrees. */
+    public fun getLat(): Double = lat
+
+    /** Returns the center's longitude in degrees. */
+    public fun getLon(): Double = lon
+
+    /** Returns the radius in meters. */
+    public fun getRadius(): Double = radiusMeters
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is Circle && lat == other.lat && lon == other.lon && radiusMeters == other.radiusMeters)
+
+    override fun hashCode(): Int {
+        var result = lat.hashCode()
+        result = 31 * result + lon.hashCode()
+        result = 31 * result + radiusMeters.hashCode()
+        return result
+    }
+
+    override fun toString(): String = "Circle([$lat,$lon] radius = $radiusMeters meters)"
 }
 
 /**

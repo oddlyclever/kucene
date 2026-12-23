@@ -137,6 +137,27 @@ public open class PriorityQueue<T>(
         return updateTop()
     }
 
+    /**
+     * Removes a single occurrence of [element] (matched by `==`) from this queue in `O(size)`
+     * time, restoring the heap invariant if removed, matching Lucene's `PriorityQueue.remove`.
+     */
+    public fun remove(element: T): Boolean {
+        for (i in 1..size) {
+            if (heap[i] == element) {
+                heap[i] = heap[size]
+                heap[size] = null
+                size--
+                if (i <= size) {
+                    if (!upHeap(i)) {
+                        downHeap(i)
+                    }
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     /** Returns the number of elements currently held in this queue. */
     public fun size(): Int = size
 

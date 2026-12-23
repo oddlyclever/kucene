@@ -426,6 +426,9 @@ public class HMMChineseTokenizer(
  * Full Smart Chinese analyzer pipeline combining [HMMChineseTokenizer], `PorterStemFilter`, and
  * [StopFilter] over [stopWords] (defaulting to [SmartChineseStopWords]), matching Apache Lucene's
  * `org.apache.lucene.analysis.cn.smart.SmartChineseAnalyzer`.
+ *
+ * Intentionally omits Lucene's `createComponents(String)` per RAD-0002 because Kucene analyzers
+ * execute their token pipeline via [tokenize].
  */
 public class SmartChineseAnalyzer(
     wordDict: SmartWordDictionary,
@@ -443,5 +446,10 @@ public class SmartChineseAnalyzer(
             tokens = stopFilter.filter(tokens)
         }
         return tokens
+    }
+
+    public companion object {
+        /** Returns the default Smart Chinese stop-word set, matching Lucene's `getDefaultStopSet()`. */
+        public fun getDefaultStopSet(): Set<String> = SmartChineseStopWords
     }
 }

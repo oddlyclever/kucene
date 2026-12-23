@@ -1,11 +1,14 @@
 package com.oddlyclever.kucene.analysis
 
 import com.oddlyclever.kucene.Analyzer
+import com.oddlyclever.kucene.store.ResourceLoader
+import com.oddlyclever.kucene.store.ResourceLoaderAware
 
 /** Factory for [ArabicNormalizationFilter] (`"arabicNormalization"`). */
 public class ArabicNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = ArabicNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "arabicNormalization" }
 }
 
@@ -27,6 +30,7 @@ public class BulgarianStemFilterFactory(args: Map<String, String> = emptyMap()) 
 public class BengaliNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = BengaliNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "bengaliNormalization" }
 }
 
@@ -71,6 +75,7 @@ public class CJKBigramFilterFactory(args: Map<String, String> = emptyMap()) : To
 public class CJKWidthCharFilterFactory(args: Map<String, String> = emptyMap()) : CharFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): CharFilter = CJKWidthCharFilter
+    override fun normalize(): CharFilter = create()
     public companion object { public const val NAME: String = "cjkWidth" }
 }
 
@@ -78,6 +83,7 @@ public class CJKWidthCharFilterFactory(args: Map<String, String> = emptyMap()) :
 public class CJKWidthFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = CJKWidthFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "cjkWidth" }
 }
 
@@ -85,6 +91,7 @@ public class CJKWidthFilterFactory(args: Map<String, String> = emptyMap()) : Tok
 public class SoraniNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = SoraniNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "soraniNormalization" }
 }
 
@@ -120,6 +127,7 @@ public class GermanMinimalStemFilterFactory(args: Map<String, String> = emptyMap
 public class GermanNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = GermanNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "germanNormalization" }
 }
 
@@ -134,6 +142,7 @@ public class GermanStemFilterFactory(args: Map<String, String> = emptyMap()) : T
 public class GreekLowerCaseFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = GreekLowerCaseFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "greekLowercase" }
 }
 
@@ -197,6 +206,7 @@ public class SpanishPluralStemFilterFactory(args: Map<String, String> = emptyMap
 public class PersianCharFilterFactory(args: Map<String, String> = emptyMap()) : CharFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): CharFilter = PersianCharFilter
+    override fun normalize(): CharFilter = create()
     public companion object { public const val NAME: String = "persian" }
 }
 
@@ -204,6 +214,7 @@ public class PersianCharFilterFactory(args: Map<String, String> = emptyMap()) : 
 public class PersianNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = PersianNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "persianNormalization" }
 }
 
@@ -239,6 +250,7 @@ public class FrenchMinimalStemFilterFactory(args: Map<String, String> = emptyMap
 public class IrishLowerCaseFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = IrishLowerCaseFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "irishLowercase" }
 }
 
@@ -260,6 +272,7 @@ public class GalicianStemFilterFactory(args: Map<String, String> = emptyMap()) :
 public class HindiNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = HindiNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "hindiNormalization" }
 }
 
@@ -291,6 +304,7 @@ public class IndonesianStemFilterFactory(args: Map<String, String> = emptyMap())
 public class IndicNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = IndicNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "indicNormalization" }
 }
 
@@ -339,6 +353,7 @@ public class NorwegianMinimalStemFilterFactory(args: Map<String, String> = empty
 public class NorwegianNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = NorwegianNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "norwegianNormalization" }
 }
 
@@ -367,6 +382,7 @@ public class PortugueseStemFilterFactory(args: Map<String, String> = emptyMap())
 public class RomanianNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = RomanianNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "romanianNormalization" }
 }
 
@@ -390,6 +406,8 @@ public class SerbianNormalizationFilterFactory(args: Map<String, String> = empty
     override fun create(): TokenFilter =
         if (haircut == "regular") SerbianNormalizationRegularFilter else SerbianNormalizationFilter
 
+    override fun normalize(): TokenFilter = create()
+
     public companion object { public const val NAME: String = "serbianNormalization" }
 }
 
@@ -411,6 +429,7 @@ public class SwedishMinimalStemFilterFactory(args: Map<String, String> = emptyMa
 public class TeluguNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = TeluguNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "teluguNormalization" }
 }
 
@@ -425,6 +444,7 @@ public class TeluguStemFilterFactory(args: Map<String, String> = emptyMap()) : T
 public class ThaiCharFilterFactory(args: Map<String, String> = emptyMap()) : CharFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): CharFilter = ThaiCharFilter
+    override fun normalize(): CharFilter = create()
     public companion object { public const val NAME: String = "thai" }
 }
 
@@ -432,6 +452,7 @@ public class ThaiCharFilterFactory(args: Map<String, String> = emptyMap()) : Cha
 public class ThaiNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = ThaiNormalizationFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "thaiNormalization" }
 }
 
@@ -443,9 +464,22 @@ public class ThaiRepeatFilterFactory(args: Map<String, String> = emptyMap()) : T
 }
 
 /** Factory for [ThaiTokenizer] (`"thai"`). */
-public class ThaiTokenizerFactory(args: Map<String, String> = emptyMap()) : TokenizerFactory(args) {
-    init { ensureNoUnknownArgs() }
-    override fun create(): Analyzer = ThaiTokenizer()
+public class ThaiTokenizerFactory(args: Map<String, String> = emptyMap()) :
+    TokenizerFactory(args), ResourceLoaderAware {
+    private val dictFile: String? = get("dictionary")
+    private var dictionary: Set<String>? = null
+
+    init {
+        getInt("bufferSize", 4096)
+        ensureNoUnknownArgs()
+    }
+
+    override fun inform(loader: ResourceLoader) {
+        val file = dictFile ?: return
+        dictionary = getWordSet(loader, file, false)
+    }
+
+    override fun create(): Analyzer = ThaiTokenizer(userDictionary = dictionary)
     public companion object { public const val NAME: String = "thai" }
 }
 
@@ -460,18 +494,38 @@ public class ApostropheFilterFactory(args: Map<String, String> = emptyMap()) : T
 public class TurkishLowerCaseFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = TurkishLowerCaseFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "turkishLowercase" }
 }
 
 /** Factory for [ElisionFilter] (`"elision"`). */
-public class ElisionFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
-    /** Optional elided article set parameter (`"articles"`). */
-    public val articles: Set<String> = getSet("articles") ?: FrenchDefaultArticles
+public class ElisionFilterFactory(args: Map<String, String> = emptyMap()) :
+    TokenFilterFactory(args), ResourceLoaderAware {
+    private val articlesFiles: String? = get("articles")
 
     /** Whether article matching is case-insensitive (`"ignoreCase"`). */
     public val ignoreCase: Boolean = getBoolean("ignoreCase", false)
 
+    /** Configured elided article set parameter (`"articles"`) or loaded via [inform]. */
+    public var articles: Set<String> = articlesFiles
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.toSet()
+        ?: FrenchDefaultArticles
+        private set
+
     init { ensureNoUnknownArgs() }
+
+    override fun inform(loader: ResourceLoader) {
+        articles = if (articlesFiles == null) {
+            FrenchDefaultArticles
+        } else {
+            getWordSet(loader, articlesFiles, ignoreCase)
+        }
+    }
+
     override fun create(): TokenFilter = ElisionFilter(articles = articles, ignoreCase = ignoreCase)
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "elision" }
 }

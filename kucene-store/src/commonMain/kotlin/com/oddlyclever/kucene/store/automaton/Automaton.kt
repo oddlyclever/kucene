@@ -1033,6 +1033,9 @@ public class TooComplexToDeterminizeException : RuntimeException {
     /** Automaton whose determinization exceeded [determinizeWorkLimit], if known. */
     public val automaton: Automaton?
 
+    /** Source [RegExp] whose compilation exceeded [determinizeWorkLimit], if known. */
+    public val regExp: RegExp?
+
     /** Configured maximum determinization work limit that was exceeded. */
     public val determinizeWorkLimit: Int
 
@@ -1045,7 +1048,20 @@ public class TooComplexToDeterminizeException : RuntimeException {
             "$determinizeWorkLimit effort.",
     ) {
         this.automaton = automaton
+        this.regExp = null
         this.determinizeWorkLimit = determinizeWorkLimit
+    }
+
+    /**
+     * Constructs an exception wrapping an inner [cause] thrown while determinizing [regExp].
+     */
+    public constructor(regExp: RegExp, cause: TooComplexToDeterminizeException) : super(
+        "Determinizing $regExp would require more than ${cause.determinizeWorkLimit} effort.",
+        cause,
+    ) {
+        this.automaton = cause.automaton
+        this.regExp = regExp
+        this.determinizeWorkLimit = cause.determinizeWorkLimit
     }
 
     /**
@@ -1059,6 +1075,7 @@ public class TooComplexToDeterminizeException : RuntimeException {
         cause: Throwable? = null,
     ) : super(message, cause) {
         this.automaton = automaton
+        this.regExp = null
         this.determinizeWorkLimit = determinizeWorkLimit
     }
 }

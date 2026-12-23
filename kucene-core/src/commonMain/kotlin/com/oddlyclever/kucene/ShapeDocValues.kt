@@ -924,6 +924,9 @@ public class XYShapeDocValues : ShapeDocValues {
 /**
  * Base [BinaryDocValuesField] holding serialized [ShapeDocValues], matching Apache Lucene's
  * `org.apache.lucene.document.ShapeDocValuesField`.
+ *
+ * Java `IndexableField` accessors (`fieldType`, `stringValue`, `tokenStream`) are omitted on
+ * Kucene's immutable [Field] hierarchy.
  */
 public sealed class ShapeDocValuesField(
     name: String,
@@ -936,6 +939,43 @@ public sealed class ShapeDocValuesField(
     /** Highest geometric dimension among components in [shapeDocValues]. */
     public val highestDimensionType: ShapeComponentType
         get() = shapeDocValues.highestDimension
+
+    public companion object {
+        /** Creates a geometry spatial query over [LatLonShapeDocValuesField], delegating to [LatLonShapeDocValuesQuery]. */
+        public fun newGeometryQuery(
+            field: String,
+            relation: ShapeRelation,
+            vararg geometries: LatLonGeometry,
+        ): Query {
+            require(geometries.size == 1) {
+                "geometry queries with multiple geometries are not yet supported on shape doc values for field [$field]"
+            }
+            val geom = when (val g = geometries[0]) {
+                is GeoRectangle -> LatLonShapeGeometry.Box(g.minLat, g.maxLat, g.minLon, g.maxLon)
+                is Polygon -> LatLonShapeGeometry.PolygonShape(g)
+                else -> throw IllegalArgumentException("Unsupported LatLonGeometry for shape doc values: ${g::class.simpleName}")
+            }
+            return LatLonShapeDocValuesQuery(field, relation, geom)
+        }
+
+        /** Creates a geometry spatial query over [XYShapeDocValuesField], delegating to [XYShapeDocValuesQuery]. */
+        public fun newGeometryQuery(
+            field: String,
+            relation: ShapeRelation,
+            vararg geometries: XYGeometry,
+        ): Query {
+            require(geometries.size == 1) {
+                "geometry queries with multiple geometries are not yet supported on shape doc values for field [$field]"
+            }
+            val geom = when (val g = geometries[0]) {
+                is XYRectangle -> XYShapeGeometry.Rectangle(g.minX, g.maxX, g.minY, g.maxY)
+                is XYPolygon -> XYShapeGeometry.PolygonShape(g)
+                is XYPoint -> XYShapeGeometry.Point(g.getX(), g.getY())
+                else -> throw IllegalArgumentException("Unsupported XYGeometry for shape doc values: ${g::class.simpleName}")
+            }
+            return XYShapeDocValuesQuery(field, relation, geom)
+        }
+    }
 }
 
 /**
@@ -1060,6 +1100,10 @@ public data class LatLonShapeDocValuesQuery(
     public val relation: ShapeRelation,
     public val geometry: LatLonShapeGeometry,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeDocValuesLeafDocs(field, ::matches))
+
+
     init {
         require(relation != ShapeRelation.Contains) {
             "ShapeDocValuesQuery does not yet support CONTAINS queries"
@@ -1086,6 +1130,10 @@ public data class XYShapeDocValuesQuery(
     public val relation: ShapeRelation,
     public val geometry: XYShapeGeometry,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeDocValuesLeafDocs(field, ::matches))
+
+
     init {
         require(relation != ShapeRelation.Contains) {
             "ShapeDocValuesQuery does not yet support CONTAINS queries"

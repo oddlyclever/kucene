@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.ArraySortedDocValues
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.BinaryDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.BlockImpacts
@@ -27,10 +29,13 @@ import com.oddlyclever.kucene.store.index.Terms
 import com.oddlyclever.kucene.store.index.TermsEnum
 import kotlin.math.ln
 
-/** One search hit: its internal [docId], BM25/similarity [score], and optional [shardIndex] from [TopDocs.merge]. */
+/**
+ * One search hit: its internal [docId], BM25/similarity [score] (a `Float`, as in Lucene), and optional
+ * [shardIndex] from [TopDocs.merge].
+ */
 public data class ScoreDoc(
     public val docId: Int,
-    public val score: Double,
+    public val score: Float,
     public val shardIndex: Int = -1,
 )
 
@@ -45,7 +50,7 @@ public data class ScoreDoc(
  */
 public data class FieldDoc(
     public val docId: Int,
-    public val score: Double,
+    public val score: Float,
     public val fields: List<Any?>,
     public val shardIndex: Int = -1,
 ) {
@@ -194,7 +199,7 @@ public data class TopDocs(
                 val entry = ranked[i]
                 ScoreDoc(
                     docId = entry.key.second,
-                    score = entry.value.toFloat().toDouble(),
+                    score = entry.value.toFloat(),
                     shardIndex = entry.key.first,
                 )
             }
@@ -298,9 +303,9 @@ public data class TopFieldDocs(
 /**
  * An in-memory inverted index with positional postings and BM25 scoring (`k1 = 1.2`, `b = 0.75`).
  *
- * [positionIncrementGap] (default `0`, matching Apache Lucene's `Analyzer.getPositionIncrementGap`)
- * inserts extra position distance between consecutive values of a multi-valued field within the same
- * document. This class is not thread-safe; callers must synchronize concurrent writes and searches.
+ * [positionIncrementGap] inserts extra position distance between consecutive values of a multi-valued field
+ * within the same document. When it is `0`, the default, the analyzer's [Analyzer.getPositionIncrementGap] for
+ * the field is used, as in Apache Lucene. This class is not thread-safe; callers must synchronize concurrent writes and searches.
  */
 public class InMemoryIndex(
     private val analyzer: Analyzer = StandardAnalyzer,
@@ -311,6 +316,10 @@ public class InMemoryIndex(
     init {
         require(positionIncrementGap >= 0) { "positionIncrementGap must be non-negative" }
     }
+
+    /** The position gap between values of [field]: this index's own, or else the analyzer's. */
+    private fun gapFor(field: String): Int =
+        if (positionIncrementGap > 0) positionIncrementGap else analyzer.getPositionIncrementGap(field)
 
     private val storedDocs = mutableListOf<Document>()
 
@@ -324,6 +333,9 @@ public class InMemoryIndex(
     private val fieldTotalTermFreq = mutableMapOf<String, Long>()
 
     private val longPoints = mutableMapOf<String, MutableMap<Int, MutableList<Long>>>()
+
+    /** Point fields indexed as 4-byte `IntPointField` values; other entries of [longPoints] are 8-byte longs. */
+    private val intPointFields = mutableSetOf<String>()
     private val latLonPoints = mutableMapOf<String, MutableMap<Int, MutableList<Int>>>()
     private val doublePoints = mutableMapOf<String, MutableMap<Int, MutableList<Double>>>()
     private val numericDocValues = mutableMapOf<String, MutableMap<Int, Long>>()
@@ -343,13 +355,16 @@ public class InMemoryIndex(
         storedDocs.add(Document(storedFields))
 
         val lengthsByField = mutableMapOf<String, Int>()
+        // Every token counts toward the field's total term frequency (and so the average length),
+        // stacked ones included, while the per-document length below discounts overlaps, as in Lucene.
+        val tokensByField = mutableMapOf<String, Int>()
         val nextPosByField = mutableMapOf<String, Int>()
         for (field in document.fields) {
             when (field) {
                 is TextField -> {
                     val fieldPostings = postings.getOrPut(field.name) { mutableMapOf() }
                     val prevNext = nextPosByField[field.name]
-                    val basePos = if (prevNext == null) 0 else prevNext + positionIncrementGap
+                    val basePos = if (prevNext == null) 0 else prevNext + gapFor(field.name)
                     val tokens = analyzer.tokenize(field.name, field.value)
                     for (token in tokens) {
                         fieldPostings
@@ -359,25 +374,37 @@ public class InMemoryIndex(
                     }
                     if (tokens.isNotEmpty()) {
                         nextPosByField[field.name] = basePos + tokens.last().position + 1
-                        lengthsByField[field.name] = (lengthsByField[field.name] ?: 0) + tokens.size
+                        // Like Lucene's BM25 with discountOverlaps, tokens stacked on the previous token's
+                        // position (synonyms) do not lengthen the field.
+                        var length = 0
+                        var prevPos = -1
+                        for (token in tokens) {
+                            if (token.position != prevPos) length++
+                            prevPos = token.position
+                        }
+                        lengthsByField[field.name] = (lengthsByField[field.name] ?: 0) + length
+                        tokensByField[field.name] = (tokensByField[field.name] ?: 0) + tokens.size
                     }
                 }
                 is StringField -> {
                     val fieldPostings = postings.getOrPut(field.name) { mutableMapOf() }
                     val prevNext = nextPosByField[field.name]
-                    val basePos = if (prevNext == null) 0 else prevNext + positionIncrementGap
+                    val basePos = if (prevNext == null) 0 else prevNext + gapFor(field.name)
                     fieldPostings
                         .getOrPut(field.value) { mutableMapOf() }
                         .getOrPut(docId) { mutableListOf() }
                         .add(basePos)
                     nextPosByField[field.name] = basePos + 1
                     lengthsByField[field.name] = (lengthsByField[field.name] ?: 0) + 1
+                    tokensByField[field.name] = (tokensByField[field.name] ?: 0) + 1
                 }
                 is StoredField -> Unit
-                is IntPointField ->
+                is IntPointField -> {
+                    intPointFields.add(field.name)
                     longPoints.getOrPut(field.name) { mutableMapOf() }
                         .getOrPut(docId) { mutableListOf() }
                         .add(field.pointValue.toLong())
+                }
                 is LongPointField ->
                     longPoints.getOrPut(field.name) { mutableMapOf() }
                         .getOrPut(docId) { mutableListOf() }
@@ -436,7 +463,7 @@ public class InMemoryIndex(
         }
         for ((fieldName, len) in lengthsByField) {
             fieldLengths.getOrPut(fieldName) { mutableMapOf() }[docId] = len
-            fieldTotalTermFreq[fieldName] = (fieldTotalTermFreq[fieldName] ?: 0L) + len
+            fieldTotalTermFreq[fieldName] = (fieldTotalTermFreq[fieldName] ?: 0L) + (tokensByField[fieldName] ?: len)
         }
         return docId
     }
@@ -459,6 +486,7 @@ public class InMemoryIndex(
         fieldLengthsSnapshot = fieldLengths.mapValues { (_, m) -> m.toMap() },
         fieldTotalFreqSnapshot = fieldTotalTermFreq.toMap(),
         longPointsSnapshot = longPoints.mapValues { (_, m) -> m.mapValues { (_, v) -> v.toLongArray() } },
+        intPointFieldsSnapshot = intPointFields.toSet(),
         doublePointsSnapshot = doublePoints.mapValues { (_, m) -> m.mapValues { (_, v) -> v.toDoubleArray() } },
         numericDocValuesSnapshot = numericDocValues.mapValues { (_, m) -> m.toMap() },
         sortedDocValuesSnapshot = sortedDocValues.mapValues { (_, m) -> m.toMap() },
@@ -474,26 +502,13 @@ public class InMemoryIndex(
     /** Searches the index for [query] and returns up to [topN] hits ranked by BM25 score. */
     public fun search(query: Query, topN: Int = 10): TopDocs {
         require(topN >= 0) { "topN must be non-negative" }
-        val scores = scoreQuery(query)
-        val ranked = scores.entries
-            .sortedWith(compareByDescending<Map.Entry<Int, Double>> { it.value }.thenBy { it.key })
-            .take(topN)
-            .map { ScoreDoc(it.key, it.value) }
-        return TopDocs(totalHits = scores.size, scoreDocs = ranked)
+        return IndexSearcher(asReader(), k1, b).search(query, topN, totalHitsThreshold = Int.MAX_VALUE)
     }
 
     /** Searches the index for [query] and returns up to [topN] hits ordered by [sort]. */
     public fun search(query: Query, topN: Int = 10, sort: Sort): TopDocs {
         require(topN >= 0) { "topN must be non-negative" }
-        if (sort.fields.any { val base = it.unwrapPruning(); it is NonPruningSortField || base is SortField.Values || base is SortField.SortedNumeric || base is SortField.SortedSet || base is SortField.DocValuesKey || base is SortField.ToParentBlockJoin || base is SortField.Custom }) return IndexSearcher(asReader(), k1, b).search(query, topN, sort)
-        return sortTopDocs(
-            scores = scoreQuery(query),
-            topN = topN,
-            sort = sort,
-            numericLookup = { field, docId -> numericDocValues[field]?.get(docId) },
-            stringLookup = { field, docId -> sortedDocValues[field]?.get(docId) },
-            binaryLookup = { field, docId -> binaryDocValues[field]?.get(docId) },
-        )
+        return IndexSearcher(asReader(), k1, b).search(query, topN, sort)
     }
 
     /**
@@ -521,465 +536,6 @@ public class InMemoryIndex(
     public fun explain(query: Query, docId: Int): Explanation =
         IndexSearcher(asReader(), k1, b).explain(query, docId)
 
-    private fun scoreQuery(query: Query): Map<Int, Double> = when (query) {
-        is MatchAllDocsQuery -> (0 until numDocs).associateWith { 1.0 }
-        is MatchNoDocsQuery -> emptyMap()
-        is TermQuery -> scoreTerm(query.field, query.term)
-        is PrefixQuery -> scorePrefix(query.field, query.prefix)
-        is WildcardQuery -> scoreWildcard(query.field, query.pattern)
-        is TermRangeQuery -> scoreTermRange(query)
-        is PhraseQuery -> scorePhrase(query)
-        is MultiPhraseQuery -> scoreMultiPhrase(query)
-        is BoostQuery -> scoreBoost(query)
-        is ConstantScoreQuery -> scoreQuery(query.query).keys.associateWith { 1.0 }
-        is BooleanQuery -> scoreBoolean(query)
-        is FuzzyQuery -> scoreFuzzy(query)
-        is DisjunctionMaxQuery -> disjunctionMaxScores(query.disjuncts.map { scoreQuery(it) }, query.tieBreakerMultiplier)
-        is LongRangeQuery -> scoreLongRange(query)
-        is DoubleRangeQuery -> scoreDoubleRange(query)
-        is LatLonQuery -> scoreLatLon(query)
-        // The in-memory index stores no vectors; search vectors through IndexSearcher over a store reader.
-        is KnnFloatVectorQuery, is KnnByteVectorQuery, is KnnFloat16VectorQuery,
-        is DiversifyingChildrenFloatKnnVectorQuery, is DiversifyingChildrenByteKnnVectorQuery, is DiversifyingChildrenFloat16KnnVectorQuery,
-        is FloatVectorSimilarityQuery, is ByteVectorSimilarityQuery, is Float16VectorSimilarityQuery,
-        is SeededKnnVectorQuery, is PatienceKnnVectorQuery -> emptyMap()
-        // The in-memory index stores no cartesian points or shapes; search them through IndexSearcher over a store reader.
-        is XYPointQuery, is LatLonShapeQuery, is XYShapeQuery -> emptyMap()
-        // Joins, functions, and packed range fields delegate to IndexSearcher over the store reader view.
-        is JoinQuery, is ToParentBlockJoinQuery, is ToChildBlockJoinQuery, is FunctionQuery, is FunctionScoreQuery, is FunctionMatchQuery, is FunctionRangeQuery, is IntervalQuery, is CombinedFieldQuery,
-        is TermInSetQuery, is FieldExistsQuery, is DocValuesRangeQuery, is SortedDocValuesRangeQuery, is FeatureQuery, is RangeFieldQuery,
-        is CommonTermsQuery, is CoveringQuery, is LongMultiRangeQuery, is DoubleMultiRangeQuery, is PhraseWildcardQuery,
-        is NumericDocValuesMultiRangeQuery, is SortedDocValuesMultiRangeQuery,
-        is SortedNumericDocValuesMultiRangeQuery, is SortedSetDocValuesMultiRangeQuery,
-        is MultiRangeQuery, is TermAutomatonQuery,
-        is SynonymQuery, is BlendedTermQuery, is LongDistanceFeatureQuery, is LatLonPointDistanceFeatureQuery,
-        is LatLonDocValuesQuery, is IndexOrDocValuesQuery, is XYDocValuesQuery, is XYDocValuesPointInGeometryQuery, is MultiTermScoringQuery,
-        is RescoreTopNQuery, is BayesianScoreQuery, is LogOddsFusionQuery,
-        is IndriAndQuery, is DocAndScoreQuery, is IndexSortSortedNumericDocValuesRangeQuery,
-        is MoreLikeThisQuery, is FuzzyLikeThisQuery, is SortedNumericDocValuesSetQuery, is SortedDocValuesSetQuery,
-        is BinaryRangeFieldRangeQuery,
-        is LatLonShapeDocValuesQuery,
-        is XYShapeDocValuesQuery -> IndexSearcher(asReader(), k1, b).matchingScores(query)
-        is NGramPhraseQuery -> scoreQuery(query.rewrite())
-        is PointInSetQuery -> scorePointInSet(query)
-        // The in-memory index keeps lat/lon points only; other point fields are not packed for a predicate.
-        is PointPredicateQuery, is NumericJoinQuery, is TermsIncludingScoreQuery, is PointInSetIncludingScoreQuery, is ParentChildrenBlockJoinQuery, is ParentsChildrenBlockJoinQuery -> IndexSearcher(asReader(), k1, b).matchingScores(query)
-        is NamedQuery -> scoreQuery(query.query)
-        is HumanReadableQuery -> scoreQuery(query.wrappedQuery)
-        is DrillDownQuery -> scoreQuery(query.toQuery())
-        is RegexpQuery -> scoreRegexp(query)
-        is AutomatonQuery -> scoreAutomaton(query)
-        // A span query reading another field through FieldMaskingSpanQuery needs per-field positions, and payload queries need the reader's payloads.
-        is SpanQuery -> if (query is FieldMaskingSpanQuery || spanCrossesFields(query) || spanNeedsPayloads(query)) IndexSearcher(asReader(), k1, b).matchingScores(query) else scoreSpan(query)
-    }
-
-    /** Point sets against packed points and 1D long/double point fields. */
-    private fun scorePointInSet(query: PointInSetQuery): Map<Int, Double> {
-        val result = HashMap<Int, Double>()
-        packedPoints[query.field]?.forEach { (doc, values) -> if (values.any { query.contains(it) }) result[doc] = 1.0 }
-        val dims = query.packedPoints.firstOrNull()?.size?.div(query.bytesPerDim) ?: return result
-        if (dims != 1 || (query.bytesPerDim != 4 && query.bytesPerDim != 8)) return result
-        val longs = HashSet<Long>()
-        val doubles = HashSet<Double>()
-        for (p in query.packedPoints) {
-            var u = 0L
-            for (b in p) u = (u shl 8) or (b.toLong() and 0xFF)
-            if (query.bytesPerDim == 4) {
-                longs.add((u.toInt() xor Int.MIN_VALUE).toLong())
-            } else {
-                val v = u xor Long.MIN_VALUE
-                longs.add(v)
-                doubles.add(Double.fromBits(v xor ((v shr 63) and 0x7fffffffffffffffL)))
-            }
-        }
-        longPoints[query.field]?.forEach { (doc, values) -> if (values.any { it in longs }) result[doc] = 1.0 }
-        if (query.bytesPerDim == 8) doublePoints[query.field]?.forEach { (doc, values) -> if (values.any { it in doubles }) result[doc] = 1.0 }
-        return result
-    }
-
-    private fun scoreTerm(field: String, term: String): Map<Int, Double> {
-        val docPostings = postings[field]?.get(term) ?: return emptyMap()
-        val idf = termIdf(field, docPostings.size)
-        return bm25ForFrequencies(field, idf, docPostings.mapValues { it.value.size.toFloat() })
-    }
-
-    private fun scorePrefix(field: String, prefix: String): Map<Int, Double> {
-        val fieldPostings = postings[field] ?: return emptyMap()
-        val matched = mutableMapOf<Int, Double>()
-        for ((term, docPostings) in fieldPostings) {
-            if (term.startsWith(prefix)) {
-                for (docId in docPostings.keys) {
-                    matched[docId] = 1.0
-                }
-            }
-        }
-        return matched
-    }
-
-    private fun scoreWildcard(field: String, pattern: String): Map<Int, Double> {
-        val fieldPostings = postings[field] ?: return emptyMap()
-        val matched = mutableMapOf<Int, Double>()
-        for ((term, docPostings) in fieldPostings) {
-            if (matchesWildcardPattern(term, pattern)) {
-                for (docId in docPostings.keys) {
-                    matched[docId] = 1.0
-                }
-            }
-        }
-        return matched
-    }
-
-    private fun scoreTermRange(query: TermRangeQuery): Map<Int, Double> {
-        val fieldPostings = postings[query.field] ?: return emptyMap()
-        val matched = mutableMapOf<Int, Double>()
-        for ((term, docPostings) in fieldPostings) {
-            if (matchesTermRange(term, query.lowerTerm, query.upperTerm, query.includeLower, query.includeUpper)) {
-                for (docId in docPostings.keys) {
-                    matched[docId] = 1.0
-                }
-            }
-        }
-        return matched
-    }
-
-    private fun scoreBoost(query: BoostQuery): Map<Int, Double> {
-        val inner = scoreQuery(query.query)
-        if (inner.isEmpty()) return emptyMap()
-        val boost = query.boost.toDouble()
-        return inner.mapValues { (_, score) -> score * boost }
-    }
-
-    private fun scorePhrase(query: PhraseQuery): Map<Int, Double> {
-        if (query.terms.isEmpty()) return emptyMap()
-        if (query.terms.size == 1) return scoreTerm(query.field, query.terms[0])
-        val fieldPostings = postings[query.field] ?: return emptyMap()
-        val termMaps = query.terms.map { fieldPostings[it] ?: return emptyMap() }
-        val candidates = termMaps[0].keys.filter { docId -> termMaps.all { docId in it } }
-        val baseQueryPos = query.positions[0]
-        val relOffsets = IntArray(query.positions.size) { query.positions[it] - baseQueryPos }
-        val freqs = mutableMapOf<Int, Float>()
-        for (docId in candidates) {
-            val posLists = termMaps.map { it.getValue(docId) }
-            val freq = if (query.slop == 0) {
-                exactPhraseFreq(posLists, relOffsets)
-            } else {
-                sloppyPhraseFreq(query.terms, posLists, relOffsets, query.slop)
-            }
-            if (freq > 0.0f) freqs[docId] = freq
-        }
-        if (freqs.isEmpty()) return emptyMap()
-        val phraseIdf = termMaps.sumOf { termIdf(query.field, it.size).toDouble() }.toFloat()
-        return bm25ForFrequencies(query.field, phraseIdf, freqs)
-    }
-
-    private fun scoreMultiPhrase(query: MultiPhraseQuery): Map<Int, Double> {
-        if (query.termArrays.isEmpty() || query.termArrays.any { it.isEmpty() }) return emptyMap()
-        if (query.termArrays.size == 1) {
-            return scoreQuery(BooleanQuery(query.termArrays[0].map { BooleanClause(TermQuery(query.field, it), Occur.Should) }))
-        }
-        val fieldPostings = postings[query.field] ?: return emptyMap()
-        val slotTermMaps = query.termArrays.map { slot ->
-            val maps = slot.mapNotNull { t -> fieldPostings[t] }
-            if (maps.isEmpty()) return emptyMap()
-            maps
-        }
-        val slotDocSets = slotTermMaps.map { maps ->
-            HashSet<Int>().apply { for (m in maps) addAll(m.keys) }
-        }
-        val candidates = slotDocSets[0].filter { docId -> (1 until slotDocSets.size).all { docId in slotDocSets[it] } }
-        if (candidates.isEmpty()) return emptyMap()
-
-        val baseQueryPos = query.positions[0]
-        val relOffsets = IntArray(query.positions.size) { query.positions[it] - baseQueryPos }
-        val slotKeys = multiPhraseSlotKeys(query.termArrays)
-        val freqs = mutableMapOf<Int, Float>()
-        for (docId in candidates) {
-            val posLists = slotTermMaps.map { maps ->
-                val merged = ArrayList<Int>()
-                for (m in maps) m[docId]?.let { merged.addAll(it) }
-                if (maps.size > 1 && merged.size > 1) merged.sort()
-                merged
-            }
-            val freq = if (query.slop == 0) {
-                exactPhraseFreq(posLists, relOffsets)
-            } else {
-                sloppyPhraseFreq(slotKeys, posLists, relOffsets, query.slop)
-            }
-            if (freq > 0.0f) freqs[docId] = freq
-        }
-        if (freqs.isEmpty()) return emptyMap()
-        val phraseIdf = query.termArrays.sumOf { slot ->
-            slot.sumOf { t -> fieldPostings[t]?.let { termIdf(query.field, it.size).toDouble() } ?: 0.0 }
-        }.toFloat()
-        return bm25ForFrequencies(query.field, phraseIdf, freqs)
-    }
-
-    private fun scoreFuzzy(query: FuzzyQuery): Map<Int, Double> {
-        if (query.maxEdits == 0) return scoreTerm(query.field, query.term)
-        val fieldPostings = postings[query.field] ?: return emptyMap()
-        val topTerms = selectTopFuzzyTerms(
-            candidates = fieldPostings.entries.asSequence().map { (term, docs) -> term to docs.size },
-            query = query,
-        )
-        if (topTerms.isEmpty()) return emptyMap()
-        val maxDf = topTerms.maxOf { it.docFreq }
-        val blendedIdf = termIdf(query.field, maxDf)
-        val disjunctScores = topTerms.map { cand ->
-            val docPostings = fieldPostings.getValue(cand.term)
-            val freqs = docPostings.mapValues { (_, pos) -> pos.size.toFloat() }
-            bm25ForFrequencies(query.field, blendedIdf * cand.boost, freqs)
-        }
-        return sumScoreMaps(disjunctScores)
-    }
-
-    private fun scoreLongRange(query: LongRangeQuery): Map<Int, Double> {
-        if (query.minValue > query.maxValue) return emptyMap()
-        val fieldDocs = longPoints[query.field] ?: return emptyMap()
-        val hits = mutableMapOf<Int, Double>()
-        for ((docId, values) in fieldDocs) {
-            if (values.any { it in query.minValue..query.maxValue }) {
-                hits[docId] = 1.0
-            }
-        }
-        return hits
-    }
-
-    private fun scoreLatLon(query: LatLonQuery): Map<Int, Double> {
-        val fieldDocs = latLonPoints[query.field] ?: return emptyMap()
-        val test = query.matcher().test
-        val hits = mutableMapOf<Int, Double>()
-        for ((docId, coords) in fieldDocs) {
-            if ((coords.indices step 2).any { test(coords[it], coords[it + 1]) }) hits[docId] = 1.0
-        }
-        return hits
-    }
-
-    private fun scoreDoubleRange(query: DoubleRangeQuery): Map<Int, Double> {
-        if (query.minValue.isNaN() || query.maxValue.isNaN() || query.minValue.compareTo(query.maxValue) > 0) {
-            return emptyMap()
-        }
-        val fieldDocs = doublePoints[query.field] ?: return emptyMap()
-        val hits = mutableMapOf<Int, Double>()
-        for ((docId, values) in fieldDocs) {
-            if (values.any { !it.isNaN() && it.compareTo(query.minValue) >= 0 && it.compareTo(query.maxValue) <= 0 }) {
-                hits[docId] = 1.0
-            }
-        }
-        return hits
-    }
-
-    private fun scoreRegexp(query: RegexpQuery): Map<Int, Double> {
-        val fieldPostings = postings[query.field] ?: return emptyMap()
-        val matched = mutableMapOf<Int, Double>()
-        for ((term, docs) in fieldPostings) {
-            if (query.matches(term)) {
-                for (docId in docs.keys) {
-                    matched[docId] = 1.0
-                }
-            }
-        }
-        return matched
-    }
-
-    private fun scoreAutomaton(query: AutomatonQuery): Map<Int, Double> {
-        val fieldPostings = postings[query.field] ?: return emptyMap()
-        val compiled = query.compiled
-        when (compiled.type) {
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.NONE -> return emptyMap()
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.ALL -> {
-                val matched = mutableMapOf<Int, Double>()
-                for (docs in fieldPostings.values) {
-                    for (docId in docs.keys) matched[docId] = 1.0
-                }
-                return matched
-            }
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.SINGLE -> {
-                val targetBytes = compiled.term ?: return emptyMap()
-                val singleTerm = targetBytes.decodeToString()
-                if (!query.isAutomatonBinary || singleTerm.encodeToByteArray().contentEquals(targetBytes)) {
-                    val matched = mutableMapOf<Int, Double>()
-                    fieldPostings[singleTerm]?.keys?.forEach { docId -> matched[docId] = 1.0 }
-                    return matched
-                }
-            }
-            com.oddlyclever.kucene.store.automaton.CompiledAutomaton.AUTOMATON_TYPE.NORMAL -> Unit
-        }
-        val matched = mutableMapOf<Int, Double>()
-        for ((term, docs) in fieldPostings) {
-            if (query.matches(term)) {
-                for (docId in docs.keys) matched[docId] = 1.0
-            }
-        }
-        return matched
-    }
-
-    private fun scoreSpan(query: SpanQuery): Map<Int, Double> {
-        val fieldPostings = postings[query.field] ?: return emptyMap()
-        val availableTerms = fieldPostings.keys
-        val scoringTerms = collectSpanScoringTerms(query, availableTerms)
-        if (scoringTerms.isEmpty()) return emptyMap()
-
-        var combinedIdf = 0.0
-        for (term in scoringTerms) {
-            val df = fieldPostings[term]?.size ?: 0
-            if (df > 0) {
-                combinedIdf += termIdf(query.field, df).toDouble()
-            }
-        }
-        val idf = combinedIdf.toFloat()
-        if (idf == 0.0f && scoringTerms.none { (fieldPostings[it]?.size ?: 0) > 0 }) return emptyMap()
-
-        val allTerms = collectAllSpanTerms(query, availableTerms)
-        val candidatePositions = HashMap<Int, HashMap<String, List<Int>>>()
-        val scoringTermDocs = HashSet<Int>()
-        for (term in scoringTerms) {
-            val docMap = fieldPostings[term] ?: continue
-            scoringTermDocs.addAll(docMap.keys)
-        }
-        if (scoringTermDocs.isEmpty()) return emptyMap()
-
-        for (term in allTerms) {
-            val docMap = fieldPostings[term] ?: continue
-            for ((docId, posList) in docMap) {
-                if (docId in scoringTermDocs) {
-                    candidatePositions.getOrPut(docId) { HashMap() }[term] = posList
-                }
-            }
-        }
-
-        val freqs = mutableMapOf<Int, Float>()
-        for ((docId, docPosMap) in candidatePositions) {
-            val spans = evaluateDocumentSpans(query, docPosMap)
-            if (spans.isNotEmpty()) {
-                val sloppyFreq = spanSloppyFreq(spans)
-                if (sloppyFreq > 0.0f) freqs[docId] = sloppyFreq
-            }
-        }
-        return bm25ForFrequencies(query.field, idf, freqs)
-    }
-
-    private fun scoreBoolean(query: BooleanQuery): Map<Int, Double> {
-        if (query.minimumNumberShouldMatch > 0) {
-            val shouldMatches = HashMap<Int, Int>()
-            for (c in query.clauses) if (c.occur == Occur.Should) for (d in scoreQuery(c.query).keys) shouldMatches[d] = (shouldMatches[d] ?: 0) + 1
-            val required = query.minimumNumberShouldMatch
-            val shoulds = query.clauses.filter { it.occur == Occur.Should }
-            if (query.clauses.none { it.occur == Occur.Must || it.occur == Occur.Filter }) {
-                return scoreBoolean(query.copy(minimumNumberShouldMatch = 0)).filterKeys { (shouldMatches[it] ?: 0) >= required }
-            }
-            // Lucene makes the SHOULD clauses required: one conjunction when all must match, otherwise a
-            // min-should-match scorer whose float score joins the required clauses' sum.
-            val base = scoreBoolean(BooleanQuery(query.clauses.filter { it.occur != Occur.Should }))
-            val shouldSums = HashMap<Int, Double>()
-            for (c in shoulds) for ((d, sc) in scoreQuery(c.query)) shouldSums[d] = (shouldSums[d] ?: 0.0) + sc
-            val result = HashMap<Int, Double>()
-            for ((d, sc) in base) {
-                if ((shouldMatches[d] ?: 0) < required) continue
-                val opt = shouldSums[d] ?: 0.0
-                result[d] = if (required >= shoulds.size) sc + opt else sc + opt.toFloat().toDouble()
-            }
-            return result
-        }
-        val musts = query.clauses.filter { it.occur == Occur.Must }
-        val filters = query.clauses.filter { it.occur == Occur.Filter }
-        val shoulds = query.clauses.filter { it.occur == Occur.Should }
-        val mustNots = query.clauses.filter { it.occur == Occur.MustNot }
-
-        val excluded = mutableSetOf<Int>()
-        for (clause in mustNots) {
-            excluded.addAll(scoreQuery(clause.query).keys)
-        }
-
-        val scores = mutableMapOf<Int, Double>()
-        if (musts.isNotEmpty() || filters.isNotEmpty()) {
-            if (musts.isNotEmpty()) {
-                val first = scoreQuery(musts[0].query)
-                for ((docId, s) in first) {
-                    if (docId !in excluded) scores[docId] = s
-                }
-                for (i in 1 until musts.size) {
-                    val next = scoreQuery(musts[i].query)
-                    val iter = scores.entries.iterator()
-                    while (iter.hasNext()) {
-                        val entry = iter.next()
-                        val s = next[entry.key]
-                        if (s == null) iter.remove() else entry.setValue(entry.value + s)
-                    }
-                }
-                for (clause in filters) {
-                    val allowed = scoreQuery(clause.query).keys
-                    val iter = scores.entries.iterator()
-                    while (iter.hasNext()) {
-                        if (iter.next().key !in allowed) iter.remove()
-                    }
-                }
-            } else {
-                val firstFilter = scoreQuery(filters[0].query).keys
-                for (docId in firstFilter) {
-                    if (docId !in excluded) scores[docId] = 0.0
-                }
-                for (i in 1 until filters.size) {
-                    val allowed = scoreQuery(filters[i].query).keys
-                    val iter = scores.entries.iterator()
-                    while (iter.hasNext()) {
-                        if (iter.next().key !in allowed) iter.remove()
-                    }
-                }
-            }
-            // Lucene's ReqOptSumScorer: the required score and the optional disjunction's score, each a float.
-            val optional = HashMap<Int, Double>()
-            for (clause in shoulds) {
-                val next = scoreQuery(clause.query)
-                for ((docId, s) in next) {
-                    if (docId in scores) optional[docId] = (optional[docId] ?: 0.0) + s
-                }
-            }
-            if (shoulds.isNotEmpty()) {
-                for (entry in scores.entries) {
-                    val opt = optional[entry.key] ?: continue
-                    entry.setValue((entry.value.toFloat().toDouble() + opt.toFloat().toDouble()).toFloat().toDouble())
-                }
-            }
-        } else if (shoulds.isNotEmpty()) {
-            for (clause in shoulds) {
-                for ((docId, s) in scoreQuery(clause.query)) {
-                    if (docId !in excluded) scores[docId] = (scores[docId] ?: 0.0) + s
-                }
-            }
-        }
-        return scores
-    }
-
-    private fun termIdf(field: String, docFreq: Int): Float {
-        val docCount = fieldLengths[field]?.size ?: return 0.0f
-        return ln(1.0 + (docCount - docFreq + 0.5) / (docFreq + 0.5)).toFloat()
-    }
-
-    private fun avgFieldLength(field: String): Float {
-        val docCount = fieldLengths[field]?.size ?: return 1.0f
-        val totalFreq = fieldTotalTermFreq[field] ?: return 1.0f
-        return (totalFreq / docCount.toDouble()).toFloat()
-    }
-
-    private fun bm25ForFrequencies(
-        field: String,
-        idf: Float,
-        docFreqs: Map<Int, Float>,
-    ): Map<Int, Double> {
-        if (docFreqs.isEmpty() || numDocs == 0) return emptyMap()
-        val lengths = fieldLengths[field] ?: return emptyMap()
-        val avgdl = avgFieldLength(field)
-        val k1f = k1.toFloat()
-        val bf = b.toFloat()
-        val result = mutableMapOf<Int, Double>()
-        for ((docId, freq) in docFreqs) {
-            val rawLen = lengths[docId] ?: 1
-            val dl = SmallFloat.LENGTH_TABLE[SmallFloat.intToByte4(rawLen).toInt() and 0xFF]
-            val normInverse = 1.0f / (k1f * ((1.0f - bf) + bf * dl / avgdl))
-            result[docId] = (idf - idf / (1.0f + freq * normInverse)).toDouble()
-        }
-        return result
-    }
 }
 
 internal fun exactPhraseFreq(posLists: List<List<Int>>, relOffsets: IntArray): Float {
@@ -1121,6 +677,7 @@ private class InMemoryIndexReader(
     sortedNumericSnapshot: Map<String, Map<Int, LongArray>> = emptyMap(),
     binaryDocValuesSnapshot: Map<String, Map<Int, ByteArray>> = emptyMap(),
     sortedSetSnapshot: Map<String, Map<Int, List<String>>> = emptyMap(),
+    intPointFieldsSnapshot: Set<String> = emptySet(),
 ) : IndexReader() {
     private val leaf = InMemoryLeafReader(
         storedDocsSnapshot,
@@ -1136,12 +693,13 @@ private class InMemoryIndexReader(
         sortedNumericSnapshot,
         binaryDocValuesSnapshot,
         sortedSetSnapshot,
+        intPointFieldsSnapshot,
     )
     private val contextList = listOf(LeafReaderContext(leaf, ord = 0, docBase = 0))
 
     override fun leaves(): List<LeafReaderContext> = contextList
 
-    override fun close() {
+    override fun doClose() {
         leaf.close()
     }
 }
@@ -1160,6 +718,7 @@ private class InMemoryLeafReader(
     private val sortedNumericSnapshot: Map<String, Map<Int, LongArray>> = emptyMap(),
     private val binaryDocValuesSnapshot: Map<String, Map<Int, ByteArray>> = emptyMap(),
     private val sortedSetSnapshot: Map<String, Map<Int, List<String>>> = emptyMap(),
+    private val intPointFieldsSnapshot: Set<String> = emptySet(),
 ) : LeafReader() {
     override val maxDoc: Int get() = storedDocsSnapshot.size
     override val numDocs: Int get() = storedDocsSnapshot.size
@@ -1291,34 +850,7 @@ private class InMemoryLeafReader(
     override fun sortedDocValues(field: String): SortedDocValues? {
         val values = sortedDocValuesSnapshot[field] ?: return null
         val sortedDocs = values.keys.sorted().toIntArray()
-        return object : SortedDocValues() {
-            private var idx = -1
-            private var curDoc = -1
-
-            override fun docID(): Int = curDoc
-
-            override fun nextDoc(): Int {
-                idx++
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advance(target: Int): Int {
-                if (idx >= sortedDocs.size) return NO_MORE_DOCS
-                idx = lowerBoundInt(sortedDocs, (idx + 1).coerceAtLeast(0), target)
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advanceExact(target: Int): Boolean {
-                val d = if (curDoc < target) advance(target) else curDoc
-                return d == target
-            }
-
-            override fun stringValue(): String = values.getValue(curDoc)
-
-            override fun cost(): Long = sortedDocs.size.toLong()
-        }
+        return ArraySortedDocValues(sortedDocs, sortedDocs.map { values.getValue(it) })
     }
 
     override fun binaryDocValues(field: String): BinaryDocValues? {
@@ -1421,36 +953,7 @@ private class InMemoryLeafReader(
     override fun sortedSetDocValues(field: String): SortedSetDocValues? {
         val values = sortedSetSnapshot[field] ?: return null
         val sortedDocs = values.keys.sorted().toIntArray()
-        return object : SortedSetDocValues() {
-            private var idx = -1
-            private var curDoc = -1
-
-            override fun docID(): Int = curDoc
-
-            override fun nextDoc(): Int {
-                idx++
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advance(target: Int): Int {
-                if (idx >= sortedDocs.size) return NO_MORE_DOCS
-                idx = lowerBoundInt(sortedDocs, (idx + 1).coerceAtLeast(0), target)
-                curDoc = if (idx < sortedDocs.size) sortedDocs[idx] else NO_MORE_DOCS
-                return curDoc
-            }
-
-            override fun advanceExact(target: Int): Boolean {
-                val i = lowerBoundInt(sortedDocs, 0, target)
-                idx = i
-                curDoc = target
-                return i < sortedDocs.size && sortedDocs[i] == target
-            }
-
-            override fun stringValues(): List<String> = values.getValue(curDoc)
-
-            override fun cost(): Long = sortedDocs.size.toLong()
-        }
+        return ArraySortedSetDocValues(sortedDocs, sortedDocs.map { values.getValue(it) })
     }
 
     /**
@@ -1460,6 +963,33 @@ private class InMemoryLeafReader(
     override fun visitPoints(field: String, visit: (docId: Int, packedValue: ByteArray) -> Unit): Boolean {
         packedPointsSnapshot[field]?.let { docs ->
             for (doc in docs.keys.sorted()) for (p in docs.getValue(doc)) visit(doc, p.copyOf())
+            return true
+        }
+        // One-dimensional int, long and double points in Lucene's sortable big-endian encoding.
+        longPointsSnapshot[field]?.let { docs ->
+            val width = if (field in intPointFieldsSnapshot) 4 else 8
+            for (doc in docs.keys.sorted()) {
+                for (v in docs.getValue(doc)) {
+                    val bytes = ByteArray(width)
+                    if (width == 4) {
+                        val u = v.toInt() xor Int.MIN_VALUE
+                        for (i in 0 until 4) bytes[i] = (u ushr (24 - 8 * i)).toByte()
+                    } else {
+                        val u = v xor Long.MIN_VALUE
+                        for (i in 0 until 8) bytes[i] = (u ushr (56 - 8 * i)).toByte()
+                    }
+                    visit(doc, bytes)
+                }
+            }
+            return true
+        }
+        doublePointsSnapshot[field]?.let { docs ->
+            for (doc in docs.keys.sorted()) {
+                for (v in docs.getValue(doc)) {
+                    val u = doubleToSortableLong(v) xor Long.MIN_VALUE
+                    visit(doc, ByteArray(8) { i -> (u ushr (56 - 8 * i)).toByte() })
+                }
+            }
             return true
         }
         val fieldDocs = latLonPointsSnapshot[field] ?: return false

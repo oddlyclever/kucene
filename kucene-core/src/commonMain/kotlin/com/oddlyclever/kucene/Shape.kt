@@ -51,6 +51,10 @@ public sealed interface LatLonShapeGeometry {
  * `newPointQuery`. Index shapes with [LatLonShapeEncoding], or read ones Lucene wrote.
  */
 public data class LatLonShapeQuery(public val field: String, public val relation: ShapeRelation, public val geometry: LatLonShapeGeometry) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeLeafDocs(field) { ShapeSearch.matches(this, it) })
+
+
     init {
         if (geometry is LatLonShapeGeometry.Box && relation == ShapeRelation.Contains) {
             require(geometry.minLongitude <= geometry.maxLongitude) { "CONTAINS with a dateline-crossing box is not supported" }
@@ -85,7 +89,37 @@ public sealed interface XYShapeGeometry {
  * Matches documents whose `XYShape` in [field] has [relation] to [geometry], with constant score `1.0`, like
  * Lucene's `XYShape.newBoxQuery`, `newPolygonQuery` and `newPointQuery`. Index shapes with [XYShapeEncoding].
  */
-public data class XYShapeQuery(public val field: String, public val relation: ShapeRelation, public val geometry: XYShapeGeometry) : Query
+public data class XYShapeQuery(public val field: String, public val relation: ShapeRelation, public val geometry: XYShapeGeometry) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.shapeLeafDocs(field) { ShapeSearch.matches(this, it) })
+
+    override fun visit(visitor: QueryVisitor) {
+        if (visitor.acceptField(field)) visitor.visitLeaf(this)
+    }
+}
+
+/**
+ * Spatial query evaluating arbitrary [XYGeometry] collections against indexed cartesian `XYShape`
+ * triangles, backing multi-geometry [XYShape.newGeometryQuery] calls.
+ */
+public data class XYComponentShapeQuery(
+    public val field: String,
+    public val relation: ShapeRelation,
+    public val geometries: List<XYGeometry>,
+) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(
+            this,
+            boost,
+            searcher.shapeLeafDocs(field) { triangles ->
+                ShapeSearch.matchesComponent(XYGeometry.create(*geometries.toTypedArray()), relation, triangles)
+            },
+        )
+
+    override fun visit(visitor: QueryVisitor) {
+        if (visitor.acceptField(field)) visitor.visitLeaf(this)
+    }
+}
 
 // ---- Component2D ports (x = longitude, y = latitude) ----
 
@@ -803,6 +837,10 @@ internal class ShapeMatcher(private val decodeX: (Int) -> Double, private val de
     }
 }
 
+/**
+ * Internal BKD-triangle matching engine encapsulating Lucene's `SpatialQuery.EncodedRectangle` and
+ * `SpatialQuery.SpatialVisitor` evaluation over decoded `28`-byte triangles.
+ */
 internal object ShapeSearch {
     private val geo = ShapeMatcher({ GeoEncoding.decodeLongitude(it) }, { GeoEncoding.decodeLatitude(it) })
     private val xy = ShapeMatcher({ XYEncoding.decode(it).toDouble() }, { XYEncoding.decode(it).toDouble() })
@@ -816,4 +854,7 @@ internal object ShapeSearch {
 
     fun matches(query: XYShapeQuery, triangles: Map<Int, List<DecodedTriangle>>): Set<Int> =
         xy.matches(xy.xyComponent(query.geometry), query.relation, triangles)
+
+    fun matchesComponent(component: Component2D, relation: ShapeRelation, triangles: Map<Int, List<DecodedTriangle>>): Set<Int> =
+        xy.matches(component, relation, triangles)
 }

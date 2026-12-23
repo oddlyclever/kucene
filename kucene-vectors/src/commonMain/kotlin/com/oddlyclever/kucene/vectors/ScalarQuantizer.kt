@@ -403,7 +403,7 @@ public class ScalarQuantizer(
                 val vi = vectors[i]
                 for (j in i + 1 until vectors.size) {
                     val vj = vectors[j]
-                    val score = similarity.compare(vi, vj).toDouble()
+                    val score = similarity.compare(vi, vj)
                     insertTopK(topLists[i], ScoreDoc(j, score), 10)
                     insertTopK(topLists[j], ScoreDoc(i, score), 10)
                 }
@@ -416,7 +416,7 @@ public class ScalarQuantizer(
                 val sorted = topLists[i].sortedWith(compareBy<ScoreDoc> { it.score }.thenByDescending { it.docId })
                 stats.reset()
                 for (sd in sorted) {
-                    stats.add(sd.score)
+                    stats.add(sd.score.toDouble())
                 }
                 result.add(NeighborsAndVariance(sorted, stats.variance()))
             }
@@ -589,6 +589,12 @@ public interface ScalarQuantizedVectorSimilarity {
             val adjusted = dot * constMultiplier + queryVectorOffset + vectorOffset
             return scaleMaxInnerProductScore(adjusted)
         }
+    }
+
+    /** Comparator for scoring quantized byte vectors, matching Lucene 10.6's `ScalarQuantizedVectorSimilarity.ByteVectorComparator`. */
+    public fun interface ByteVectorComparator {
+        /** Compares quantized byte vectors [v1] and [v2]. */
+        public fun compare(v1: ByteArray, v2: ByteArray): Int
     }
 
     public companion object {

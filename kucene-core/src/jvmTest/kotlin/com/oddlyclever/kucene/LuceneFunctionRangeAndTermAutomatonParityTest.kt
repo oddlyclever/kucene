@@ -44,7 +44,7 @@ class LuceneFunctionRangeAndTermAutomatonParityTest {
             val e = expected.scoreDocs[i]
             val a = actual.scoreDocs[i]
             assertEquals(e.doc, a.docId, "$label doc[$i]")
-            assertEquals(e.score.toDouble(), a.score, 1e-5, "$label score[$i]")
+            assertEquals(e.score.toDouble(), a.score.toDouble(), 1e-5, "$label score[$i]")
         }
     }
 

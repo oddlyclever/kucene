@@ -144,6 +144,9 @@ public class NormalizeCharMap private constructor(
 /**
  * Greedy longest-match character replacement [CharFilter] backed by a [NormalizeCharMap], matching
  * Apache Lucene's `MappingCharFilter`.
+ *
+ * Lucene's `java.io.Reader` `read(char[], int, int)` streaming API is intentionally omitted because
+ * Kucene filters [String] inputs via [filter] (RAD-0002).
  */
 public class MappingCharFilter(
     private val normMap: NormalizeCharMap,
@@ -203,6 +206,9 @@ public class MappingCharFilter(
  * Regex-based character replacement [CharFilter] supporting Java-style `$0`/`$N` group references
  * and `\` escapes while maintaining original character offsets, matching Apache Lucene's
  * `PatternReplaceCharFilter`.
+ *
+ * Lucene's `java.io.Reader` `read(char[], int, int)` streaming API is intentionally omitted because
+ * Kucene filters [String] inputs via [filter] (RAD-0002).
  */
 public class PatternReplaceCharFilter(
     private val pattern: Regex,

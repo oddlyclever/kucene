@@ -61,7 +61,7 @@ kotlin {
             dependencies {
                 implementation(libs.lucene.core)
                 implementation(libs.lucene.spatial3d)
-                implementation(projects.kuceneApacheLucene10)
+                implementation(projects.kuceneCompatLucene10)
             }
         }
     }

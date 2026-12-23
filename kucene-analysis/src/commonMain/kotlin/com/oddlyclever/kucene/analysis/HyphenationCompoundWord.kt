@@ -123,6 +123,50 @@ public class HyphenationTree {
         }
     }
 
+    /** Loads hyphenation patterns from a `<hyphenation-info>` XML document [xml]. */
+    public fun loadPatterns(xml: String) {
+        loadPatternsXml(xml)
+    }
+
+    /**
+     * Looks up the stored hyphenation pattern digit weights for [pat], or `""` if not present,
+     * matching Apache Lucene's `HyphenationTree.findPattern(String)`.
+     */
+    public fun findPattern(pat: String): String {
+        val bytes = patterns[pat] ?: return ""
+        return buildString(bytes.size) {
+            for (b in bytes) {
+                append(('0'.code + b.toInt()).toChar())
+            }
+        }
+    }
+
+    /** Returns diagnostic statistics describing registered patterns, classes, and exceptions. */
+    public fun printStats(): String = buildString {
+        appendLine("Value space size = ${patterns.size}")
+        appendLine("Number of keys = ${patterns.size}")
+        appendLine("Classes = ${classMap.size}")
+        appendLine("Exceptions = ${stoplist.size}")
+    }
+
+    /**
+     * Computes hyphenation points for `w[offset until offset + len]` honoring [remainCharCount]
+     * leading and [pushCharCount] trailing minimums, matching Apache Lucene's
+     * `HyphenationTree.hyphenate(char[], int, int, int, int)`.
+     */
+    public fun hyphenate(
+        w: CharArray,
+        offset: Int,
+        len: Int,
+        remainCharCount: Int,
+        pushCharCount: Int,
+    ): Hyphenation? {
+        require(offset >= 0 && len >= 0 && offset + len <= w.size) {
+            "offset=$offset len=$len out of bounds for size=${w.size}"
+        }
+        return hyphenate(w.concatToString(offset, offset + len), remainCharCount, pushCharCount)
+    }
+
     /**
      * Computes hyphenation points for [word] honoring [remainCharCount] leading and [pushCharCount]
      * trailing minimums, or returns `null` if no valid hyphenation point exists.
@@ -351,5 +395,8 @@ public class HyphenationCompoundWordTokenFilter(
 
         /** Default maximum subword length (`15`). */
         public const val DEFAULT_MAX_SUBWORD_SIZE: Int = 15
+
+        /** Parses a `<hyphenation-info>` [xml] document into a [HyphenationTree]. */
+        public fun getHyphenationTree(xml: String): HyphenationTree = HyphenationTree.fromXml(xml)
     }
 }

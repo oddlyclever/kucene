@@ -97,8 +97,8 @@ class LuceneAutomatonQueryParityTest {
             val kRead = kSearcher.search(kq, 10)
             assertEquals(lIds, kMem.scoreDocs.map { kIndex.document(it.docId).get("id")!! }.toSet(), "mem/$name")
             assertEquals(lIds, kRead.scoreDocs.map { kSearcher.storedDocument(it.docId).get("id")!! }.toSet(), "read/$name")
-            assertTrue(kMem.scoreDocs.all { it.score == 1.0 })
-            assertTrue(kRead.scoreDocs.all { it.score == 1.0 })
+            assertTrue(kMem.scoreDocs.all { it.score.toDouble() == 1.0 })
+            assertTrue(kRead.scoreDocs.all { it.score.toDouble() == 1.0 })
 
             // Scoring rewrite parity with SCORING_BOOLEAN_REWRITE
             val kScored = kSearcher.search(MultiTermScoringQuery(kq, MultiTermRewrite.ScoringBoolean), 10)

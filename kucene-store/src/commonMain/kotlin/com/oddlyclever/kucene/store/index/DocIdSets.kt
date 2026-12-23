@@ -333,7 +333,170 @@ public class SparseFixedBitSet(
         return -1
     }
 
-    private companion object {
+    override fun nextClearBit(index: Int): Int {
+        if (index >= length) return DocIdSetIterator.NO_MORE_DOCS
+        val res = nextClearBitInRange(index.coerceAtLeast(0), length)
+        return if (res < length) res else DocIdSetIterator.NO_MORE_DOCS
+    }
+
+    override fun nextClearBit(start: Int, upperBound: Int): Int {
+        val cappedUpper = minOf(upperBound, length)
+        val clampedStart = start.coerceAtLeast(0)
+        if (clampedStart >= cappedUpper) return DocIdSetIterator.NO_MORE_DOCS
+        val res = nextClearBitInRange(clampedStart, cappedUpper)
+        return if (res < cappedUpper) res else DocIdSetIterator.NO_MORE_DOCS
+    }
+
+    /** Merges all set bits of [other] into this bitset. */
+    public fun or(other: SparseFixedBitSet) {
+        val limit = minOf(indices.size, other.indices.size)
+        for (i in 0 until limit) {
+            val index = other.indices[i]
+            if (index != 0L) {
+                val otherBits = other.bits[i] ?: continue
+                orBlock(i, index, otherBits, index.countOneBits())
+            }
+        }
+        if (other.length > length && other.indices.size > indices.size) {
+            throw IndexOutOfBoundsException("other.length (${other.length}) exceeds length ($length)")
+        }
+    }
+
+    override fun or(iter: DocIdSetIterator) {
+        val other = BitSetIterator.getSparseFixedBitSetOrNull(iter)
+        if (other != null) {
+            check(iter.docID() == -1) {
+                "This method only works with an unpositioned iterator (got docID=${iter.docID()})"
+            }
+            or(other)
+            return
+        }
+        if (iter.cost() < indices.size.toLong()) {
+            super.or(iter)
+        } else {
+            orDense(iter)
+        }
+    }
+
+    private fun longBits(index: Long, blockBits: LongArray, i64: Int): Long {
+        val bit = 1L shl i64
+        return if ((index and bit) == 0L) 0L else blockBits[(index and (bit - 1L)).countOneBits()]
+    }
+
+    private fun orBlock(i4096: Int, index: Long, otherBits: LongArray, otherNonZeroCount: Int) {
+        val currentIndex = indices[i4096]
+        if (currentIndex == 0L) {
+            indices[i4096] = index
+            bits[i4096] = otherBits.copyOfRange(0, otherNonZeroCount)
+            nonZeroLongCount += otherNonZeroCount
+            return
+        }
+        val currentBits = bits[i4096]!!
+        val newIndex = currentIndex or index
+        val requiredCapacity = newIndex.countOneBits()
+        val newBits = if (currentBits.size >= requiredCapacity) {
+            currentBits
+        } else {
+            LongArray(oversize(requiredCapacity))
+        }
+        var remaining = newIndex
+        var newO = requiredCapacity - 1
+        while (remaining != 0L) {
+            val bitIndex = 63 - remaining.countLeadingZeroBits()
+            newBits[newO] = longBits(currentIndex, currentBits, bitIndex) or longBits(index, otherBits, bitIndex)
+            remaining = remaining and (1L shl bitIndex).inv()
+            newO--
+        }
+        indices[i4096] = newIndex
+        bits[i4096] = newBits
+        nonZeroLongCount += otherNonZeroCount - (currentIndex and index).countOneBits()
+    }
+
+    private fun orDense(iter: DocIdSetIterator) {
+        check(iter.docID() == -1) {
+            "This method only works with an unpositioned iterator (got docID=${iter.docID()})"
+        }
+        val firstDoc = iter.nextDoc()
+        if (firstDoc == DocIdSetIterator.NO_MORE_DOCS) return
+        var i4096 = firstDoc ushr 12
+        var i64 = firstDoc ushr 6
+        var index = 1L shl (i64 and 63)
+        var currentLong = 1L shl (firstDoc and 63)
+        val longs = LongArray(64)
+        var numLongs = 0
+        while (true) {
+            val doc = iter.nextDoc()
+            if (doc == DocIdSetIterator.NO_MORE_DOCS) break
+            val doc64 = doc ushr 6
+            if (doc64 == i64) {
+                currentLong = currentLong or (1L shl (doc and 63))
+            } else {
+                longs[numLongs++] = currentLong
+                val doc4096 = doc ushr 12
+                if (doc4096 == i4096) {
+                    index = index or (1L shl (doc64 and 63))
+                } else {
+                    orBlock(i4096, index, longs, numLongs)
+                    i4096 = doc4096
+                    index = 1L shl (doc64 and 63)
+                    numLongs = 0
+                }
+                i64 = doc64
+                currentLong = 1L shl (doc and 63)
+            }
+        }
+        longs[numLongs++] = currentLong
+        orBlock(i4096, index, longs, numLongs)
+    }
+
+    private fun firstClearInBlock(i4096: Int, fromGlobal: Int, upperBound: Int): Int {
+        val blockBase = i4096 shl 12
+        val blockEnd = min(blockBase + 4096, length)
+        val from = maxOf(fromGlobal, blockBase)
+        val blockCap = min(upperBound, blockEnd)
+        if (from >= blockCap) return DocIdSetIterator.NO_MORE_DOCS
+        val index = indices[i4096]
+        if (index == 0L) return from
+        val bitArray = bits[i4096] ?: return from
+        var pos = from
+        while (pos < blockCap) {
+            val i64 = pos ushr 6
+            val i64bit = 1L shl (i64 and 63)
+            val wStart = i64 shl 6
+            if (wStart >= blockEnd) break
+            if ((index and i64bit) == 0L) {
+                return pos
+            }
+            val o = (index and (i64bit - 1L)).countOneBits()
+            val wordBits = bitArray[o]
+            val sub = pos - wStart
+            val tail = wordBits ushr sub
+            val span = 64 - sub
+            val spanMask = if (sub == 0) -1L else (1L shl span) - 1L
+            val inv = tail.inv() and spanMask
+            if (inv != 0L) {
+                val cand = pos + inv.countTrailingZeroBits()
+                if (cand < blockCap) return cand
+            }
+            pos = wStart + 64
+        }
+        return DocIdSetIterator.NO_MORE_DOCS
+    }
+
+    private fun nextClearBitInRange(start: Int, upperBound: Int): Int {
+        var i4096 = start ushr 12
+        val i4096Upper = if (upperBound == length) indices.size else blockCount(upperBound)
+        var from = start
+        while (i4096 < i4096Upper) {
+            val res = firstClearInBlock(i4096, from, upperBound)
+            if (res != DocIdSetIterator.NO_MORE_DOCS) return res
+            i4096++
+            from = i4096 shl 12
+        }
+        return DocIdSetIterator.NO_MORE_DOCS
+    }
+
+    public companion object {
         private const val MASK_4096: Int = (1 shl 12) - 1
 
         private fun blockCount(length: Int): Int {
@@ -350,6 +513,77 @@ public class SparseFixedBitSet(
 
         private fun maskRange(from: Int, to: Int): Long =
             ((1L shl (to - from) shl 1) - 1L) shl from
+
+        /**
+         * Clears bits of [dest] wherever [source] has a set bit over the aligned range
+         * `[sourceFrom, sourceFrom + length)` -> `[destFrom, destFrom + length)`, matching Lucene's
+         * `SparseFixedBitSet.andNotRange`.
+         */
+        public fun andNotRange(
+            source: SparseFixedBitSet,
+            sourceFrom: Int,
+            dest: FixedBitSet,
+            destFrom: Int,
+            length: Int,
+        ) {
+            require(length >= 0) { "length must be >= 0 (got: $length)" }
+            if (sourceFrom < 0 || sourceFrom.toLong() + length.toLong() > source.length.toLong()) {
+                throw IndexOutOfBoundsException("sourceFrom=$sourceFrom, length=$length, source.length=${source.length}")
+            }
+            if (destFrom < 0 || destFrom.toLong() + length.toLong() > dest.length.toLong()) {
+                throw IndexOutOfBoundsException("destFrom=$destFrom, length=$length, dest.length=${dest.length}")
+            }
+            if (length == 0) return
+
+            val destBits = dest.getBits()
+            val sourceTo = sourceFrom + length
+            val firstLong = sourceFrom ushr 6
+            val lastLong = (sourceTo - 1) ushr 6
+            val firstBlock = sourceFrom ushr 12
+            val lastBlock = (sourceTo - 1) ushr 12
+            val delta = destFrom - sourceFrom
+            val destLongDelta = delta shr 6
+            val shift = delta and 0x3F
+
+            for (i4096 in firstBlock..lastBlock) {
+                val index = source.indices[i4096]
+                if (index == 0L) continue
+                val bitArray = source.bits[i4096] ?: continue
+                var inRange = index
+                if (i4096 == firstBlock) {
+                    inRange = inRange and (-1L shl firstLong)
+                }
+                if (i4096 == lastBlock) {
+                    inRange = inRange and (-1L ushr -(lastLong + 1))
+                }
+                var remaining = inRange
+                while (remaining != 0L) {
+                    val i = remaining.countTrailingZeroBits()
+                    remaining = remaining and (remaining - 1L)
+                    val i64 = (i4096 shl 6) or i
+                    var word = bitArray[(index and ((1L shl i) - 1L)).countOneBits()]
+                    if (i64 == firstLong) {
+                        word = word and (-1L shl sourceFrom)
+                    }
+                    if (i64 == lastLong) {
+                        word = word and (-1L ushr -sourceTo)
+                    }
+                    if (word == 0L) continue
+
+                    val destLong = i64 + destLongDelta
+                    val lowBits = word shl shift
+                    if (destLong >= 0 && destLong < destBits.size) {
+                        destBits[destLong] = destBits[destLong] and lowBits.inv()
+                    }
+                    if (shift != 0) {
+                        val highBits = word ushr -shift
+                        if (destLong + 1 in destBits.indices) {
+                            destBits[destLong + 1] = destBits[destLong + 1] and highBits.inv()
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -827,6 +1061,16 @@ public class DocIdSetBuilder(
     private var totalAllocated: Int = 0
     private var bitSet: FixedBitSet? = null
     private var adder: BulkAdder? = null
+
+    /**
+     * Hints that at least [expectedDocs] additional documents may follow, eagerly upgrading to a
+     * dense [FixedBitSet] when sparse buffering would exceed [threshold].
+     */
+    public fun expectMore(expectedDocs: Long) {
+        if (bitSet == null && expectedDocs > 0L && totalAllocated.toLong() + expectedDocs > threshold.toLong()) {
+            upgradeToBitSet()
+        }
+    }
 
     /** Reserves capacity for [numDocs] more document IDs and returns a [BulkAdder]. */
     public fun grow(numDocs: Int): BulkAdder {

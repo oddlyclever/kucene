@@ -17,7 +17,31 @@ public object Tessellator {
         public val aX: Int, public val aY: Int, public val ab: Boolean,
         public val bX: Int, public val bY: Int, public val bc: Boolean,
         public val cX: Int, public val cY: Int, public val ca: Boolean,
-    )
+    ) {
+        /** Returns the quantized X coordinate for vertex index `0`, `1`, or `2`. */
+        public fun getEncodedX(vertex: Int): Int = when (vertex) {
+            0 -> aX
+            1 -> bX
+            2 -> cX
+            else -> throw IndexOutOfBoundsException("Index $vertex out of bounds for length 3")
+        }
+
+        /** Returns the quantized Y coordinate for vertex index `0`, `1`, or `2`. */
+        public fun getEncodedY(vertex: Int): Int = when (vertex) {
+            0 -> aY
+            1 -> bY
+            2 -> cY
+            else -> throw IndexOutOfBoundsException("Index $vertex out of bounds for length 3")
+        }
+
+        /** Returns `true` if the edge starting at [startVertex] (`0`, `1`, or `2`) lies on the polygon boundary. */
+        public fun isEdgefromPolygon(startVertex: Int): Boolean = when (startVertex) {
+            0 -> ab
+            1 -> bc
+            2 -> ca
+            else -> throw IndexOutOfBoundsException("Index $startVertex out of bounds for length 3")
+        }
+    }
 
     private enum class State { Init, Cure, Split }
 

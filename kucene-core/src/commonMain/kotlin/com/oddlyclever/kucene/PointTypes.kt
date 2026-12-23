@@ -330,6 +330,10 @@ public object BigIntegerPoint {
  * Helpers for indexing and querying exact keyword values backed by both an inverted index
  * ([StringField]) and sorted doc values ([SortedDocValuesField]), matching Apache Lucene's
  * `org.apache.lucene.document.KeywordField`.
+ *
+ * Pure KMP factory objects (`KeywordField`, `IntPoint`, `LongPoint`, `FloatPoint`, `DoublePoint`,
+ * `IntField`, `LongField`, `FloatField`, `DoubleField`) emit immutable [Field]s and therefore
+ * omit Lucene Java's mutable `set*Value` / `numericValue` / `binaryValue` / `storedValue` methods.
  */
 public object KeywordField {
     /**
@@ -1159,6 +1163,23 @@ public abstract class MultiRangeQuery(
     public val bytesPerDim: Int,
     clauses: List<RangeClause>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost) { ctx ->
+            val docs = HashSet<Int>()
+            ctx.reader.visitPoints(field) { d, packed -> if (matches(packed)) docs.add(d) }
+            docs.asSequence()
+        }
+
+    /** Rewrites empty [MultiRangeQuery] to [MatchNoDocsQuery]. */
+    override fun rewrite(searcher: IndexSearcher): Query =
+        if (rangeClauses.isEmpty()) MatchNoDocsQuery else this
+
+    /** Visits this query as a field-filtered leaf in [visitor]. */
+    override fun visit(visitor: QueryVisitor) {
+        if (visitor.acceptField(field)) visitor.visitLeaf(this)
+    }
+
+
     /** Single packed N-dimensional inclusive `[lowerValue, upperValue]` clause. */
     public class RangeClause(
         lowerValue: ByteArray,

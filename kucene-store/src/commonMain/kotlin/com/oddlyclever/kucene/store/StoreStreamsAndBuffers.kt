@@ -42,7 +42,10 @@ public interface RandomAccessInput {
         return lo or hi
     }
 
-    /** Hints to the backing storage that `[offset, offset + length)` may soon be accessed. */
+    /**
+     * Hints to the backing storage that `[offset, offset + length)` may soon be accessed, matching
+     * Apache Lucene's `RandomAccessInput.prefetch`.
+     */
     public fun prefetch(offset: Long, length: Long) {}
 
     /** Returns whether backing pages are resident in memory, or `null` if unknown. */
@@ -208,6 +211,14 @@ public open class FilterIndexInput protected constructor(
 
     override fun slice(sliceDescription: String, offset: Long, length: Long): IndexInput =
         FilterIndexInput(sliceDescription, `in`.slice(sliceDescription, offset, length))
+
+    override fun prefetch(offset: Long, length: Long): Unit = `in`.prefetch(offset, length)
+
+    override fun updateIOContext(context: IOContext): Unit = `in`.updateIOContext(context)
+
+    override fun isEfficientFor(context: IOContext): Boolean = `in`.isEfficientFor(context)
+
+    override fun isLoaded(): Boolean? = `in`.isLoaded()
 
     override fun close(): Unit = `in`.close()
 
@@ -511,14 +522,14 @@ public class ByteBuffersDataInput private constructor(
     }
 
     /** Reads [len] floats (little-endian IEEE 754) sequentially into [floats] at [offset]. */
-    public fun readFloats(floats: FloatArray, offset: Int, len: Int) {
+    override fun readFloats(floats: FloatArray, offset: Int, len: Int) {
         for (i in 0 until len) {
             floats[offset + i] = Float.fromBits(readInt())
         }
     }
 
     /** Reads [len] little-endian longs sequentially into [longs] at [offset]. */
-    public fun readLongs(longs: LongArray, offset: Int, len: Int) {
+    override fun readLongs(longs: LongArray, offset: Int, len: Int) {
         for (i in 0 until len) {
             longs[offset + i] = readLong()
         }
@@ -667,6 +678,21 @@ public class ByteBuffersIndexInput(
             sliceDescription,
             isClone = true,
         )
+    }
+
+    /** Returns a bounded zero-seek [RandomAccessInput] slice over `[offset, offset + length)`. */
+    override fun randomAccessSlice(offset: Long, length: Long): RandomAccessInput {
+        ensureOpen()
+        return input.slice(offset, length)
+    }
+
+    override fun prefetch(offset: Long, length: Long) {
+        ensureOpen()
+    }
+
+    override fun isLoaded(): Boolean? {
+        ensureOpen()
+        return null
     }
 
     override fun close() {

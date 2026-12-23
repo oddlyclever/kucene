@@ -96,16 +96,16 @@ class TopFieldDocsMergeTest {
         val shard0 = TopFieldDocs(
             totalHits = 5,
             fieldDocs = listOf(
-                FieldDoc(docId = 10, score = 1.0, fields = listOf(1L, "alpha")),
-                FieldDoc(docId = 11, score = 1.0, fields = listOf(3L, "gamma")),
+                FieldDoc(docId = 10, score = 1.0f, fields = listOf(1L, "alpha")),
+                FieldDoc(docId = 11, score = 1.0f, fields = listOf(3L, "gamma")),
             ),
             fields = sort.fields,
         )
         val shard1 = TopFieldDocs(
             totalHits = 4,
             fieldDocs = listOf(
-                FieldDoc(docId = 20, score = 1.0, fields = listOf(1L, "alpha")),
-                FieldDoc(docId = 21, score = 1.0, fields = listOf(2L, null)),
+                FieldDoc(docId = 20, score = 1.0f, fields = listOf(1L, "alpha")),
+                FieldDoc(docId = 21, score = 1.0f, fields = listOf(2L, null)),
             ),
             fields = sort.fields,
             totalHitsRelation = TotalHitsRelation.GreaterThanOrEqualTo,
@@ -113,7 +113,7 @@ class TopFieldDocsMergeTest {
         val shard2 = TopFieldDocs(
             totalHits = 2,
             fieldDocs = listOf(
-                FieldDoc(docId = 5, score = 1.0, fields = listOf(2L, "beta")),
+                FieldDoc(docId = 5, score = 1.0f, fields = listOf(2L, "beta")),
             ),
             fields = sort.fields,
         )
@@ -145,7 +145,7 @@ class TopFieldDocsMergeTest {
         // Inconsistent shardIndex without setShardIndex throws
         val badShard = TopFieldDocs(
             totalHits = 1,
-            fieldDocs = listOf(FieldDoc(docId = 1, score = 1.0, fields = listOf(1L, "x"), shardIndex = 0)),
+            fieldDocs = listOf(FieldDoc(docId = 1, score = 1.0f, fields = listOf(1L, "x"), shardIndex = 0)),
             fields = sort.fields,
         )
         assertFailsWith<IllegalArgumentException> {
@@ -155,7 +155,7 @@ class TopFieldDocsMergeTest {
         // Mismatched fields size throws
         val badFieldCount = TopFieldDocs(
             totalHits = 1,
-            fieldDocs = listOf(FieldDoc(docId = 1, score = 1.0, fields = listOf(1L))),
+            fieldDocs = listOf(FieldDoc(docId = 1, score = 1.0f, fields = listOf(1L))),
             fields = sort.fields,
         )
         assertFailsWith<IllegalArgumentException> {

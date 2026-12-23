@@ -112,9 +112,9 @@ Build Kucene-native v1 as follows. This is a recommendation, not yet a commitmen
 
 ## Addendum (2026-12-05): which native departures still earn their place
 
-ADR-0002 changed the premise of this log. Kucene now implements Lucene 9 and 10 formats, read and write, in a shared `kucene-apache` base, and the native format may depart from Lucene only where its design is **truly simpler or more efficient, or where Lucene's approach doesn't work well in a KMP environment**. Much of the "simplicity" case above assumed the native module would be the only implementation, so it was easy to call our design simpler than Lucene's. Once Lucene's formats are in the codebase anyway, every departure is extra code, and the comparison changes. Each part, judged again:
+ADR-0002 changed the premise of this log. Kucene now implements Lucene 9 and 10 formats, read and write, in a shared `kucene-compat-lucene` base, and the native format may depart from Lucene only where its design is **truly simpler or more efficient, or where Lucene's approach doesn't work well in a KMP environment**. Much of the "simplicity" case above assumed the native module would be the only implementation, so it was easy to call our design simpler than Lucene's. Once Lucene's formats are in the codebase anyway, every departure is extra code, and the comparison changes. Each part, judged again:
 
-| Part | Lucene equivalent available in `kucene-apache` | Verdict |
+| Part | Lucene equivalent available in `kucene-compat-lucene` | Verdict |
 |---|---|---|
 | Random-access I/O layer | Lucene's `MMapDirectory`/`NIOFSDirectory` are JVM-only | **KMP need, but not native-specific.** The per-platform layer is the shared storage interface, used by the Lucene modules too. |
 | Commit (`pending_segments_N`, rename, sync) | `SegmentInfos` | **Reuse.** Same protocol; there's no reason for a different file. |
@@ -126,7 +126,7 @@ ADR-0002 changed the premise of this log. Kucene now implements Lucene 9 and 10 
 | Single-file segment with aligned sections and per-section CRCs | `Lucene90CompoundFormat` (`.cfs`/`.cfe`), written by copying finished per-format files into one | **Keep, low confidence (KMP fit).** A segment that is written once as a single file, with no temporary per-format files and no copy step, fits the browser better: an OPFS sync handle locks its file exclusively, and a static index can be served as one file per segment. Reconsider if Lucene's compound copy turns out cheap on OPFS. |
 | Web commit durability | None; Lucene assumes a POSIX-like filesystem | **KMP need**, shared by every format on the web. Still open. |
 
-**Revised recommendation:** the native format v1 is a Kucene *codec* in Lucene's sense. It's assembled mostly from `kucene-apache` formats, inside a single-file segment container, with a native-only postings block codec if, and only if, the benchmark above justifies one. It is versioned (a native base plus a module per format version), as ADR-0002 requires. This supersedes the term-dictionary, norms, stored-fields and commit points of the Recommendation above. The I/O findings and the open web-durability question stand.
+**Revised recommendation:** the native format v1 is a Kucene *codec* in Lucene's sense. It's assembled mostly from `kucene-compat-lucene` formats, inside a single-file segment container, with a native-only postings block codec if, and only if, the benchmark above justifies one. It is versioned (a native base plus a module per format version), as ADR-0002 requires. This supersedes the term-dictionary, norms, stored-fields and commit points of the Recommendation above. The I/O findings and the open web-durability question stand.
 
 ## Sources
 

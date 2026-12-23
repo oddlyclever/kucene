@@ -164,4 +164,9 @@ public class TeluguAnalyzer(
         }
         return out
     }
+
+    public companion object {
+        /** Returns the default stopword set for [TeluguAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = TeluguStopWords
+    }
 }

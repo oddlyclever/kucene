@@ -54,6 +54,11 @@ public class LateInteractionField(
     /** Decodes and returns a copy of the stored multi-vector matrix. */
     public fun getValue(): Array<FloatArray> = decode(binaryValue)
 
+    /** Replaces the encoded multi-vector matrix with [value], matching Lucene's `LateInteractionField.setValue`. */
+    public fun setValue(value: Array<FloatArray>) {
+        updateBinaryValue(encode(value))
+    }
+
     public companion object {
         /** Encodes [value] into little-endian bytes (`[dim:int32, vectors...]`), matching Lucene. */
         public fun encode(value: Array<FloatArray>): ByteArray {

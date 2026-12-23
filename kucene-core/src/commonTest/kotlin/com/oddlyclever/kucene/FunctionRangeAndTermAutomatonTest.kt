@@ -27,8 +27,8 @@ class FunctionRangeAndTermAutomatonTest {
         // Inclusive [2.0 TO 5.0]
         val inclusive = searcher.search(FunctionRangeQuery(DoubleValuesSource.fromDoubleField("score"), 2.0, 5.0, includeLower = true, includeUpper = true), 10)
         assertEquals(listOf(3, 2, 1), inclusive.scoreDocs.map { it.docId })
-        assertEquals(5.0, inclusive.scoreDocs[0].score, 1e-6)
-        assertEquals(2.0, inclusive.scoreDocs[2].score, 1e-6)
+        assertEquals(5.0, inclusive.scoreDocs[0].score.toDouble(), 1e-6)
+        assertEquals(2.0, inclusive.scoreDocs[2].score.toDouble(), 1e-6)
 
         // Exclusive lower, inclusive upper {2.0 TO 5.0]
         val exclLower = searcher.search(FunctionRangeQuery(DoubleValuesSource.fromDoubleField("score"), 2.0, 5.0, includeLower = false, includeUpper = true), 10)
@@ -88,7 +88,7 @@ class FunctionRangeAndTermAutomatonTest {
 
         val listTop = listCollector.topDocs()
         assertEquals(3, listTop.totalHits)
-        assertEquals(listOf(ScoreDoc(0, 3.0), ScoreDoc(1, 3.0), ScoreDoc(2, 1.5)), listTop.scoreDocs)
+        assertEquals(listOf(ScoreDoc(0, 3.0f), ScoreDoc(1, 3.0f), ScoreDoc(2, 1.5f)), listTop.scoreDocs)
         // Non-destructive: repeated calls return equal results
         assertEquals(listTop, listCollector.topDocs())
 
@@ -111,9 +111,9 @@ class FunctionRangeAndTermAutomatonTest {
 
         val pqTop = pqCollector.topDocs()
         assertEquals(5, pqTop.totalHits)
-        assertEquals(listOf(ScoreDoc(4, 5.0), ScoreDoc(0, 2.0), ScoreDoc(2, 2.0)), pqTop.scoreDocs)
+        assertEquals(listOf(ScoreDoc(4, 5.0f), ScoreDoc(0, 2.0f), ScoreDoc(2, 2.0f)), pqTop.scoreDocs)
         // Partial howMany is non-destructive
-        assertEquals(listOf(ScoreDoc(4, 5.0), ScoreDoc(0, 2.0)), pqCollector.topDocs(2).scoreDocs)
+        assertEquals(listOf(ScoreDoc(4, 5.0f), ScoreDoc(0, 2.0f)), pqCollector.topDocs(2).scoreDocs)
         assertEquals(3, pqCollector.topDocs().scoreDocs.size)
         assertEquals(TopDocs(0, emptyList(), TotalHitsRelation.EqualTo), pqCollector.topDocs(0))
         assertFailsWith<IllegalArgumentException> { pqCollector.topDocs(-1) }

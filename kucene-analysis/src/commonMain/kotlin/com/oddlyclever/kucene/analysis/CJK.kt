@@ -85,6 +85,9 @@ public object CJKWidthFilter : TokenFilter {
  * - Folds halfwidth Katakana variants (`U+FF65..U+FF9F`) into fullwidth Katakana, combining
  *   voiced (`U+FF9E`) and semi-voiced (`U+FF9F`) marks with the preceding character while tracking
  *   cumulative offset corrections.
+ *
+ * Lucene's `java.io.Reader` `read(char[], int, int)` streaming API is intentionally omitted because
+ * Kucene filters [String] inputs via [filter] (RAD-0002).
  */
 public object CJKWidthCharFilter : CharFilter {
     private val KANA_NORM = charArrayOf(
@@ -340,4 +343,9 @@ public class CJKAnalyzer(
     )
 
     override fun tokenize(fieldName: String, text: String): List<Token> = chain.tokenize(fieldName, text)
+
+    public companion object {
+        /** Returns the default stopword set for [CJKAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = CJKStopWords
+    }
 }

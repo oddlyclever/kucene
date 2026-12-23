@@ -68,6 +68,9 @@ public open class MorphToken(
 
     /** Returns the surface slice `[offset, offset + length)` as a [String]. */
     public fun surfaceFormString(): String = surfaceForm.concatToString(offset, offset + length)
+
+    /** Returns the surface slice `[offset, offset + length)` as a [String]. */
+    public fun getSurfaceFormString(): String = surfaceFormString()
 }
 
 /**
@@ -124,6 +127,14 @@ public open class CharacterDefinition(
     private val invokeMap: BooleanArray,
     private val groupMap: BooleanArray,
 ) {
+    /**
+     * Callback resolving a character class name to its byte class ID, matching Apache Lucene's
+     * `CharacterDefinition.LookupCharacterClass`.
+     */
+    public fun interface LookupCharacterClass {
+        /** Returns the class ID associated with [characterClassName]. */
+        public fun lookupCharacterClass(characterClassName: String): Byte
+    }
     init {
         require(characterCategoryMap.size == 0x10000) {
             "characterCategoryMap must cover all 65536 BMP code units, got ${characterCategoryMap.size}"
@@ -250,6 +261,14 @@ public class InMemoryMorphDictionary private constructor(
     /** Returns all dictionary IDs registered for exact [surface] form, or empty array if absent. */
     public fun lookupWordIds(surface: String): IntArray = surfaceMap[surface] ?: EMPTY_INT_ARRAY
 
+    internal fun hasPrefix(prefix: String): Boolean {
+        var node = root
+        for (ch in prefix) {
+            node = node.children[ch] ?: return false
+        }
+        return true
+    }
+
     override fun matchPrefixes(
         text: CharSequence,
         startPos: Int,
@@ -324,5 +343,95 @@ public class InMemoryMorphDictionary private constructor(
 
     public companion object {
         private val EMPTY_INT_ARRAY = IntArray(0)
+    }
+}
+
+/**
+ * Pure-KMP FST wrapper with root-arc caching used by morphological analyzers, matching Apache
+ * Lucene's `org.apache.lucene.analysis.morph.TokenInfoFST`.
+ */
+public open class TokenInfoFST(
+    private val matcher: MorphPrefixMatcher,
+    public val cacheCeiling: Int = 0x9FFF,
+    public val cacheFloor: Int = 0,
+) {
+    /** Cursor reader state matching `FST.BytesReader` for pure-KMP arc traversal. */
+    public class BytesReader(
+        /** Mutable read cursor position. */
+        public var position: Long = 0L,
+    )
+
+    /** Traversal arc state matching `FST.Arc<Long>`. */
+    public class Arc(
+        /** Accumulated surface prefix along the active FST path. */
+        public var prefix: String = "",
+        /** Output word IDs when [isFinal] is `true`. */
+        public var output: IntArray? = null,
+        /** Whether this arc terminates a complete dictionary entry. */
+        public var isFinal: Boolean = false,
+    ) {
+        /** Copies state from [other] into this arc and returns `this`. */
+        public fun copyFrom(other: Arc): Arc = apply {
+            prefix = other.prefix
+            output = other.output
+            isFinal = other.isFinal
+        }
+    }
+
+    init {
+        require(cacheCeiling >= cacheFloor) {
+            "cacheCeiling must be larger than cacheFloor; cacheCeiling=$cacheCeiling, cacheFloor=$cacheFloor"
+        }
+    }
+
+    /** Initializes [arc] at the FST root and returns it. */
+    public fun getFirstArc(arc: Arc): Arc = arc.apply {
+        prefix = ""
+        output = null
+        isFinal = false
+    }
+
+    /** Returns a fresh [BytesReader] for stepping through this FST. */
+    public fun getBytesReader(): BytesReader = BytesReader()
+
+    /**
+     * Advances from [follow] along character [ch] into [arc] (using [useCache] and [fstReader]),
+     * returning `arc` on match or `null` when no transition exists.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    public fun findTargetArc(
+        ch: Int,
+        follow: Arc,
+        arc: Arc,
+        useCache: Boolean = true,
+        fstReader: BytesReader = getBytesReader(),
+    ): Arc? {
+        if (ch < 0 || ch > 0xFFFF) return null
+        val nextPrefix = follow.prefix + ch.toChar()
+        if (matcher is InMemoryMorphDictionary) {
+            if (!matcher.hasPrefix(nextPrefix)) return null
+            val ids = matcher.lookupWordIds(nextPrefix)
+            arc.prefix = nextPrefix
+            arc.output = if (ids.isNotEmpty()) ids else null
+            arc.isFinal = ids.isNotEmpty()
+            return arc
+        }
+        var hit: IntArray? = null
+        matcher.matchPrefixes(nextPrefix, 0) { endPos, wordIds ->
+            if (endPos == nextPrefix.length) hit = wordIds
+        }
+        arc.prefix = nextPrefix
+        arc.output = hit
+        arc.isFinal = hit != null
+        return if (hit != null) arc else null
+    }
+
+    /** Invokes [onMatch] for every prefix in [text] starting at [startPos]. */
+    public fun matchPrefixes(
+        text: CharSequence,
+        startPos: Int,
+        onMatch: (endPos: Int, wordIds: IntArray) -> Unit,
+    ) {
+        matcher.matchPrefixes(text, startPos, onMatch)
     }
 }

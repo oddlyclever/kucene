@@ -1,6 +1,8 @@
 package com.oddlyclever.kucene.analysis
 
 import com.oddlyclever.kucene.Analyzer
+import com.oddlyclever.kucene.store.ResourceLoader
+import com.oddlyclever.kucene.store.ResourceLoaderAware
 
 // ---------------------------------------------------------------------------
 // Boost / CommonGrams / Compound
@@ -24,9 +26,11 @@ public class DelimitedBoostTokenFilterFactory(args: Map<String, String> = emptyM
 /** Factory for [CommonGramsFilter] (`"commonGrams"`). */
 public open class CommonGramsFilterFactory(args: Map<String, String> = emptyMap()) : AbstractWordsFileFilterFactory(args) {
     /** Configured common-word set (defaults to [EnglishStopWords] when `"words"` is omitted). */
-    public val commonWords: Set<String> = if (words.isNotEmpty()) words else EnglishStopWords
+    public val commonWords: Set<String>
+        get() = if (words.isNotEmpty()) words else EnglishStopWords
 
     init { ensureNoUnknownArgs() }
+    override fun createDefaultWords(): Set<String> = EnglishStopWords
     override fun create(): TokenFilter = CommonGramsFilter(commonWords = commonWords)
     public companion object { public const val NAME: String = "commonGrams" }
 }
@@ -144,6 +148,7 @@ public class PatternReplaceCharFilterFactory(args: Map<String, String> = emptyMa
 
     init { ensureNoUnknownArgs() }
     override fun create(): CharFilter = PatternReplaceCharFilter(pattern = pattern, replacement = replacement)
+    override fun normalize(): CharFilter = create()
     public companion object { public const val NAME: String = "patternReplace" }
 }
 
@@ -406,7 +411,8 @@ public object Word2VecSynonymProviderFactory {
 }
 
 /** Factory for [Word2VecSynonymFilter] (`"Word2VecSynonym"`). */
-public class Word2VecSynonymFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
+public class Word2VecSynonymFilterFactory(args: Map<String, String> = emptyMap()) :
+    TokenFilterFactory(args), ResourceLoaderAware {
     /** Configured embedding model name (`"model"`). */
     public val modelName: String = require("model")
 
@@ -430,10 +436,15 @@ public class Word2VecSynonymFilterFactory(args: Map<String, String> = emptyMap()
     init { ensureNoUnknownArgs() }
 
     /** Loads or initializes the backing [Word2VecSynonymProvider] using [loader]. */
-    public fun inform(loader: FilesystemResourceLoader) {
+    override fun inform(loader: ResourceLoader) {
         cachedProvider = Word2VecSynonymProviderFactory.getSynonymProvider(modelName, format) {
-            loader.openResource(modelName)
+            loader.openResource(modelName).decodeToString()
         }
+    }
+
+    /** Loads or initializes the backing [Word2VecSynonymProvider] using [loader]. */
+    public fun inform(loader: FilesystemResourceLoader) {
+        inform(loader.asResourceLoader())
     }
 
     /** Creates a [Word2VecSynonymFilter] backed by an explicit [provider]. */

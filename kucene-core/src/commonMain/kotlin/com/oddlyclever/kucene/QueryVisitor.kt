@@ -23,6 +23,14 @@ public open class QueryVisitor {
     /** Called by leaf queries that do not match explicit terms. */
     public open fun visitLeaf(query: Query) {}
 
+    /**
+     * Called by a multi-term [query] on [field] with [matcher], which accepts the terms it expands to, like
+     * Lucene's `QueryVisitor.consumeTermsMatching`. By default the query is reported as a leaf.
+     */
+    public open fun consumeTermsMatching(query: Query, field: String, matcher: (String) -> Boolean) {
+        visitLeaf(query)
+    }
+
     /** Returns `true` if this visitor is interested in clauses targeting [field]. */
     public open fun acceptField(field: String): Boolean = true
 
@@ -48,15 +56,53 @@ public open class QueryVisitor {
     }
 }
 
+/**
+ * Visits a [CompiledAutomaton] on [field] for [parent] using [visitor], matching Apache Lucene's
+ * `CompiledAutomaton.visit(QueryVisitor, Query, String)`.
+ */
+public fun CompiledAutomaton.visit(visitor: QueryVisitor, parent: Query, field: String) {
+    if (!visitor.acceptField(field)) return
+    when (type) {
+        CompiledAutomaton.AUTOMATON_TYPE.NONE -> Unit
+        CompiledAutomaton.AUTOMATON_TYPE.SINGLE -> {
+            val singleBytes = term
+            if (singleBytes != null) {
+                visitor.consumeTerms(parent, QueryTerm(field, singleBytes.decodeToString()))
+            }
+        }
+        CompiledAutomaton.AUTOMATON_TYPE.ALL -> {
+            visitor.consumeTermsMatching(parent, field) { true }
+        }
+        CompiledAutomaton.AUTOMATON_TYPE.NORMAL -> {
+            val runnable = getByteRunnable()
+            if (runnable == null) {
+                visitor.visitLeaf(parent)
+            } else {
+                visitor.consumeTermsMatching(parent, field) { text ->
+                    var state = 0
+                    val bytes = text.encodeToByteArray()
+                    for (b in bytes) {
+                        state = runnable.step(state, b.toInt() and 0xFF)
+                        if (state == -1) return@consumeTermsMatching false
+                    }
+                    runnable.isAccept(state)
+                }
+            }
+        }
+    }
+}
+
 private fun Query.visitFieldLeaf(field: String, visitor: QueryVisitor) {
     if (visitor.acceptField(field)) visitor.visitLeaf(this)
 }
 
 /**
- * Traverses this [Query] with [visitor], routing compound clauses through [QueryVisitor.getSubVisitor]
- * and notifying leaf queries through [QueryVisitor.consumeTerms] or [QueryVisitor.visitLeaf].
+ * [Query.visit] for Kucene's own query types, which route compound clauses through
+ * [QueryVisitor.getSubVisitor] and report leaves through [QueryVisitor.consumeTerms] or
+ * [QueryVisitor.visitLeaf]. Any other query is reported as a leaf. Each type moves into its own
+ * [Query.visit] override as it moves onto the execution contract of ADR-0004.
  */
-public fun Query.visit(visitor: QueryVisitor): Unit = when (this) {
+internal fun Query.visitBuiltIn(visitor: QueryVisitor): Unit = when (this) {
     is TermQuery -> if (visitor.acceptField(field)) visitor.consumeTerms(this, QueryTerm(field, term)) else Unit
     is PhraseQuery -> if (visitor.acceptField(field) && terms.isNotEmpty()) {
         visitor.consumeTerms(this, *terms.map { QueryTerm(field, it) }.toTypedArray())
@@ -119,7 +165,7 @@ public fun Query.visit(visitor: QueryVisitor): Unit = when (this) {
         val sub = visitor.getSubVisitor(Occur.Should, this)
         for (c in clauses) c.visit(sub)
     }
-    is IndriAndQuery -> {
+    is IndriQuery -> {
         for (clause in clauses) clause.query.visit(visitor.getSubVisitor(clause.occur, this))
     }
     is NamedQuery -> query.visit(visitor)
@@ -225,26 +271,14 @@ public fun Query.visit(visitor: QueryVisitor): Unit = when (this) {
         childFilter?.visit(visitor.getSubVisitor(Occur.Filter, this))
         visitFieldLeaf(field, visitor)
     }
-    is PrefixQuery -> visitFieldLeaf(field, visitor)
-    is WildcardQuery -> visitFieldLeaf(field, visitor)
-    is RegexpQuery -> visitFieldLeaf(field, visitor)
-    is AutomatonQuery -> if (visitor.acceptField(field)) {
-        when (compiled.type) {
-            CompiledAutomaton.AUTOMATON_TYPE.NONE -> Unit
-            CompiledAutomaton.AUTOMATON_TYPE.SINGLE -> {
-                val singleBytes = compiled.term
-                if (singleBytes != null) {
-                    visitor.consumeTerms(this, QueryTerm(field, singleBytes.decodeToString()))
-                } else {
-                    Unit
-                }
-            }
-            CompiledAutomaton.AUTOMATON_TYPE.ALL,
-            CompiledAutomaton.AUTOMATON_TYPE.NORMAL -> visitor.visitLeaf(this)
-        }
-    } else Unit
+    is PrefixQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field) { it.startsWith(prefix) } else Unit
+    is WildcardQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field) { matchesWildcardPattern(it, pattern) } else Unit
+    is RegexpQuery -> if (visitor.acceptField(field)) visitor.consumeTermsMatching(this, field, ::matches) else Unit
+    is AutomatonQuery -> compiled.visit(visitor, this, field)
     is FuzzyQuery -> visitFieldLeaf(field, visitor)
-    is TermRangeQuery -> visitFieldLeaf(field, visitor)
+    is TermRangeQuery -> if (visitor.acceptField(field)) {
+        visitor.consumeTermsMatching(this, field) { matchesTermRange(it, lowerTerm, upperTerm, includeLower, includeUpper) }
+    } else Unit
     is LongRangeQuery -> visitFieldLeaf(field, visitor)
     is DoubleRangeQuery -> visitFieldLeaf(field, visitor)
     is FieldExistsQuery -> visitFieldLeaf(field, visitor)
@@ -260,6 +294,7 @@ public fun Query.visit(visitor: QueryVisitor): Unit = when (this) {
     is SortedDocValuesSetQuery -> visitFieldLeaf(field, visitor)
     is BinaryRangeFieldRangeQuery -> visitFieldLeaf(field, visitor)
     is PointInSetQuery -> visitFieldLeaf(field, visitor)
+    is PointRangeQuery -> visitFieldLeaf(field, visitor)
     is PointPredicateQuery -> visitFieldLeaf(field, visitor)
     is RangeFieldQuery -> visitFieldLeaf(field, visitor)
     is LongMultiRangeQuery -> visitFieldLeaf(field, visitor)
@@ -285,4 +320,5 @@ public fun Query.visit(visitor: QueryVisitor): Unit = when (this) {
     is DocAndScoreQuery,
     is MoreLikeThisQuery,
     is FuzzyLikeThisQuery -> visitor.visitLeaf(this)
+    else -> visitor.visitLeaf(this)
 }

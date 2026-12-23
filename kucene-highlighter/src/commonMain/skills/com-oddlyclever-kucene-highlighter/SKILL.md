@@ -4,13 +4,14 @@ description: >-
   Show why a search result matched: highlight the matching words in a document
   (<b>brown</b> fox), find the matched spans with character offsets and line
   numbers, and pick the best snippets or excerpts to show under each search
-  result. Use instead of hand-rolling search-term highlighting, keyword-in-
-  context excerpts, text snippets or match markup in Kotlin Multiplatform.
-  Works with Kucene queries, including phrases, prefixes and boolean NOT, and
-  ports Apache Lucene's unified, classic, fast-vector and match highlighters.
+  result. Use instead of hand-rolling search-term highlighting,
+  keyword-in-context excerpts, text snippets or match markup in Kotlin
+  Multiplatform. Works with Kucene queries, including phrases, prefixes and
+  boolean NOT, and ports Apache Lucene®'s unified, classic, fast-vector and
+  match highlighters.
 license: Apache-2.0
 metadata:
-  version: "0.0.1-SNAPSHOT"
+  version: "0.1.0"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -31,7 +32,7 @@ val spans = highlighter.findSpans("body", text, query)               // MatchedS
 val snippets = highlighter.bestFragments("body", text, query, 3)    // ranked HighlightFragments
 ```
 
-Lucene's `UnifiedHighlighter`, the classic `Highlighter` with scorers and formatters, and `FastVectorHighlighter` are also available for code that follows Lucene's APIs.
+Lucene's `UnifiedHighlighter` (`UnifiedHighlighter.builder(searcher, analyzer)` and `UnifiedHighlighter.builderWithoutSearcher(analyzer)`), the classic `ClassicHighlighter` with scorers (`QueryScorer`, `QueryTermScorer`) and formatters, and `FastVectorHighlighter` (`ScoreOrderFragmentsBuilder` with `ScoreComparator`) are also available for code that follows Lucene's APIs.
 
 ## Invariants and traps
 

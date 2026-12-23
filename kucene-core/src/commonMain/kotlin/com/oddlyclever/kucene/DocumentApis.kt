@@ -1133,7 +1133,7 @@ public open class LatLonPoint(
         ): TopFieldDocs {
             val hits = searcher.nearestLatLon(field, latitude, longitude, n)
             val docs = hits.map { hit ->
-                FieldDoc(docId = hit.docId, score = Double.NaN, fields = listOf(hit.distanceMeters))
+                FieldDoc(docId = hit.docId, score = Float.NaN, fields = listOf(hit.distanceMeters))
             }
             return TopFieldDocs(
                 totalHits = hits.size,
@@ -1319,6 +1319,16 @@ public open class XYDocValuesPointInGeometryQuery(
     /** Geometries compiled into the matching [Component2D] tree. */
     public val geometries: List<XYGeometry>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.docValuesLeafDocs(field) { values -> values.any { v -> matches((v ushr 32).toInt(), v.toInt()) } })
+
+    override fun visit(visitor: QueryVisitor) {
+        if (visitor.acceptField(field)) {
+            visitor.visitLeaf(this)
+        }
+    }
+
+
     /** Convenience constructor accepting vararg [xyGeometries]. */
     public constructor(field: String, vararg xyGeometries: XYGeometry) : this(field, xyGeometries.toList())
 

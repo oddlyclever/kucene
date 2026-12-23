@@ -369,6 +369,22 @@ public class HunspellDictionary private constructor(
         return entries[key]
     }
 
+    /**
+     * Returns all dictionary entries recorded for [root], or `null` if absent, matching Apache
+     * Lucene's `Dictionary.lookupEntries(String)`.
+     */
+    public fun lookupEntries(root: String): com.oddlyclever.kucene.analysis.hunspell.DictEntries? {
+        val raw = lookupWord(root) ?: return null
+        val mapped = raw.map { entry ->
+            HunspellDictEntry(
+                root = entry.originalWord.ifEmpty { root },
+                morphologicalData = entry.morphData,
+                flags = formatFlags(entry.flags),
+            )
+        }
+        return com.oddlyclever.kucene.analysis.hunspell.DictEntries.of(mapped)
+    }
+
     internal fun toLowerCase(word: String): String = lowercaseLikeLucene(word)
 
     internal fun toTitleCase(word: String): String {

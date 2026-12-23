@@ -2,6 +2,8 @@ package com.oddlyclever.kucene.analysis
 
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.Token
+import com.oddlyclever.kucene.store.ResourceLoader
+import com.oddlyclever.kucene.store.ResourceLoaderAware
 
 internal fun AttributedTokenFilter.asPlainTokenFilter(): TokenFilter = TokenFilter { tokens ->
     if (tokens.isEmpty()) emptyList() else filter(tokens.map { it.toAttributed() }).map { it.token }
@@ -31,6 +33,7 @@ private fun parseWordDelimiterFlags(
 public class CaseFoldingFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = CaseFoldingFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "caseFolding" }
 }
 
@@ -38,6 +41,7 @@ public class CaseFoldingFilterFactory(args: Map<String, String> = emptyMap()) : 
 public class DecimalDigitFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = DecimalDigitFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "decimalDigit" }
 }
 
@@ -72,36 +76,50 @@ public class LetterTokenizerFactory(args: Map<String, String> = emptyMap()) : To
 public class LowerCaseFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = LowerCaseFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "lowercase" }
 }
 
 /** Factory for [StopFilter] (`"stop"`). */
 public class StopFilterFactory(args: Map<String, String> = emptyMap()) : AbstractWordsFileFilterFactory(args) {
     /** Configured stop-word set (falls back to [EnglishStopWords] when `"words"` is omitted). */
-    public val stopWords: Set<String> = if (words.isNotEmpty()) words else EnglishStopWords
+    public val stopWords: Set<String>
+        get() = if (words.isNotEmpty()) words else EnglishStopWords
 
     init { ensureNoUnknownArgs() }
+    override fun createDefaultWords(): Set<String> = EnglishStopWords
     override fun create(): TokenFilter = StopFilter(stopWords = stopWords)
     public companion object { public const val NAME: String = "stop" }
 }
 
 /** Factory for [TypeTokenFilter] (`"type"`). */
-public class TypeTokenFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
+public class TypeTokenFilterFactory(args: Map<String, String> = emptyMap()) :
+    TokenFilterFactory(args), ResourceLoaderAware {
     /** Token type names configured via `"types"` or [stopTypesFile]. */
     public val stopTypesFile: String? = get("types")
 
-    /** Parsed comma-separated token type names from `"types"`. */
-    public val stopTypes: Set<String> = stopTypesFile
+    /** Configured token type names parsed from inline `"types"` or loaded via [inform]. */
+    public var stopTypes: Set<String> = stopTypesFile
         ?.split(',')
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
         ?.toSet()
         ?: emptySet()
+        private set
 
     /** Whether [stopTypes] acts as a whitelist rather than a blacklist (`"useWhitelist"`). */
     public val useWhitelist: Boolean = getBoolean("useWhitelist", false)
 
     init { ensureNoUnknownArgs() }
+
+    override fun inform(loader: ResourceLoader) {
+        val fileSpec = stopTypesFile ?: return
+        val loaded = LinkedHashSet<String>()
+        for (file in splitFileNames(fileSpec)) {
+            loaded.addAll(getLines(loader, file))
+        }
+        stopTypes = loaded
+    }
 
     /** Creates an attribute-aware [TypeTokenFilter]. */
     public fun createAttributed(): TypeTokenFilter = TypeTokenFilter(stopTypes = stopTypes, useWhiteList = useWhitelist)
@@ -114,6 +132,7 @@ public class TypeTokenFilterFactory(args: Map<String, String> = emptyMap()) : To
 public class UpperCaseFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = UpperCaseFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "uppercase" }
 }
 
@@ -164,34 +183,82 @@ public class HTMLStripCharFilterFactory(args: Map<String, String> = emptyMap()) 
 }
 
 /** Factory for [MappingCharFilter] (`"mapping"`). */
-public class MappingCharFilterFactory(args: Map<String, String> = emptyMap()) : CharFilterFactory(args) {
-    /** Optional mapping resource name or inline `"a=>b"` comma-separated rules (`"mapping"`). */
+public class MappingCharFilterFactory(args: Map<String, String> = emptyMap()) :
+    CharFilterFactory(args), ResourceLoaderAware {
+    /** Optional mapping resource name(s) or inline `"a=>b"` comma-separated rules (`"mapping"`). */
     public val mapping: String? = get("mapping")
 
-    /** Built [NormalizeCharMap] parsed from inline `"a=>b"` mappings when present, or an empty map. */
-    public val normMap: NormalizeCharMap
+    /** Built [NormalizeCharMap] parsed from inline `"a=>b"` mappings or loaded via [inform]. */
+    public var normMap: NormalizeCharMap
+        private set
 
     init {
         val builder = NormalizeCharMap.Builder()
-        if (!mapping.isNullOrBlank()) {
-            for (entry in mapping.split(',', '\n', '\r')) {
-                val idx = entry.indexOf("=>")
-                if (idx > 0) {
-                    val lhs = entry.substring(0, idx).trim()
-                    val rhs = entry.substring(idx + 2).trim()
-                    if (lhs.isNotEmpty()) builder.add(lhs, rhs)
-                }
-            }
+        if (!mapping.isNullOrBlank() && mapping.contains("=>")) {
+            parseMappingLines(mapping.split(',', '\n', '\r'), builder)
         }
         normMap = builder.build()
         ensureNoUnknownArgs()
+    }
+
+    override fun inform(loader: ResourceLoader) {
+        val mappingSpec = mapping ?: return
+        val builder = NormalizeCharMap.Builder()
+        for (file in splitFileNames(mappingSpec)) {
+            parseMappingLines(getLines(loader, file), builder)
+        }
+        normMap = builder.build()
     }
 
     /** Creates a [MappingCharFilter] backed by a custom [map]. */
     public fun create(map: NormalizeCharMap): MappingCharFilter = MappingCharFilter(map)
 
     override fun create(): CharFilter = MappingCharFilter(normMap)
-    public companion object { public const val NAME: String = "mapping" }
+    override fun normalize(): CharFilter = create()
+
+    public companion object {
+        /** Factory SPI name (`"mapping"`). */
+        public const val NAME: String = "mapping"
+
+        private fun parseMappingLines(lines: Iterable<String>, builder: NormalizeCharMap.Builder) {
+            for (raw in lines) {
+                val idx = raw.indexOf("=>")
+                if (idx <= 0) continue
+                val lhs = parseQuotedOrPlain(raw.substring(0, idx).trim())
+                val rhs = parseQuotedOrPlain(raw.substring(idx + 2).trim())
+                if (lhs.isNotEmpty()) builder.add(lhs, rhs)
+            }
+        }
+
+        private fun parseQuotedOrPlain(token: String): String {
+            if (token.length >= 2 && token.startsWith('"') && token.endsWith('"')) {
+                val inner = token.substring(1, token.length - 1)
+                val sb = StringBuilder(inner.length)
+                var i = 0
+                while (i < inner.length) {
+                    val ch = inner[i++]
+                    if (ch == '\\' && i < inner.length) {
+                        when (val esc = inner[i++]) {
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'u' -> if (i + 4 <= inner.length) {
+                                sb.append(inner.substring(i, i + 4).toInt(16).toChar())
+                                i += 4
+                            }
+                            else -> sb.append(esc)
+                        }
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+                return sb.toString()
+            }
+            return token
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -228,7 +295,13 @@ public class UAX29URLEmailTokenizerFactory(args: Map<String, String> = emptyMap(
 /** Factory for [WikipediaTokenizer] (`"wikipedia"`). */
 public class WikipediaTokenizerFactory(args: Map<String, String> = emptyMap()) : TokenizerFactory(args) {
     /** Output mode (`"tokenOutput"`, defaults to `WikipediaTokenizer.TOKENS_ONLY`). */
-    public val tokenOutput: Int = getInt("tokenOutput", WikipediaTokenizer.TOKENS_ONLY)
+    public val tokenOutput: Int = when (val raw = get("tokenOutput")?.trim()?.uppercase()) {
+        null, "", "0", "TOKENS_ONLY" -> WikipediaTokenizer.TOKENS_ONLY
+        "1", "UNTOKENIZED_ONLY" -> WikipediaTokenizer.UNTOKENIZED_ONLY
+        "2", "BOTH" -> WikipediaTokenizer.BOTH
+        else -> raw.toIntOrNull()
+            ?: throw IllegalArgumentException("Invalid WikipediaTokenizer tokenOutput '$raw'")
+    }
 
     /** Token types left untokenized when `tokenOutput != TOKENS_ONLY` (`"untokenizedTypes"`). */
     public val untokenizedTypes: Set<String> = getSet("untokenizedTypes") ?: emptySet()
@@ -424,6 +497,7 @@ public class ASCIIFoldingFilterFactory(args: Map<String, String> = emptyMap()) :
 
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = ASCIIFoldingFilter(preserveOriginal = preserveOriginal)
+    override fun normalize(): TokenFilter = ASCIIFoldingFilter(preserveOriginal = false)
     public companion object { public const val NAME: String = "asciiFolding" }
 }
 
@@ -506,8 +580,9 @@ public class ConcatenateGraphFilterFactory(args: Map<String, String> = emptyMap(
  */
 public open class ConditionalTokenFilterFactory(
     args: Map<String, String> = emptyMap(),
-) : TokenFilterFactory(args) {
+) : TokenFilterFactory(args), ResourceLoaderAware {
     private var configuredInnerFilters: List<TokenFilter> = emptyList()
+    private var configuredInnerFactories: List<TokenFilterFactory> = emptyList()
 
     /** Inner filter factories configured in sequence when constructing a chain. */
     protected val innerFilters: List<TokenFilter>
@@ -517,6 +592,27 @@ public open class ConditionalTokenFilterFactory(
     public fun setInnerFilters(filters: List<TokenFilter>) {
         configuredInnerFilters = filters.toList()
     }
+
+    /** Registers inner [TokenFilterFactory] instances whose resources are loaded during [inform]. */
+    public fun setInnerFactories(factories: List<TokenFilterFactory>) {
+        configuredInnerFactories = factories.toList()
+        configuredInnerFilters = factories.map { it.create() }
+    }
+
+    final override fun inform(loader: ResourceLoader) {
+        for (factory in configuredInnerFactories) {
+            if (factory is ResourceLoaderAware) {
+                factory.inform(loader)
+            }
+        }
+        if (configuredInnerFactories.isNotEmpty()) {
+            configuredInnerFilters = configuredInnerFactories.map { it.create() }
+        }
+        doInform(loader)
+    }
+
+    /** Template hook for subclasses to load resources when [inform] runs. */
+    protected open fun doInform(loader: ResourceLoader) {}
 
     /** Creates the wrapped filter pipeline using [innerFilters]. */
     protected open fun createConditional(input: List<Token>, inner: TokenFilter): List<Token> =
@@ -539,7 +635,12 @@ public open class ConditionalTokenFilterFactory(
     }
 }
 
-/** Factory for [DateRecognizerFilter] (`"dateRecognizer"`). */
+/**
+ * Factory for [DateRecognizerFilter] (`"dateRecognizer"`).
+ *
+ * Lucene's `getDataFormat()` (`java.text.DateFormat`) is intentionally omitted because date pattern
+ * matching in Kucene is pure Kotlin Multiplatform.
+ */
 public class DateRecognizerFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     /** Date format pattern (`"datePattern"` or `"pattern"`). */
     public val datePattern: String = get("datePattern")
@@ -618,17 +719,31 @@ public class KeepWordFilterFactory(args: Map<String, String> = emptyMap()) : Abs
 }
 
 /** Factory for [SetKeywordMarkerFilter] (`"keywordMarker"`). */
-public class KeywordMarkerFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
+public class KeywordMarkerFilterFactory(args: Map<String, String> = emptyMap()) :
+    TokenFilterFactory(args), ResourceLoaderAware {
     /** Optional protected keyword pattern (`"pattern"`). */
     public val pattern: String? = get("pattern")
 
-    /** Protected keyword entries from `"protected"`. */
-    public val protectedWords: Set<String> = getSet("protected") ?: emptySet()
+    private val protectedWordFiles: String? = get("protected")
+
+    /** Protected keyword entries from `"protected"` or loaded via [inform]. */
+    public var protectedWords: Set<String> = protectedWordFiles
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.toSet()
+        ?: emptySet()
+        private set
 
     /** Whether keyword matching ignores case (`"ignoreCase"`). */
     public val ignoreCase: Boolean = getBoolean("ignoreCase", false)
 
     init { ensureNoUnknownArgs() }
+
+    override fun inform(loader: ResourceLoader) {
+        val files = protectedWordFiles ?: return
+        protectedWords = getWordSet(loader, files, ignoreCase)
+    }
 
     /** Creates an attribute-aware [KeywordMarkerFilter]. */
     public fun createAttributed(): KeywordMarkerFilter = if (pattern != null) {
@@ -705,8 +820,16 @@ public class LimitTokenPositionFilterFactory(args: Map<String, String> = emptyMa
 public class ProtectedTermFilterFactory(
     args: Map<String, String> = emptyMap(),
 ) : ConditionalTokenFilterFactory(args) {
-    /** Protected terms parameter (`"protected"`). */
-    public val protectedTerms: Set<String> = getSet("protected") ?: emptySet()
+    private val protectedTermFiles: String? = get("protected")
+
+    /** Protected terms parameter (`"protected"`) or terms loaded via [doInform]. */
+    public var protectedTerms: Set<String> = protectedTermFiles
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.toSet()
+        ?: emptySet()
+        private set
 
     /** Whether matching ignores case (`"ignoreCase"`). */
     public val ignoreCase: Boolean = getBoolean("ignoreCase", false)
@@ -714,6 +837,11 @@ public class ProtectedTermFilterFactory(
     init {
         getBoolean("wrappedFilters", false)
         ensureNoUnknownArgs()
+    }
+
+    override fun doInform(loader: ResourceLoader) {
+        val files = protectedTermFiles ?: return
+        protectedTerms = getWordSet(loader, files, ignoreCase)
     }
 
     override fun create(): TokenFilter {
@@ -742,6 +870,7 @@ public class RemoveDuplicatesTokenFilterFactory(args: Map<String, String> = empt
 public class ScandinavianFoldingFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = ScandinavianFoldingFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "scandinavianFolding" }
 }
 
@@ -749,44 +878,65 @@ public class ScandinavianFoldingFilterFactory(args: Map<String, String> = emptyM
 public class ScandinavianNormalizationFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = ScandinavianNormalizationFilter()
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "scandinavianNormalization" }
 }
 
 /** Factory for [StemmerOverrideFilter] (`"stemmerOverride"`). */
-public class StemmerOverrideFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
+public class StemmerOverrideFilterFactory(args: Map<String, String> = emptyMap()) :
+    TokenFilterFactory(args), ResourceLoaderAware {
     /** Optional dictionary parameter (`"dictionary"`). */
     public val dictionary: String? = get("dictionary")
 
     /** Whether matching is case-insensitive (`"ignoreCase"`). */
     public val ignoreCase: Boolean = getBoolean("ignoreCase", false)
 
-    /** Explicit stem overrides parsed from `"dictionary"` inline `src\tdst` or `src=dst` pairs if provided. */
-    public val overrides: Map<String, String>
+    /** Explicit stem overrides parsed from inline rules or loaded via [inform]. */
+    public var overrides: Map<String, String>
+        private set
 
     init {
         val map = LinkedHashMap<String, String>()
         if (!dictionary.isNullOrBlank()) {
-            for (line in dictionary.split('\n', ',', '\r')) {
-                val sepIdx = line.indexOf('\t').let { if (it >= 0) it else line.indexOf('=') }
-                if (sepIdx > 0) {
-                    val key = line.substring(0, sepIdx).trim()
-                    val value = line.substring(sepIdx + 1).trim()
-                    if (key.isNotEmpty() && value.isNotEmpty()) map[key] = value
-                }
-            }
+            parseOverrideLines(dictionary.split('\n', ',', '\r'), map)
         }
         overrides = map
         ensureNoUnknownArgs()
     }
 
+    override fun inform(loader: ResourceLoader) {
+        val dictFiles = dictionary ?: return
+        val map = LinkedHashMap<String, String>()
+        for (file in splitFileNames(dictFiles)) {
+            parseOverrideLines(getLines(loader, file), map)
+        }
+        overrides = map
+    }
+
     override fun create(): TokenFilter = StemmerOverrideFilter(overrides = overrides, ignoreCase = ignoreCase)
-    public companion object { public const val NAME: String = "stemmerOverride" }
+
+    public companion object {
+        /** Factory SPI name (`"stemmerOverride"`). */
+        public const val NAME: String = "stemmerOverride"
+
+        private fun parseOverrideLines(lines: Iterable<String>, out: MutableMap<String, String>) {
+            for (line in lines) {
+                val sepIdx = line.indexOf('\t').let { if (it >= 0) it else line.indexOf('=') }
+                if (sepIdx > 0) {
+                    val key = line.substring(0, sepIdx).trim()
+                    val value = line.substring(sepIdx + 1).trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) out[key] = value
+                }
+            }
+        }
+    }
 }
 
 /** Factory for [TrimFilter] (`"trim"`). */
 public class TrimFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
     init { ensureNoUnknownArgs() }
     override fun create(): TokenFilter = TrimFilter
+    override fun normalize(): TokenFilter = create()
     public companion object { public const val NAME: String = "trim" }
 }
 
@@ -819,39 +969,134 @@ public class TypeAsSynonymFilterFactory(args: Map<String, String> = emptyMap()) 
 }
 
 /** Factory for [WordDelimiterFilter] (`"wordDelimiter"`). */
-public class WordDelimiterFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
+public class WordDelimiterFilterFactory(args: Map<String, String> = emptyMap()) :
+    TokenFilterFactory(args), ResourceLoaderAware {
     /** Configured bitmask flags for [WordDelimiterFilter]. */
-    public val flags: Int
+    public val flags: Int = parseWordDelimiterFlags(::getBoolean)
 
-    /** Optional protected words passed via `"protected"`. */
-    public val protectedWords: Set<String>
+    private val protectedWordFiles: String? = get("protected")
+    private val typesFiles: String? = get("types")
+
+    /** Optional protected words passed via `"protected"` or loaded via [inform]. */
+    public var protectedWords: Set<String> = protectedWordFiles
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.toSet()
+        ?: emptySet()
+        private set
+
+    private var typeTable: ByteArray? = null
 
     init {
-        flags = parseWordDelimiterFlags(::getBoolean)
-        protectedWords = getSet("protected") ?: emptySet()
-        get("types")
         ensureNoUnknownArgs()
     }
 
-    override fun create(): TokenFilter = WordDelimiterFilter(configurationFlags = flags, protectedWords = protectedWords)
+    override fun inform(loader: ResourceLoader) {
+        protectedWordFiles?.let { protectedWords = getWordSet(loader, it, false) }
+        typesFiles?.let { files ->
+            val rules = ArrayList<String>()
+            for (f in splitFileNames(files)) {
+                rules.addAll(getLines(loader, f))
+            }
+            typeTable = parseWordDelimiterTypes(rules)
+        }
+    }
+
+    override fun create(): TokenFilter = WordDelimiterFilter(
+        configurationFlags = flags,
+        protectedWords = protectedWords,
+        charTypeTable = typeTable ?: WordDelimiterIterator.DEFAULT_WORD_DELIM_TABLE,
+    )
+
     public companion object { public const val NAME: String = "wordDelimiter" }
 }
 
 /** Factory for [WordDelimiterGraphFilter] (`"wordDelimiterGraph"`). */
-public class WordDelimiterGraphFilterFactory(args: Map<String, String> = emptyMap()) : TokenFilterFactory(args) {
+public class WordDelimiterGraphFilterFactory(args: Map<String, String> = emptyMap()) :
+    TokenFilterFactory(args), ResourceLoaderAware {
     /** Configured bitmask flags for [WordDelimiterGraphFilter]. */
-    public val flags: Int
+    public val flags: Int = parseWordDelimiterFlags(::getBoolean)
 
-    /** Optional protected words passed via `"protected"`. */
-    public val protectedWords: Set<String>
+    private val protectedWordFiles: String? = get("protected")
+    private val typesFiles: String? = get("types")
+
+    /** Optional protected words passed via `"protected"` or loaded via [inform]. */
+    public var protectedWords: Set<String> = protectedWordFiles
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.toSet()
+        ?: emptySet()
+        private set
+
+    private var typeTable: ByteArray? = null
 
     init {
-        flags = parseWordDelimiterFlags(::getBoolean)
-        protectedWords = getSet("protected") ?: emptySet()
-        get("types")
         ensureNoUnknownArgs()
     }
 
-    override fun create(): TokenFilter = WordDelimiterGraphFilter(configurationFlags = flags, protectedWords = protectedWords)
+    override fun inform(loader: ResourceLoader) {
+        protectedWordFiles?.let { protectedWords = getWordSet(loader, it, false) }
+        typesFiles?.let { files ->
+            val rules = ArrayList<String>()
+            for (f in splitFileNames(files)) {
+                rules.addAll(getLines(loader, f))
+            }
+            typeTable = parseWordDelimiterTypes(rules)
+        }
+    }
+
+    override fun create(): TokenFilter = WordDelimiterGraphFilter(
+        configurationFlags = flags,
+        protectedWords = protectedWords,
+        charTypeTable = typeTable ?: WordDelimiterIterator.DEFAULT_WORD_DELIM_TABLE,
+    )
+
     public companion object { public const val NAME: String = "wordDelimiterGraph" }
+}
+
+private fun parseWordDelimiterTypes(rules: List<String>): ByteArray {
+    val map = HashMap<Char, Byte>()
+    var maxChar = 0
+    for (rule in rules) {
+        val idx = rule.indexOf("=>")
+        require(idx >= 0) { "Invalid Mapping Rule : [$rule]" }
+        val lhs = parseEscapedSingleChar(rule.substring(0, idx).trim(), rule)
+        val rhs = when (rule.substring(idx + 2).trim().uppercase()) {
+            "LOWER" -> WordDelimiterIterator.LOWER.toByte()
+            "UPPER" -> WordDelimiterIterator.UPPER.toByte()
+            "ALPHA" -> WordDelimiterIterator.ALPHA.toByte()
+            "DIGIT" -> WordDelimiterIterator.DIGIT.toByte()
+            "ALPHANUM" -> WordDelimiterIterator.ALPHANUM.toByte()
+            "SUBWORD_DELIM" -> WordDelimiterIterator.SUBWORD_DELIM.toByte()
+            else -> throw IllegalArgumentException("Invalid Mapping Rule : [$rule]. Illegal type.")
+        }
+        map[lhs] = rhs
+        if (lhs.code > maxChar) maxChar = lhs.code
+    }
+    val defaults = WordDelimiterIterator.DEFAULT_WORD_DELIM_TABLE
+    val table = ByteArray(maxOf(maxChar + 1, defaults.size)) { i ->
+        if (i < defaults.size) defaults[i] else WordDelimiterIterator.getType(i)
+    }
+    for ((ch, t) in map) {
+        table[ch.code] = t
+    }
+    return table
+}
+
+private fun parseEscapedSingleChar(raw: String, rule: String): Char {
+    if (raw.length == 1) return raw[0]
+    if (raw.startsWith("\\u") && raw.length == 6) {
+        return raw.substring(2).toInt(16).toChar()
+    }
+    if (raw.startsWith("\\") && raw.length == 2) {
+        return when (raw[1]) {
+            'n' -> '\n'
+            'r' -> '\r'
+            't' -> '\t'
+            else -> raw[1]
+        }
+    }
+    throw IllegalArgumentException("Invalid Mapping Rule : [$rule]. Only a single character is allowed.")
 }

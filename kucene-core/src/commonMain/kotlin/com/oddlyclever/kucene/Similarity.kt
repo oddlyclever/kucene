@@ -39,6 +39,27 @@ public abstract class Similarity {
     /** A scorer for a query of [terms] (several for a phrase) against [collection], weighted by [boost]. */
     public abstract fun scorer(boost: Float, collection: CollectionStatistics, terms: List<TermStatistics>): SimScorer
 
+    /**
+     * Whether tokens stacked at the same position (overlaps, such as synonyms) are left out of a field's length when its
+     * norm is computed, as Lucene's `Similarity.getDiscountOverlaps`; `true` by default.
+     */
+    public open val discountOverlaps: Boolean get() = true
+
+    /**
+     * The norm stored for a field of one document at index time, as Lucene's `Similarity.computeNorm`: by default the
+     * field's length (its unique term count for docs-only fields, less overlaps when [discountOverlaps]) encoded with
+     * `SmallFloat.intToByte4`. The writer configured with this similarity
+     * (`IndexWriterConfig.setSimilarity`) calls it for every non-empty field with norms; it must not return `0` then.
+     */
+    public open fun computeNorm(state: FieldInvertState): Long {
+        val numTerms = when {
+            state.getIndexOptions() == com.oddlyclever.kucene.store.index.IndexOptions.DOCS -> state.getUniqueTermCount()
+            discountOverlaps -> state.getLength() - state.getNumOverlap()
+            else -> state.getLength()
+        }
+        return SmallFloat.intToByte4(numTerms).toLong()
+    }
+
     internal companion object {
         val LENGTH_TABLE: FloatArray get() = SmallFloat.LENGTH_TABLE
 
@@ -47,7 +68,12 @@ public abstract class Similarity {
 }
 
 /** Okapi BM25, Lucene's default, with term saturation [k1] and length normalization [b]. */
-public class BM25Similarity(public val k1: Float = 1.2f, public val b: Float = 0.75f) : Similarity() {
+public class BM25Similarity(
+    public val k1: Float = 1.2f,
+    public val b: Float = 0.75f,
+    /** Whether overlapping tokens are left out of field lengths at index time, as Lucene's `BM25Similarity(k1, b, discountOverlaps)`. */
+    override val discountOverlaps: Boolean = true,
+) : Similarity() {
     init {
         require(k1.isFinite() && k1 >= 0) { "illegal k1 value: $k1, must be a non-negative finite value" }
         require(!b.isNaN() && b in 0f..1f) { "illegal b value: $b, must be between 0 and 1" }
@@ -62,9 +88,9 @@ public class BM25Similarity(public val k1: Float = 1.2f, public val b: Float = 0
         return SimScorer { freq, norm -> f32(weight - f32(weight / f32(1f + f32(freq * cache[(norm and 0xFF).toInt()])))) }
     }
 
-    override fun equals(other: Any?): Boolean = other is BM25Similarity && k1 == other.k1 && b == other.b
+    override fun equals(other: Any?): Boolean = other is BM25Similarity && k1 == other.k1 && b == other.b && discountOverlaps == other.discountOverlaps
 
-    override fun hashCode(): Int = k1.hashCode() * 31 + b.hashCode()
+    override fun hashCode(): Int = (k1.hashCode() * 31 + b.hashCode()) * 31 + discountOverlaps.hashCode()
 }
 
 /**
@@ -73,7 +99,7 @@ public class BM25Similarity(public val k1: Float = 1.2f, public val b: Float = 0
  */
 public abstract class TFIDFSimilarity(
     /** Whether tokens with position increment `0` should be excluded from document length norms. */
-    protected val discountOverlaps: Boolean = true,
+    override val discountOverlaps: Boolean = true,
 ) : Similarity() {
     /** Computes the term-frequency factor for raw frequency [freq]. */
     public abstract fun tf(freq: Float): Float
@@ -641,6 +667,9 @@ public class MultiSimilarity(
         require(sims.isNotEmpty()) { "MultiSimilarity requires at least one similarity" }
     }
 
+    /** The first similarity's norm, as Lucene's `MultiSimilarity.computeNorm`. */
+    override fun computeNorm(state: FieldInvertState): Long = sims[0].computeNorm(state)
+
     override fun scorer(boost: Float, collection: CollectionStatistics, terms: List<TermStatistics>): SimScorer {
         val subScorers = sims.map { it.scorer(boost, collection, terms) }
         return SimScorer { freq, norm ->
@@ -661,6 +690,9 @@ public abstract class PerFieldSimilarityWrapper : Similarity() {
 
     override fun scorer(boost: Float, collection: CollectionStatistics, terms: List<TermStatistics>): SimScorer =
         get(collection.field).scorer(boost, collection, terms)
+
+    /** The norm of the field's own similarity, as Lucene's `PerFieldSimilarityWrapper.computeNorm`. */
+    override fun computeNorm(state: FieldInvertState): Long = get(state.getName()).computeNorm(state)
 }
 
 /**

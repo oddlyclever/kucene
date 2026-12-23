@@ -10,9 +10,34 @@ public interface Bits {
     /** Returns `true` if bit [index] is set. */
     public fun get(index: Int): Boolean
 
+    /**
+     * Clears bits in [bitSet] whose corresponding index `offset + i` is clear in this [Bits],
+     * matching Apache Lucene's `Bits.applyMask`.
+     *
+     * @throws IllegalArgumentException if [bitSet] contains set bits at or beyond `length - offset`.
+     */
+    public fun applyMask(bitSet: FixedBitSet, offset: Int) {
+        var i = bitSet.nextSetBit(0)
+        while (i >= 0 && i != DocIdSetIterator.NO_MORE_DOCS) {
+            val target = offset + i
+            if (target < 0 || target >= length) {
+                throw IllegalArgumentException("Some bits are set beyond the end of live docs")
+            }
+            if (!get(target)) {
+                bitSet.clear(i)
+            }
+            i = if (i + 1 >= bitSet.length) -1 else bitSet.nextSetBit(i + 1)
+        }
+    }
+
     /** [Bits] instance where every bit in `0 until length` is set. */
     public class MatchAllBits(override val length: Int) : Bits {
         override fun get(index: Int): Boolean = true
+    }
+
+    /** [Bits] instance where every bit in `0 until length` is clear. */
+    public class MatchNoBits(override val length: Int) : Bits {
+        override fun get(index: Int): Boolean = false
     }
 }
 
@@ -23,6 +48,33 @@ public interface Bits {
 public abstract class BitSet : Bits {
     /** Sets bit [index] to `1`. */
     public abstract fun set(index: Int)
+
+    /**
+     * The first clear bit at or after [index], or [DocIdSetIterator.NO_MORE_DOCS] when there is none before
+     * [length], like Lucene's `BitSet.nextClearBit`.
+     */
+    public open fun nextClearBit(index: Int): Int {
+        var i = index
+        while (i < length) {
+            if (!get(i)) return i
+            i++
+        }
+        return DocIdSetIterator.NO_MORE_DOCS
+    }
+
+    /**
+     * The first clear bit in `[start, upperBound)`, or [DocIdSetIterator.NO_MORE_DOCS] when there
+     * is none, matching Lucene's `BitSet.nextClearBit(int, int)`.
+     */
+    public open fun nextClearBit(start: Int, upperBound: Int): Int {
+        val limit = minOf(upperBound, length)
+        var i = start.coerceAtLeast(0)
+        while (i < limit) {
+            if (!get(i)) return i
+            i++
+        }
+        return DocIdSetIterator.NO_MORE_DOCS
+    }
 
     /** Sets bit [index] to `1`, returning `true` if it was previously set. */
     public abstract fun getAndSet(index: Int): Boolean
@@ -81,7 +133,7 @@ public abstract class BitSet : Bits {
      *
      * @throws IllegalArgumentException if [bitSet] contains set bits at or beyond `length - offset`.
      */
-    public open fun applyMask(bitSet: FixedBitSet, offset: Int) {
+    public override fun applyMask(bitSet: FixedBitSet, offset: Int) {
         var i = bitSet.nextSetBit(0)
         while (i >= 0) {
             val target = offset + i
@@ -210,6 +262,23 @@ public class FixedBitSet : BitSet {
         }
     }
 
+    /**
+     * ORs [mask] of [maskLen] bits starting at [startBit], matching Apache Lucene's
+     * `FixedBitSet.orMask(int, long, int)`.
+     */
+    public fun orMask(startBit: Int, mask: Long, maskLen: Int) {
+        require(startBit >= 0 && maskLen in 0..64 && startBit + maskLen <= numBits) {
+            "startBit=$startBit, maskLen=$maskLen, numBits=$numBits"
+        }
+        if (maskLen == 0) return
+        val wordIndex = startBit ushr 6
+        val bitOffset = startBit and 63
+        words[wordIndex] = words[wordIndex] or (mask shl bitOffset)
+        if (bitOffset + maskLen > 64) {
+            words[wordIndex + 1] = words[wordIndex + 1] or (mask ushr (64 - bitOffset))
+        }
+    }
+
     /** Clears bit [index] to `0`. */
     override fun clear(index: Int) {
         checkIndex(index)
@@ -240,6 +309,13 @@ public class FixedBitSet : BitSet {
         words.fill(0L)
     }
 
+    /** Flips (inverts) bit [index]. */
+    public fun flip(index: Int) {
+        require(index in 0 until numBits) { "index out of bounds: $index (numBits=$numBits)" }
+        val wordNum = index ushr 6
+        words[wordNum] = words[wordNum] xor (1L shl (index and 63))
+    }
+
     /** Flips (inverts) all bits in `[startIndex, endIndex)`. */
     public fun flip(startIndex: Int, endIndex: Int) {
         require(startIndex in 0..numBits) { "startIndex out of bounds: $startIndex (numBits=$numBits)" }
@@ -267,6 +343,31 @@ public class FixedBitSet : BitSet {
         for (w in words) {
             count += w.countOneBits()
         }
+        return count
+    }
+
+    /**
+     * Returns the number of set bits in `[startIndex, endIndex)`, matching Apache Lucene's
+     * `FixedBitSet.cardinality(int, int)`.
+     */
+    public fun cardinality(startIndex: Int, endIndex: Int): Int {
+        require(startIndex in 0..numBits) { "startIndex out of bounds: $startIndex (numBits=$numBits)" }
+        require(endIndex in 0..numBits) { "endIndex out of bounds: $endIndex (numBits=$numBits)" }
+        require(startIndex <= endIndex) { "startIndex ($startIndex) must be <= endIndex ($endIndex)" }
+        if (startIndex == endIndex) return 0
+
+        val startWord = startIndex ushr 6
+        val endWord = (endIndex - 1) ushr 6
+        val startMask = -1L shl (startIndex and 63)
+        val endMask = -1L ushr (-endIndex and 63)
+        if (startWord == endWord) {
+            return (words[startWord] and startMask and endMask).countOneBits()
+        }
+        var count = (words[startWord] and startMask).countOneBits()
+        for (i in startWord + 1 until endWord) {
+            count += words[i].countOneBits()
+        }
+        count += (words[endWord] and endMask).countOneBits()
         return count
     }
 
@@ -335,6 +436,70 @@ public class FixedBitSet : BitSet {
     /** Returns a copy of the underlying 64-bit word array. */
     public fun toLongArray(): LongArray = words.copyOf()
 
+    private val numWords: Int get() = bits2words(numBits)
+
+    /** Clears bit [index], returning whether it was set, like Lucene's `FixedBitSet.getAndClear`. */
+    public fun getAndClear(index: Int): Boolean {
+        val wordNum = index ushr 6
+        val mask = 1L shl index
+        val was = (words[wordNum] and mask) != 0L
+        words[wordNum] = words[wordNum] and mask.inv()
+        return was
+    }
+
+    override fun nextClearBit(index: Int): Int = nextClearBit(index, numBits)
+
+    /**
+     * The first clear bit in `[start, upperBound)`, or [DocIdSetIterator.NO_MORE_DOCS], like Lucene's
+     * `FixedBitSet.nextClearBit(int, int)`.
+     */
+    override fun nextClearBit(start: Int, upperBound: Int): Int {
+        var i = start
+        while (i < upperBound) {
+            val word = (words[i ushr 6] ushr i).inv()
+            if (word != 0L) {
+                val hit = i + word.countTrailingZeroBits()
+                // A word past bit 63 wraps to the next word's start.
+                if (hit ushr 6 == i ushr 6) return if (hit < upperBound) hit else DocIdSetIterator.NO_MORE_DOCS
+            }
+            i = ((i ushr 6) + 1) shl 6
+        }
+        return DocIdSetIterator.NO_MORE_DOCS
+    }
+
+    /** Whether this set and [other] share a set bit, like Lucene's `FixedBitSet.intersects`. */
+    public fun intersects(other: FixedBitSet): Boolean {
+        for (i in 0 until minOf(numWords, other.numWords)) if (words[i] and other.words[i] != 0L) return true
+        return false
+    }
+
+    /** Clears every bit set in [other], like Lucene's `FixedBitSet.andNot(FixedBitSet)`. */
+    public fun andNot(other: FixedBitSet) {
+        for (i in 0 until minOf(numWords, other.numWords)) words[i] = words[i] and other.words[i].inv()
+    }
+
+    /** Clears every document [iter] yields, like Lucene's `FixedBitSet.andNot(DocIdSetIterator)`. */
+    public fun andNot(iter: DocIdSetIterator) {
+        var doc = iter.nextDoc()
+        while (doc < numBits) {
+            clear(doc)
+            doc = iter.nextDoc()
+        }
+    }
+
+    /** Whether no bit is set, checked word by word, like Lucene's `FixedBitSet.scanIsEmpty`. */
+    public fun scanIsEmpty(): Boolean {
+        for (i in 0 until numWords) if (words[i] != 0L) return false
+        return true
+    }
+
+    /** A read-only [Bits] view of this set, like Lucene's `FixedBitSet.asReadOnlyBits`. */
+    public fun asReadOnlyBits(): Bits = object : Bits {
+        override fun get(index: Int): Boolean = this@FixedBitSet.get(index)
+
+        override val length: Int get() = numBits
+    }
+
     /** Bitwise OR in place (`this = this or other`), matching Lucene's `FixedBitSet.or(FixedBitSet)`. */
     public fun or(other: FixedBitSet) {
         val otherWords = other.words
@@ -366,6 +531,18 @@ public class FixedBitSet : BitSet {
         }
         for (i in otherWords.indices) {
             words[i] = words[i] xor otherWords[i]
+        }
+    }
+
+    /**
+     * Bitwise XOR in place for every doc ID emitted by [iter], matching Apache Lucene's
+     * `FixedBitSet.xor(DocIdSetIterator)`.
+     */
+    public fun xor(iter: DocIdSetIterator) {
+        var doc = iter.nextDoc()
+        while (doc != DocIdSetIterator.NO_MORE_DOCS) {
+            flip(doc)
+            doc = iter.nextDoc()
         }
     }
 
@@ -446,7 +623,80 @@ public class FixedBitSet : BitSet {
         require(index in 0 until numBits) { "Bit index out of bounds: $index (numBits=$numBits)" }
     }
 
-    private companion object {
+    public companion object {
+        /** The number of 64-bit words that hold [numBits] bits, like Lucene's `FixedBitSet.bits2words`. */
+        public fun bits2words(numBits: Int): Int = ((numBits - 1) shr 6) + 1
+
+        /** Popcount of `a and b`, like Lucene's `FixedBitSet.intersectionCount`. */
+        public fun intersectionCount(a: FixedBitSet, b: FixedBitSet): Long {
+            var tot = 0L
+            for (i in 0 until minOf(a.numWords, b.numWords)) tot += (a.words[i] and b.words[i]).countOneBits()
+            return tot
+        }
+
+        /** Popcount of `a or b`, like Lucene's `FixedBitSet.unionCount`. */
+        public fun unionCount(a: FixedBitSet, b: FixedBitSet): Long {
+            val common = minOf(a.numWords, b.numWords)
+            var tot = 0L
+            for (i in 0 until common) tot += (a.words[i] or b.words[i]).countOneBits()
+            for (i in common until a.numWords) tot += a.words[i].countOneBits()
+            for (i in common until b.numWords) tot += b.words[i].countOneBits()
+            return tot
+        }
+
+        /** Popcount of `a and not b`, like Lucene's `FixedBitSet.andNotCount`. */
+        public fun andNotCount(a: FixedBitSet, b: FixedBitSet): Long {
+            val common = minOf(a.numWords, b.numWords)
+            var tot = 0L
+            for (i in 0 until common) tot += (a.words[i] and b.words[i].inv()).countOneBits()
+            for (i in common until a.numWords) tot += a.words[i].countOneBits()
+            return tot
+        }
+
+        /**
+         * ORs [length] bits of [source] from [sourceFrom] into [dest] from [destFrom], like Lucene's
+         * `FixedBitSet.orRange`.
+         */
+        public fun orRange(source: FixedBitSet, sourceFrom: Int, dest: FixedBitSet, destFrom: Int, length: Int) {
+            require(length >= 0 && sourceFrom >= 0 && sourceFrom + length <= source.numBits) { "source range out of bounds" }
+            require(destFrom >= 0 && destFrom + length <= dest.numBits) { "dest range out of bounds" }
+            for (i in 0 until length) if (source.get(sourceFrom + i)) dest.set(destFrom + i)
+        }
+
+        /** A [FixedBitSet] holding the set bits of [bits], like Lucene's `FixedBitSet.copyOf`. */
+        public fun copyOf(bits: Bits): FixedBitSet {
+            if (bits is FixedBitSet) return FixedBitSet(bits.words.copyOf(), bits.numBits)
+            val copy = FixedBitSet(bits.length)
+            for (i in 0 until bits.length) if (bits.get(i)) copy.set(i)
+            return copy
+        }
+
+        /**
+         * [bits] if it can hold bit [desiredBit], or a larger set holding the same bits, like Lucene's
+         * `FixedBitSet.ensureCapacity`.
+         */
+        public fun ensureCapacity(bits: FixedBitSet, desiredBit: Int): FixedBitSet = ensureCapacityInternal(bits, desiredBit, true)
+
+        /** As [ensureCapacity], but the result is cleared, like Lucene's `FixedBitSet.ensureCapacityAndClear`. */
+        public fun ensureCapacityAndClear(bits: FixedBitSet, desiredBit: Int): FixedBitSet = ensureCapacityInternal(bits, desiredBit, false)
+
+        private fun ensureCapacityInternal(bits: FixedBitSet, desiredBit: Int, preserveData: Boolean): FixedBitSet {
+            if (desiredBit < bits.numBits) {
+                if (!preserveData) bits.clear()
+                return bits
+            }
+            val numWords = bits2words(desiredBit)
+            var arr = bits.words
+            if (numWords >= arr.size) {
+                arr = if (preserveData) {
+                    com.oddlyclever.kucene.store.ArrayUtil.grow(arr, numWords + 1)
+                } else {
+                    LongArray(com.oddlyclever.kucene.store.ArrayUtil.oversize(numWords + 1, 8))
+                }
+            }
+            return FixedBitSet(arr, arr.size shl 6)
+        }
+
         private fun forEachWord(wordBits: Long, base: Int, consumer: (Int) -> Unit) {
             var bits = wordBits
             while (bits != 0L) {
@@ -478,7 +728,12 @@ public class FixedBitSet : BitSet {
             return result
         }
 
-        private fun andRange(
+        /**
+         * Performs an in-place bitwise AND of [lengthInitial] bits from [source] starting at
+         * [sourceFromInitial] into [dest] starting at [destFromInitial], matching Apache Lucene's
+         * `FixedBitSet.andRange`.
+         */
+        public fun andRange(
             source: FixedBitSet,
             sourceFromInitial: Int,
             dest: FixedBitSet,
@@ -551,12 +806,16 @@ public class BitSetIterator(
     }
 
     private var doc: Int = -1
+    private var runStart: Int = -1
+    private var runEnd: Int = -1
 
     override fun docID(): Int = doc
 
     /** Updates the current document ID directly (for bulk conjunction wrappers), matching Lucene's `BitSetIterator.setDocId`. */
     public fun setDocId(docId: Int) {
         doc = docId
+        runStart = -1
+        runEnd = -1
     }
 
     override fun nextDoc(): Int = if (doc == NO_MORE_DOCS) NO_MORE_DOCS else advance(doc + 1)
@@ -571,7 +830,43 @@ public class BitSetIterator(
         return doc
     }
 
+    override fun docIDRunEnd(): Int {
+        if (doc < 0 || doc == NO_MORE_DOCS) return doc + 1
+        if (doc !in runStart until runEnd) {
+            runStart = doc
+            val nextClear = bitSet.nextClearBit(doc + 1)
+            runEnd = if (nextClear == NO_MORE_DOCS) bitSet.length else nextClear
+        }
+        return runEnd
+    }
+
+    override fun intoBitSet(upTo: Int, bitSet: FixedBitSet, offset: Int) {
+        val localBits = this.bitSet
+        if (upTo > doc && localBits is FixedBitSet) {
+            var actualUpto = minOf(upTo, localBits.length)
+            val offsetEnd = offset.toLong() + bitSet.length.toLong()
+            if (offsetEnd < actualUpto.toLong()) {
+                actualUpto = offsetEnd.toInt()
+            }
+            if (actualUpto > doc) {
+                FixedBitSet.orRange(localBits, doc, bitSet, doc - offset, actualUpto - doc)
+                advance(actualUpto)
+            }
+        }
+        super.intoBitSet(upTo, bitSet, offset)
+    }
+
     override fun cost(): Long = costValue
+
+    public companion object {
+        /** Returns the wrapped [FixedBitSet] if [iterator] is a [BitSetIterator] over one, or `null`. */
+        public fun getFixedBitSetOrNull(iterator: DocIdSetIterator): FixedBitSet? =
+            (iterator as? BitSetIterator)?.bitSet as? FixedBitSet
+
+        /** Returns the wrapped [SparseFixedBitSet] if [iterator] is a [BitSetIterator] over one, or `null`. */
+        public fun getSparseFixedBitSetOrNull(iterator: DocIdSetIterator): SparseFixedBitSet? =
+            (iterator as? BitSetIterator)?.bitSet as? SparseFixedBitSet
+    }
 }
 
 /**

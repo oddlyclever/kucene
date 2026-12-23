@@ -369,6 +369,56 @@ public class JapaneseNumberFilter : TokenFilter {
     /** Returns an [AttributedTokenFilter] view of this number filter. */
     public fun asAttributedFilter(): AttributedTokenFilter = AttributedTokenFilter { filterAttributed(it) }
 
+    /**
+     * Parses a large kanji numeral exponent (`万` and above) at [buffer]'s current position,
+     * returning the power-of-ten decimal string (replacing JVM `BigDecimal`) and advancing [buffer],
+     * or `null` when no large kanji exponent appears at the current position.
+     */
+    public fun parseLargeKanjiNumeral(buffer: NumberBuffer): String? {
+        val pos = buffer.position()
+        if (pos >= buffer.length()) return null
+        val power = EXPONENTS[buffer.charAt(pos).code]
+        if (power > 3) {
+            buffer.advance()
+            return "1" + "0".repeat(power)
+        }
+        return null
+    }
+
+    /**
+     * Parses a medium kanji numeral exponent (`十`, `百`, `千`) at [buffer]'s current position,
+     * returning `"10"`, `"100"`, or `"1000"` and advancing [buffer], or `null` otherwise.
+     */
+    public fun parseMediumKanjiNumeral(buffer: NumberBuffer): String? {
+        val pos = buffer.position()
+        if (pos >= buffer.length()) return null
+        val power = EXPONENTS[buffer.charAt(pos).code]
+        if (power in 1..3) {
+            buffer.advance()
+            return "1" + "0".repeat(power)
+        }
+        return null
+    }
+
+    /** Buffer holding a Japanese number string and current parse position, matching Lucene's `NumberBuffer`. */
+    public class NumberBuffer(private val string: String) {
+        private var pos: Int = 0
+
+        /** Returns the character at [index]. */
+        public fun charAt(index: Int): Char = string[index]
+
+        /** Returns the total length of the buffered number string. */
+        public fun length(): Int = string.length
+
+        /** Advances [position] by one character. */
+        public fun advance() {
+            pos++
+        }
+
+        /** Returns the current 0-based parse position. */
+        public fun position(): Int = pos
+    }
+
     private companion object {
         private val NUMERALS = IntArray(0x10000) { -1 }.apply {
             this['〇'.code] = 0
@@ -438,6 +488,56 @@ public class KoreanNumberFilter : TokenFilter {
 
     /** Returns an [AttributedTokenFilter] view of this number filter. */
     public fun asAttributedFilter(): AttributedTokenFilter = AttributedTokenFilter { filterAttributed(it) }
+
+    /**
+     * Parses a large Hangul numeral exponent (`만` and above) at [buffer]'s current position,
+     * returning the power-of-ten decimal string (replacing JVM `BigDecimal`) and advancing [buffer],
+     * or `null` when no large Hangul exponent appears at the current position.
+     */
+    public fun parseLargeHangulNumeral(buffer: NumberBuffer): String? {
+        val pos = buffer.position()
+        if (pos >= buffer.length()) return null
+        val power = EXPONENTS[buffer.charAt(pos).code]
+        if (power > 3) {
+            buffer.advance()
+            return "1" + "0".repeat(power)
+        }
+        return null
+    }
+
+    /**
+     * Parses a medium Hangul numeral exponent (`십`, `백`, `천`) at [buffer]'s current position,
+     * returning `"10"`, `"100"`, or `"1000"` and advancing [buffer], or `null` otherwise.
+     */
+    public fun parseMediumHangulNumeral(buffer: NumberBuffer): String? {
+        val pos = buffer.position()
+        if (pos >= buffer.length()) return null
+        val power = EXPONENTS[buffer.charAt(pos).code]
+        if (power in 1..3) {
+            buffer.advance()
+            return "1" + "0".repeat(power)
+        }
+        return null
+    }
+
+    /** Buffer holding a Korean number string and current parse position, matching Lucene's `NumberBuffer`. */
+    public class NumberBuffer(private val string: String) {
+        private var pos: Int = 0
+
+        /** Returns the character at [index]. */
+        public fun charAt(index: Int): Char = string[index]
+
+        /** Returns the total length of the buffered number string. */
+        public fun length(): Int = string.length
+
+        /** Advances [position] by one character. */
+        public fun advance() {
+            pos++
+        }
+
+        /** Returns the current 0-based parse position. */
+        public fun position(): Int = pos
+    }
 
     private companion object {
         private val NUMERALS = IntArray(0x10000) { -1 }.apply {

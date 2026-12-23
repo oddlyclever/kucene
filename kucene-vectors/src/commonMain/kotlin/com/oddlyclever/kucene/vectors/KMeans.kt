@@ -63,6 +63,14 @@ public class SampleReader internal constructor(
         throw IllegalStateException("Not supported")
     }
 
+    /** Throws [IllegalStateException], matching Lucene's `SampleReader.copy`. */
+    override fun copy(): FloatVectorValues {
+        throw IllegalStateException("Not supported")
+    }
+
+    /** Returns the encoded byte length of one vector from [origin], matching Lucene's `SampleReader.getVectorByteLength`. */
+    override fun getVectorByteLength(): Int = origin.getVectorByteLength()
+
     public companion object {
         /**
          * Creates a [SampleReader] over [k] reservoir-sampled ordinals from [origin] using [seed].

@@ -440,6 +440,21 @@ public class MatchRegionRetriever {
         }
     }
 
+    /**
+     * Computes hit offset ranges for document [contextDocId] within [leafReaderContext] into
+     * [outputHighlights], matching Apache Lucene's
+     * `MatchRegionRetriever.highlightDocument(LeafReaderContext, int, FieldValueProvider, ToIntFunction, Map)`.
+     */
+    public fun highlightDocument(
+        leafReaderContext: LeafReaderContext,
+        contextDocId: Int,
+        doc: FieldValueProvider,
+        maxHitsPerField: (String) -> Int,
+        outputHighlights: MutableMap<String, List<OffsetRange>>,
+    ) {
+        highlightDocument(leafReaderContext.docBase + contextDocId, doc, maxHitsPerField, outputHighlights)
+    }
+
     /** Computes hit offset ranges for a single global [docId] into [outputHighlights]. */
     public fun highlightDocument(
         docId: Int,

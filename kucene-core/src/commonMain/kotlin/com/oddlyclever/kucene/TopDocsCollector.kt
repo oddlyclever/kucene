@@ -22,7 +22,7 @@ public class HitQueue(
         if (cmp == 0) hitA.docId > hitB.docId else cmp < 0
     },
     sentinelObjectSupplier = if (prePopulate) {
-        { ScoreDoc(docId = Int.MAX_VALUE, score = Double.NEGATIVE_INFINITY) }
+        { ScoreDoc(docId = Int.MAX_VALUE, score = Float.NEGATIVE_INFINITY) }
     } else {
         { null }
     },
@@ -678,7 +678,7 @@ public class FieldValueHitQueue<T : FieldValueHitQueue.Entry> private constructo
         public var score: Double = Double.NaN,
     ) {
         /** Projects this entry onto a [ScoreDoc] with the same [doc] and [score]. */
-        public fun toScoreDoc(): ScoreDoc = ScoreDoc(docId = doc, score = score)
+        public fun toScoreDoc(): ScoreDoc = ScoreDoc(docId = doc, score = score.toFloat())
 
         override fun toString(): String = "slot:$slot doc=$doc score=$score"
     }
@@ -696,7 +696,7 @@ public class FieldValueHitQueue<T : FieldValueHitQueue.Entry> private constructo
     /** Builds a [FieldDoc] populated with the extracted sort values stored for [entry]. */
     public fun fillFields(entry: Entry): FieldDoc {
         val values = List(comparators.size) { i -> comparators[i].value(entry.slot) }
-        return FieldDoc(docId = entry.doc, score = entry.score, fields = values)
+        return FieldDoc(docId = entry.doc, score = entry.score.toFloat(), fields = values)
     }
 
     /** Returns the [SortField]s driving this hit queue. */

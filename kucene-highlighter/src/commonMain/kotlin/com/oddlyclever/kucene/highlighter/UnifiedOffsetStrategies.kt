@@ -69,7 +69,6 @@ import com.oddlyclever.kucene.WildcardQuery
 import com.oddlyclever.kucene.matches
 import com.oddlyclever.kucene.matchesTermRange
 import com.oddlyclever.kucene.matchesWildcardPattern
-import com.oddlyclever.kucene.visit
 import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
@@ -194,7 +193,28 @@ public object MultiTermHighlighting {
             is SpanQuery -> if (lookInSpan && fieldMatcher(query.field)) {
                 walkSpan(query, fieldMatcher, out)
             }
-            else -> Unit
+            else -> query.visit(
+                object : QueryVisitor() {
+                    override fun acceptField(field: String): Boolean = fieldMatcher(field)
+
+                    override fun consumeTermsMatching(
+                        query: Query,
+                        field: String,
+                        matcher: (String) -> Boolean,
+                    ) {
+                        if (fieldMatcher(field)) {
+                            out.add(
+                                LabelledCharArrayMatcher.wrap(
+                                    label = query.toString(),
+                                    matcher = CharArrayMatcher { s, off, len ->
+                                        matcher(s.concatToString(off, off + len))
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                },
+            )
         }
     }
 
@@ -204,6 +224,7 @@ public object MultiTermHighlighting {
         out: MutableList<LabelledCharArrayMatcher>,
     ) {
         when (query) {
+            is com.oddlyclever.kucene.SpanGapQuery -> Unit
             is SpanMultiTermQueryWrapper -> if (fieldMatcher(query.field)) matcherForQuery(query.query)?.let(out::add)
             is SpanNearQuery -> for (c in query.clauses) walkSpan(c, fieldMatcher, out)
             is SpanOrQuery -> for (c in query.clauses) walkSpan(c, fieldMatcher, out)
@@ -276,7 +297,7 @@ public open class PhraseHelper(
         val singleLeafReader = object : IndexReader() {
             private val ctxList = listOf(LeafReaderContext(leafReader, ord = 0, docBase = 0))
             override fun leaves(): List<LeafReaderContext> = ctxList
-            override fun close(): Unit = Unit
+            override fun doClose(): Unit = Unit
         }
         val searcher = IndexSearcher(singleLeafReader)
         for (spanQuery in spanQueries) {
@@ -372,6 +393,7 @@ public open class PhraseHelper(
     }
 
     private fun hasMultiTermSpan(sq: SpanQuery): Boolean = when (sq) {
+        is com.oddlyclever.kucene.SpanGapQuery -> false
         is SpanMultiTermQueryWrapper -> true
         is FieldMaskingSpanQuery -> hasMultiTermSpan(sq.maskedQuery)
         is SpanFirstQuery -> hasMultiTermSpan(sq.match)
@@ -573,6 +595,7 @@ public open class MemoryIndexOffsetStrategy(
     private companion object {
         private fun collectSpanTerms(sq: SpanQuery, out: MutableList<String>) {
             when (sq) {
+                is com.oddlyclever.kucene.SpanGapQuery -> Unit
                 is SpanTermQuery -> out.add(sq.term)
                 is SpanNearQuery -> sq.clauses.forEach { collectSpanTerms(it, out) }
                 is SpanOrQuery -> sq.clauses.forEach { collectSpanTerms(it, out) }

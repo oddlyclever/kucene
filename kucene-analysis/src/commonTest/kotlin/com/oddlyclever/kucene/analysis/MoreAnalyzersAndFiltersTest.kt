@@ -194,7 +194,7 @@ class MoreAnalyzersAndFiltersTest {
         }
         return object : IndexReader() {
             override fun leaves(): List<LeafReaderContext> = contexts
-            override fun close() {}
+            override fun doClose() {}
         }
     }
 

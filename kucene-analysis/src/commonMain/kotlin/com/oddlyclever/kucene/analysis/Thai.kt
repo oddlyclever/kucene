@@ -12,6 +12,9 @@ import com.oddlyclever.kucene.Token
  * recomposes decomposed Sara Am (`\u0E4D` + optional tone + `\u0E32`), swaps misplaced tone marks
  * with above/below vowels into canonical order, and normalizes Lakkhangyao (`\u0E45`) to Sara Aa
  * (`\u0E32`) when not preceded by Ru (`\u0E24`) or Lu (`\u0E26`).
+ *
+ * Lucene's `java.io.Reader` `read(char[], int, int)` streaming API is intentionally omitted because
+ * Kucene filters [String] inputs via [filter] (RAD-0002).
  */
 public object ThaiCharFilter : CharFilter {
     override fun filter(input: String): FilteredText {
@@ -579,5 +582,10 @@ public class ThaiAnalyzer(
                 endOffset = filtered.correctOffset(t.endOffset),
             )
         }
+    }
+
+    public companion object {
+        /** Returns the default stopword set for [ThaiAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = ThaiStopWords
     }
 }

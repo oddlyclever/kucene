@@ -11,7 +11,7 @@ class MultiTermRewriteTest {
         addDocument(Document(listOf(TextField("body", "dog"))))
     }
 
-    private fun scores(q: Query) = index.search(q, 10).scoreDocs.associate { it.docId to it.score }
+    private fun scores(q: Query) = index.search(q, 10).scoreDocs.associate { it.docId to it.score.toDouble() }
 
     @Test
     fun scoringRewritesScoreByTerms() {

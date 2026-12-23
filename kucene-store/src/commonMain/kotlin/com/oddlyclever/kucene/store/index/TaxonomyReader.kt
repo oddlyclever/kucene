@@ -63,6 +63,24 @@ public abstract class ParallelTaxonomyArrays {
  * `org.apache.lucene.facet.taxonomy.TaxonomyReader`.
  */
 public interface TaxonomyReader : AutoCloseable {
+    /**
+     * Iterates over direct children ordinals of a category via sibling links, matching Apache
+     * Lucene's `TaxonomyReader.ChildrenIterator`.
+     */
+    public class ChildrenIterator(
+        private var child: Int,
+        private val siblings: ParallelTaxonomyArrays.IntArray,
+    ) {
+        /** Returns the next child ordinal, or [INVALID_ORDINAL] when exhausted. */
+        public fun next(): Int {
+            val res = child
+            if (child != INVALID_ORDINAL) {
+                child = siblings.get(child)
+            }
+            return res
+        }
+    }
+
     /** Total number of category ordinals in this taxonomy, including [ROOT_ORDINAL]. */
     public val size: Int
 
@@ -91,12 +109,53 @@ public interface TaxonomyReader : AutoCloseable {
     public fun getParallelTaxonomyArrays(): ParallelTaxonomyArrays =
         ParallelTaxonomyArrays.of(parents(), children(), siblings())
 
+    /** Returns a [ChildrenIterator] over the immediate child ordinals of [ordinal]. */
+    public fun getChildren(ordinal: Int): ChildrenIterator {
+        val arrays = getParallelTaxonomyArrays()
+        val ch = arrays.children()
+        val firstChild = if (ordinal in 0 until ch.length()) ch.get(ordinal) else INVALID_ORDINAL
+        return ChildrenIterator(firstChild, arrays.siblings())
+    }
+
+    /** Resolves category ordinals for every path in [categoryPaths] in bulk. */
+    public fun getBulkOrdinals(categoryPaths: List<List<String>>): kotlin.IntArray =
+        kotlin.IntArray(categoryPaths.size) { getOrdinal(categoryPaths[it]) }
+
+    /** Resolves category paths for every ordinal in [ordinals] in bulk (`null` if missing). */
+    public fun getBulkPath(ordinals: kotlin.IntArray): List<List<String>?> =
+        ordinals.map { getPath(it) }
+
+    /** Returns commit user metadata persisted with this taxonomy snapshot. */
+    public fun getCommitUserData(): Map<String, String> = emptyMap()
+
+    /** Returns the current reference count of this reader. */
+    public fun getRefCount(): Int = 1
+
+    /** Increments the reference count of this reader. */
+    public fun incRef() {}
+
+    /** Increments the reference count iff it is currently positive, returning whether it succeeded. */
+    public fun tryIncRef(): Boolean = getRefCount() > 0
+
+    /** Decrements the reference count of this reader, closing underlying resources at zero. */
+    public fun decRef() {
+        close()
+    }
+
+    /** Opens an updated reader if the underlying taxonomy changed, or returns `null`. */
+    public fun doOpenIfChanged(): TaxonomyReader? = null
+
     public companion object {
         /** Sentinel ordinal indicating a missing category or root parent (`-1`). */
         public const val INVALID_ORDINAL: Int = -1
 
         /** Ordinal of the taxonomy root category (`0`). */
         public const val ROOT_ORDINAL: Int = 0
+
+        /** Opens an updated reader if [oldTaxoReader]'s taxonomy changed, or returns `null`. */
+        @Suppress("UNCHECKED_CAST")
+        public fun <T : TaxonomyReader> openIfChanged(oldTaxoReader: T): T? =
+            oldTaxoReader.doOpenIfChanged() as T?
     }
 }
 

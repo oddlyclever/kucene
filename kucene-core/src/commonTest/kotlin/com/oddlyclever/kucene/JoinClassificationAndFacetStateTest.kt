@@ -109,7 +109,7 @@ class JoinClassificationAndFacetStateTest {
         val partialReader = MultiReader(listOf(object : IndexReader() {
             private val ctxs = listOf(LeafReaderContext(partiallyDeletedLeaf, 0, 0))
             override fun leaves(): List<LeafReaderContext> = ctxs
-            override fun close() {}
+            override fun doClose() {}
         }))
         assertFailsWith<IllegalStateException> {
             CheckJoinIndex.check(IndexSearcher(partialReader), parentsFilter)

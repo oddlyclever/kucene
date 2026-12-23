@@ -23,6 +23,17 @@ public open class FilterTerms(
     override fun hasOffsets(): Boolean = delegate.hasOffsets()
 
     override fun hasPayloads(): Boolean = delegate.hasPayloads()
+
+    override fun sumDocFreq(): Long = delegate.sumDocFreq()
+
+    override fun getMin(): ByteArray? = delegate.getMin()
+
+    override fun getMax(): ByteArray? = delegate.getMax()
+
+    override fun intersect(compiled: com.oddlyclever.kucene.store.automaton.CompiledAutomaton, startTerm: String?): TermsEnum =
+        delegate.intersect(compiled, startTerm)
+
+    override fun getStats(): Any = delegate.getStats()
 }
 
 /**
@@ -50,6 +61,18 @@ public open class FilterTermsEnum(
     override fun postings(flags: Int): PostingsEnum = delegate.postings(flags)
 
     override fun impacts(flags: Int): ImpactsEnum = delegate.impacts(flags)
+
+    override fun ord(): Long = delegate.ord()
+
+    override fun seekExact(ord: Long): Unit = delegate.seekExact(ord)
+
+    override fun termState(): TermState = delegate.termState()
+
+    override fun seekExact(term: String, state: TermState): Unit = delegate.seekExact(term, state)
+
+    override fun prepareSeekExact(term: String): com.oddlyclever.kucene.store.IOBooleanSupplier = delegate.prepareSeekExact(term)
+
+    override fun preferSeekExact(): Boolean = delegate.preferSeekExact()
 }
 
 /**
@@ -151,6 +174,12 @@ public open class FilterLeafReader(
 
     override fun termVectors(): TermVectors = delegate.termVectors()
 
+    override fun pointValues(field: String): PointValues? = delegate.pointValues(field)
+
+    override fun docValuesSkipper(field: String): DocValuesSkipper? = delegate.docValuesSkipper(field)
+
+    override fun checkIntegrity(): Unit = delegate.checkIntegrity()
+
     override fun close(): Unit = delegate.close()
 
     public companion object {
@@ -187,5 +216,5 @@ public open class FilterIndexReader(
 
     override fun leaves(): List<LeafReaderContext> = contexts
 
-    override fun close(): Unit = delegate.close()
+    override fun doClose(): Unit = delegate.close()
 }

@@ -1,17 +1,17 @@
 package com.oddlyclever.kucene.suggest
 
-import com.oddlyclever.kucene.apache.BytesRefArray
-import com.oddlyclever.kucene.apache.BytesRefBuilder
-import com.oddlyclever.kucene.apache.BytesRefIterator
-import com.oddlyclever.kucene.apache.CodecUtil
-import com.oddlyclever.kucene.apache.OfflineSorter
-import com.oddlyclever.kucene.apache.fst.BytesRef
-import com.oddlyclever.kucene.apache.fst.Fst
-import com.oddlyclever.kucene.apache.fst.FstCompiler
-import com.oddlyclever.kucene.apache.fst.FstUtil as ApacheFstUtil
-import com.oddlyclever.kucene.apache.fst.InputType
-import com.oddlyclever.kucene.apache.fst.IntsRefBuilder
-import com.oddlyclever.kucene.apache.fst.NoOutputs
+import com.oddlyclever.kucene.compat.lucene.BytesRefArray
+import com.oddlyclever.kucene.compat.lucene.BytesRefBuilder
+import com.oddlyclever.kucene.compat.lucene.BytesRefIterator
+import com.oddlyclever.kucene.compat.lucene.CodecUtil
+import com.oddlyclever.kucene.compat.lucene.OfflineSorter
+import com.oddlyclever.kucene.compat.lucene.fst.BytesRef
+import com.oddlyclever.kucene.compat.lucene.fst.Fst
+import com.oddlyclever.kucene.compat.lucene.fst.FstCompiler
+import com.oddlyclever.kucene.compat.lucene.fst.FstUtil as ApacheFstUtil
+import com.oddlyclever.kucene.compat.lucene.fst.InputType
+import com.oddlyclever.kucene.compat.lucene.fst.IntsRefBuilder
+import com.oddlyclever.kucene.compat.lucene.fst.NoOutputs
 import com.oddlyclever.kucene.store.ChecksumIndexInput
 import com.oddlyclever.kucene.store.IndexOutput
 import com.oddlyclever.kucene.store.automaton.Automaton

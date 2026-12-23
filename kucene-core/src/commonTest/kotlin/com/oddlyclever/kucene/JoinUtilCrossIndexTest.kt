@@ -40,7 +40,7 @@ class JoinUtilCrossIndexTest {
             val hits = toSearcher.search(q, 10)
             assertEquals(setOf(0, 1, 2), hits.scoreDocs.map { it.docId }.toSet())
             if (mode == JoinScoreMode.None) {
-                assertTrue(hits.scoreDocs.all { it.score == 1.0 })
+                assertTrue(hits.scoreDocs.all { it.score.toDouble() == 1.0 })
             }
         }
 

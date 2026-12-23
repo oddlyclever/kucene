@@ -1,5 +1,8 @@
 package com.oddlyclever.kucene.queryparser
 
+import com.oddlyclever.kucene.DateTools
+import io.github.aughtone.types.locale.Locale
+import kotlinx.datetime.TimeZone
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.BooleanClause
 import com.oddlyclever.kucene.BooleanQuery
@@ -16,6 +19,8 @@ import com.oddlyclever.kucene.MultiPhraseQuery
 import com.oddlyclever.kucene.Occur
 import com.oddlyclever.kucene.PhraseQuery
 import com.oddlyclever.kucene.PrefixQuery
+import com.oddlyclever.kucene.MultiTermRewrite
+import com.oddlyclever.kucene.MultiTermScoringQuery
 import com.oddlyclever.kucene.Query
 import com.oddlyclever.kucene.RegexpQuery
 import com.oddlyclever.kucene.StandardAnalyzer
@@ -89,6 +94,33 @@ public open class StandardQueryParser(
 
     /** Optional per-field numeric point types converting terms and ranges into point range queries. */
     public var pointsConfigMap: Map<String, PointsConfig> = emptyMap()
+
+    /**
+     * How prefix, wildcard, regexp and term-range queries score their matching terms, like Lucene's
+     * `StandardQueryParser.setMultiTermRewriteMethod`. `null`, the default, keeps Lucene's constant-score rewrite.
+     */
+    public var multiTermRewriteMethod: MultiTermRewrite? = null
+
+    /**
+     * The resolution term-range bounds that read as dates in [locale]'s short format are converted at, like
+     * Lucene's `StandardQueryParser.setDateResolution`. `null`, the default, leaves bounds as typed.
+     */
+    public var dateResolution: DateTools.Resolution? = null
+
+    /** Per-field date resolutions, overriding [dateResolution], like Lucene's `setDateResolutionMap`. */
+    public var dateResolutionMap: Map<String, DateTools.Resolution> = emptyMap()
+
+    /** The locale whose short date format range bounds are read in, like Lucene's `setLocale`; the current locale by default. */
+    public var locale: Locale = Locale.current
+
+    /**
+     * The time zone an inclusive upper date bound runs to the end of its day in, like Lucene's `setTimeZone`; the
+     * system zone by default. Dates are read in the system zone, as Lucene's `DateFormat` reads them.
+     */
+    public var timeZone: TimeZone = TimeZone.currentSystemDefault()
+
+    /** [query] scored with [multiTermRewriteMethod], when one is set. */
+    private fun withRewrite(query: Query): Query = multiTermRewriteMethod?.let { MultiTermScoringQuery(query, it) } ?: query
 
     /** Whether boolean `AND` binds tighter than `OR` (`false` in `StandardQueryParser`, `true` in `PrecedenceQueryParser`). */
     protected open val respectPrecedence: Boolean
@@ -420,10 +452,13 @@ public open class StandardQueryParser(
             skipWs()
             if (i >= n) throw QueryParseException("Unterminated range query")
             if (input[i] == '"') {
+                val start = i
                 val (txt, next) = readQuoted(input, i)
                 i = next
-                return txt to true
+                // An unescaped `*`, quoted or not, is an open bound, as Lucene's OpenRangeQueryNodeProcessor reads it.
+                return txt to (input.substring(start, next) == "\"*\"")
             }
+            val start = i
             val sb = StringBuilder()
             while (i < n && !isQueryWs(input[i]) && input[i] != ']' && input[i] != '}') {
                 val c = input[i]
@@ -437,10 +472,10 @@ public open class StandardQueryParser(
                 }
             }
             if (sb.isEmpty()) throw QueryParseException("Missing bound in range query")
-            return sb.toString() to false
+            return sb.toString() to (input.substring(start, i) == "*")
         }
 
-        val (loRaw, loQuoted) = readBound()
+        val (loRaw, loOpen) = readBound()
         skipWs()
         if (i + 2 > n || input.substring(i, i + 2) != "TO") {
             throw QueryParseException("Expected 'TO' in range query")
@@ -449,15 +484,15 @@ public open class StandardQueryParser(
         if (i >= n || !isQueryWs(input[i])) {
             throw QueryParseException("Expected whitespace after 'TO' in range query")
         }
-        val (hiRaw, hiQuoted) = readBound()
+        val (hiRaw, hiOpen) = readBound()
         skipWs()
         if (i >= n || (input[i] != ']' && input[i] != '}')) {
             throw QueryParseException("Unterminated range query")
         }
         val includeUpper = input[i] == ']'
         i++
-        val lower = if (!loQuoted && loRaw == "*") null else loRaw
-        val upper = if (!hiQuoted && hiRaw == "*") null else hiRaw
+        val lower = if (loOpen) null else loRaw
+        val upper = if (hiOpen) null else hiRaw
         return Tok.Range(lower, upper, includeLower, includeUpper) to i
     }
 
@@ -1036,7 +1071,7 @@ public open class StandardQueryParser(
                 }
             }
             val norm = if (analyzerFoldsCase(analyzer, field)) lowercaseLikeLucene(rawPattern) else rawPattern
-            return if (node.isSimplePrefix) PrefixQuery(field, norm.dropLast(1)) else WildcardQuery(field, norm)
+            return withRewrite(if (node.isSimplePrefix) PrefixQuery(field, norm.dropLast(1)) else WildcardQuery(field, norm))
         }
 
         val pts = pointsConfigMap[field]
@@ -1123,7 +1158,7 @@ public open class StandardQueryParser(
     private fun buildRegexpLeaf(field: String, node: RegexpLeafNode): Query {
         val normalized = if (analyzerFoldsCase(analyzer, field)) lowercaseLikeLucene(node.pattern) else node.pattern
         return try {
-            RegexpQuery(field = field, pattern = normalized)
+            withRewrite(RegexpQuery(field = field, pattern = normalized))
         } catch (e: IllegalArgumentException) {
             throw QueryParseException(e.message ?: "Invalid regexp: '${node.pattern}'")
         }
@@ -1134,10 +1169,27 @@ public open class StandardQueryParser(
         if (pts != null) {
             return buildPointRangeQuery(field, node, pts.type)
         }
-        val fold = analyzerFoldsCase(analyzer, field)
-        val lo = node.lower?.let { if (fold) lowercaseLikeLucene(it) else it }
-        val hi = node.upper?.let { if (fold) lowercaseLikeLucene(it) else it }
-        return TermRangeQuery(field, lo, hi, node.includeLower, node.includeUpper)
+        // As Lucene's TermRangeQueryNodeProcessor: both bounds convert as dates, or, from the first that is not a
+        // date (or with no resolution), both bounds as they then stand are normalized instead.
+        var lo = node.lower
+        var hi = node.upper
+        val resolution = dateResolutionMap[field] ?: dateResolution
+        val converted = run {
+            if (resolution == null) return@run false
+            lo?.takeIf { it.isNotEmpty() }?.let {
+                lo = DateTools.timeToString((parseShortDate(it, locale) ?: return@run false).toEpochMilliseconds(), resolution)
+            }
+            hi?.takeIf { it.isNotEmpty() }?.let {
+                val d = parseShortDate(it, locale) ?: return@run false
+                hi = DateTools.timeToString((if (node.includeUpper) endOfDay(d, timeZone) else d).toEpochMilliseconds(), resolution)
+            }
+            true
+        }
+        if (!converted && analyzerFoldsCase(analyzer, field)) {
+            lo = lo?.let(::lowercaseLikeLucene)
+            hi = hi?.let(::lowercaseLikeLucene)
+        }
+        return withRewrite(TermRangeQuery(field, lo, hi, node.includeLower, node.includeUpper))
     }
 
     private fun buildExactPointQuery(field: String, raw: String, type: PointsType): Query {

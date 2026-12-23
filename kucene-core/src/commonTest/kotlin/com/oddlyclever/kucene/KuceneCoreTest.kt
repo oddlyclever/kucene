@@ -39,7 +39,7 @@ class KuceneCoreTest {
         assertEquals(2, hits.totalHits)
         assertEquals("doc-2", index.document(hits.scoreDocs[0].docId).get("id"))
         assertEquals("doc-1", index.document(hits.scoreDocs[1].docId).get("id"))
-        assertTrue(hits.scoreDocs[0].score > hits.scoreDocs[1].score)
+        assertTrue(hits.scoreDocs[0].score.toDouble() > hits.scoreDocs[1].score.toDouble())
     }
 
     @Test
@@ -187,14 +187,14 @@ class KuceneCoreTest {
         assertEquals(0, exclRange.totalHits)
 
         // BoostQuery scales score linearly
-        val unboosted = index.search(TermQuery("body", "alpha")).scoreDocs.single().score
-        val boosted = index.search(BoostQuery(TermQuery("body", "alpha"), 2.5f)).scoreDocs.single().score
+        val unboosted = index.search(TermQuery("body", "alpha")).scoreDocs.single().score.toDouble()
+        val boosted = index.search(BoostQuery(TermQuery("body", "alpha"), 2.5f)).scoreDocs.single().score.toDouble()
         assertEquals(unboosted * 2.5, boosted, 1e-6)
 
         // Occur.Filter filters without adding to score
         val filterOnly = index.search(BooleanQuery.of(BooleanClause(TermQuery("level", "ERROR"), Occur.Filter)))
         assertEquals(2, filterOnly.totalHits)
-        assertTrue(filterOnly.scoreDocs.all { it.score == 0.0 })
+        assertTrue(filterOnly.scoreDocs.all { it.score.toDouble() == 0.0 })
 
         val filtered = index.search(
             BooleanQuery.of(
@@ -203,7 +203,7 @@ class KuceneCoreTest {
             ),
         )
         assertEquals(1, filtered.totalHits)
-        assertEquals(unboosted, filtered.scoreDocs.single().score, 1e-6)
+        assertEquals(unboosted, filtered.scoreDocs.single().score.toDouble(), 1e-6)
     }
 
     @Test
@@ -245,7 +245,7 @@ class KuceneCoreTest {
                 assertEquals(expected.scoreDocs.size, actual.scoreDocs.size, "size mismatch for $query")
                 for (i in expected.scoreDocs.indices) {
                     assertEquals(expected.scoreDocs[i].docId, actual.scoreDocs[i].docId, "docId[$i] mismatch for $query")
-                    assertEquals(expected.scoreDocs[i].score, actual.scoreDocs[i].score, 1e-9, "score[$i] mismatch for $query")
+                    assertEquals(expected.scoreDocs[i].score.toDouble(), actual.scoreDocs[i].score.toDouble(), 1e-9, "score[$i] mismatch for $query")
                     assertEquals(
                         index.document(expected.scoreDocs[i].docId).get("id"),
                         searcher.storedDocument(actual.scoreDocs[i].docId).get("id"),
@@ -291,7 +291,7 @@ class KuceneCoreTest {
                 assertEquals(expected.scoreDocs.size, actual.scoreDocs.size)
                 for (i in expected.scoreDocs.indices) {
                     assertEquals(expected.scoreDocs[i].docId, actual.scoreDocs[i].docId)
-                    assertEquals(expected.scoreDocs[i].score, actual.scoreDocs[i].score, 1e-9)
+                    assertEquals(expected.scoreDocs[i].score.toDouble(), actual.scoreDocs[i].score.toDouble(), 1e-9)
                 }
             }
         }
@@ -318,7 +318,7 @@ class KuceneCoreTest {
                 com.oddlyclever.kucene.store.index.LeafReaderContext(filteredLeaf2, ord = 1, docBase = leaf1.asReader().maxDoc),
             )
             override fun leaves() = ctxs
-            override fun close() = ctxs.forEach { it.reader.close() }
+            override fun doClose() = ctxs.forEach { it.reader.close() }
         }
 
         deletedMulti.use { reader ->

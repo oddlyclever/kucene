@@ -454,7 +454,10 @@ public open class IncrementalHnswGraphMerger @JvmOverloads constructor(
         public val graphSize: Int,
         /** Number of live vectors in [graph]. */
         public val liveVectorCount: Int,
-    )
+    ) {
+        /** Alias for [graph], matching Lucene 10.6's `IncrementalHnswGraphMerger.GraphReader.reader`. */
+        public val reader: HnswGraph get() = graph
+    }
 
     /** Deletion-free source graphs (or reordered graphs with [largestGraphReader] first). */
     protected val graphReaders: MutableList<GraphReader> = ArrayList()

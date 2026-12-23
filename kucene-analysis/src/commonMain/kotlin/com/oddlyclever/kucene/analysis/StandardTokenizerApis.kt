@@ -357,6 +357,7 @@ public class AnalysisSPILoader<S : AbstractAnalysisFactory>(
     )
 
     private val services: LinkedHashMap<String, FactoryRegistration<S>> = LinkedHashMap()
+    private val namesByClass: LinkedHashMap<KClass<out S>, String> = LinkedHashMap()
 
     init {
         for ((key, reg) in initialRegistrations) {
@@ -372,15 +373,22 @@ public class AnalysisSPILoader<S : AbstractAnalysisFactory>(
     ) {
         val normalized = normalizeName(name)
         services[normalized] = FactoryRegistration(normalized, factoryClass, constructor)
+        namesByClass[factoryClass] = name
     }
 
     /** Atomically replaces all registered services with [registrations]. */
     public fun reload(registrations: Map<String, FactoryRegistration<S>>) {
         services.clear()
+        namesByClass.clear()
         for ((key, reg) in registrations) {
             register(key, reg.factoryClass, reg.constructor)
         }
     }
+
+    /** Returns the canonical SPI name registered for [serviceClass]. */
+    public fun findSPIName(serviceClass: KClass<out S>): String =
+        namesByClass[serviceClass]
+            ?: throw IllegalStateException("No SPI NAME registered for ${serviceClass.simpleName}")
 
     /** Instantiates the factory registered under [name] using [args]. */
     public fun newInstance(name: String, args: Map<String, String> = emptyMap()): S {

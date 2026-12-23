@@ -70,6 +70,46 @@ public abstract class DocValuesSkipper {
      * Advances to the next block overlapping `[minValue, maxValue]`, skipping multi-level disjoint
      * blocks.
      */
+    /**
+     * The most values any document has, or `-1` when unknown, like Lucene's `DocValuesSkipper.maxValueCount`;
+     * the default knows only that an empty field has none.
+     */
+    public open fun maxValueCount(): Int = if (docCount() == 0) 0 else -1
+
+    public companion object {
+        /**
+         * The smallest value of [field] across [reader], or [Long.MIN_VALUE] when a segment with the field has no
+         * skip index, like Lucene's `DocValuesSkipper.globalMinValue`.
+         */
+        public fun globalMinValue(reader: IndexReader, field: String): Long {
+            var min = Long.MAX_VALUE
+            for (ctx in reader.leaves()) {
+                if (ctx.reader.fieldInfos.fieldInfo(field) == null) continue
+                val skipper = ctx.reader.docValuesSkipper(field) ?: return Long.MIN_VALUE
+                min = minOf(min, skipper.minValue())
+            }
+            return min
+        }
+
+        /**
+         * The largest value of [field] across [reader], or [Long.MAX_VALUE] when a segment with the field has no
+         * skip index, like Lucene's `DocValuesSkipper.globalMaxValue`.
+         */
+        public fun globalMaxValue(reader: IndexReader, field: String): Long {
+            var max = Long.MIN_VALUE
+            for (ctx in reader.leaves()) {
+                if (ctx.reader.fieldInfos.fieldInfo(field) == null) continue
+                val skipper = ctx.reader.docValuesSkipper(field) ?: return Long.MAX_VALUE
+                max = maxOf(max, skipper.maxValue())
+            }
+            return max
+        }
+
+        /** Documents with a value of [field] across segments that have a skip index, like Lucene's `DocValuesSkipper.globalDocCount`. */
+        public fun globalDocCount(reader: IndexReader, field: String): Int =
+            reader.leaves().sumOf { it.reader.docValuesSkipper(field)?.docCount() ?: 0 }
+    }
+
     public fun advance(minValue: Long, maxValue: Long) {
         while (minDocID(0) != DocIdSetIterator.NO_MORE_DOCS &&
             (minValue(0) > maxValue || maxValue(0) < minValue)
@@ -134,6 +174,38 @@ public class TermStates(
         totalTermFreqTotal = 0L
     }
 
+    /**
+     * Adds statistics from a source other than a registered segment, like Lucene's `TermStates.accumulateStatistics`.
+     */
+    public fun accumulateStatistics(docFreq: Int, totalTermFreq: Long) {
+        docFreqTotal += docFreq
+        totalTermFreqTotal += totalTermFreq
+    }
+
+    private var builtFor: IndexReader? = null
+
+    /** Whether these states were built over [reader], like Lucene's `TermStates.wasBuiltFor`. */
+    public fun wasBuiltFor(reader: IndexReader): Boolean = builtFor === reader
+
+    public companion object {
+        /**
+         * The states of [term] in [field] over every segment of [reader], with statistics when [needsStats], like
+         * Lucene's `TermStates.build`. Without statistics the states are left for lazy lookup and stay empty.
+         */
+        public fun build(reader: IndexReader, field: String, term: String, needsStats: Boolean): TermStates {
+            val leaves = reader.leaves()
+            val states = TermStates(field, term, leaves.size)
+            states.builtFor = reader
+            if (needsStats) {
+                for (ctx in leaves) {
+                    val te = Terms.getTerms(ctx.reader, field).iterator()
+                    if (te.prepareSeekExact(term).get()) states.register(te.termState(), ctx.ord, te.docFreq(), te.totalTermFreq())
+                }
+            }
+            return states
+        }
+    }
+
     /** Returns the summed document frequency across all registered segments. */
     public fun docFreq(): Int = docFreqTotal
 
@@ -144,34 +216,7 @@ public class TermStates(
 }
 
 /**
- * Base class implementing common default [TermsEnum] methods (`ord`, `termState`, `prepareSeekExact`),
- * matching Apache Lucene's `org.apache.lucene.index.BaseTermsEnum`.
+ * Base class for [TermsEnum] implementations, matching Apache Lucene's `org.apache.lucene.index.BaseTermsEnum`.
+ * The defaults it once held (`ord`, `termState`, `prepareSeekExact`) now live on [TermsEnum] itself.
  */
-public abstract class BaseTermsEnum : TermsEnum() {
-    /** Returns the ordinal of the current term, or throws [UnsupportedOperationException]. */
-    public open fun ord(): Long = throw UnsupportedOperationException()
-
-    /** Returns a snapshot [TermState] for the current term. */
-    public open fun termState(): TermState = SimpleTermState(term())
-
-    /** Seeks to [term] optionally using cached [state]. */
-    public open fun seekExact(term: String, state: TermState) {
-        if (!seekExact(term)) {
-            throw IllegalArgumentException("term '$term' does not exist")
-        }
-    }
-
-    /** Prepares an exact seek operation as a deferred [IOBooleanSupplier]. */
-    public open fun prepareSeekExact(term: String): IOBooleanSupplier =
-        IOBooleanSupplier { seekExact(term) }
-
-    private class SimpleTermState(private var text: String) : TermState() {
-        override fun copyFrom(other: TermState) {
-            if (other is SimpleTermState) {
-                text = other.text
-            }
-        }
-
-        override fun clone(): TermState = SimpleTermState(text)
-    }
-}
+public abstract class BaseTermsEnum : TermsEnum()

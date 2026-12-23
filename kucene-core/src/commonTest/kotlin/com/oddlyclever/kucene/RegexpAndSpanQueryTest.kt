@@ -26,7 +26,7 @@ class RegexpAndSpanQueryTest {
         // Dot + group alternation
         assertEquals(listOf(2), index.search(RegexpQuery("body", "http.v(1|2)")).scoreDocs.map { it.docId })
         // Constant score = 1.0
-        assertEquals(1.0, index.search(RegexpQuery("body", "sock.*")).scoreDocs.single().score)
+        assertEquals(1.0, index.search(RegexpQuery("body", "sock.*")).scoreDocs.single().score.toDouble())
 
         // Case-insensitive option
         val ciIndex = InMemoryIndex(analyzer = Analyzer { _, s -> listOf(Token(s, 0, 0, s.length)) })

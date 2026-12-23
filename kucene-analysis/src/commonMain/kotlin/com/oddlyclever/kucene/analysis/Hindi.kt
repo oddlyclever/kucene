@@ -246,4 +246,9 @@ public class HindiAnalyzer(
         }
         return out
     }
+
+    public companion object {
+        /** Returns the default stopword set for [HindiAnalyzer]. */
+        public fun getDefaultStopSet(): Set<String> = HindiStopWords
+    }
 }

@@ -40,8 +40,45 @@ public val EnglishStopWords: Set<String> = setOf(
 public class StopFilter(
     private val stopWords: Set<String> = EnglishStopWords,
 ) : TokenFilter {
-    override fun filter(tokens: List<Token>): List<Token> =
-        tokens.filter { it.term !in stopWords }
+    private var charStopWords: CharArraySet? = null
+
+    /** Creates a [StopFilter] using case-sensitive or case-insensitive [stopWords]. */
+    public constructor(stopWords: CharArraySet) : this(emptySet()) {
+        this.charStopWords = stopWords
+    }
+
+    override fun filter(tokens: List<Token>): List<Token> {
+        val charSet = charStopWords
+        return if (charSet != null) {
+            tokens.filter { !charSet.contains(it.term) }
+        } else {
+            tokens.filter { it.term !in stopWords }
+        }
+    }
+
+    public companion object {
+        /** Builds a case-sensitive [CharArraySet] from [stopWords], matching `StopFilter.makeStopSet(String...)`. */
+        public fun makeStopSet(vararg stopWords: String): CharArraySet =
+            makeStopSet(stopWords.toList(), ignoreCase = false)
+
+        /** Builds a case-sensitive [CharArraySet] from [stopWords], matching `StopFilter.makeStopSet(List<?>)`. */
+        public fun makeStopSet(stopWords: List<*>): CharArraySet =
+            makeStopSet(stopWords, ignoreCase = false)
+
+        /** Builds a [CharArraySet] from [stopWords] with case sensitivity [ignoreCase]. */
+        public fun makeStopSet(stopWords: Array<String>, ignoreCase: Boolean): CharArraySet =
+            makeStopSet(stopWords.toList(), ignoreCase)
+
+        /** Builds a [CharArraySet] from [stopWords] with case sensitivity [ignoreCase]. */
+        public fun makeStopSet(stopWords: List<*>, ignoreCase: Boolean): CharArraySet {
+            val stopSet = CharArraySet(stopWords.size, ignoreCase)
+            for (word in stopWords) {
+                requireNotNull(word) { "stopWords must not contain null elements" }
+                stopSet.add(word)
+            }
+            return stopSet
+        }
+    }
 }
 
 /**

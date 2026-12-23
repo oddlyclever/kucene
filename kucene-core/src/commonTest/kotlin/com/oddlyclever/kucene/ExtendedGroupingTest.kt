@@ -1,5 +1,7 @@
 package com.oddlyclever.kucene
 
+import com.oddlyclever.kucene.store.index.ArraySortedDocValues
+import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.DocValuesType
 import com.oddlyclever.kucene.store.index.FieldInfo
@@ -211,7 +213,7 @@ class ExtendedGroupingTest {
     private class SingleLeafReader(private val leaf: LeafReader) : IndexReader() {
         private val ctx = listOf(LeafReaderContext(leaf, 0, 0))
         override fun leaves(): List<LeafReaderContext> = ctx
-        override fun close() {}
+        override fun doClose() {}
     }
 
     private class BlockAndFacetLeafReader : LeafReader() {
@@ -271,38 +273,12 @@ class ExtendedGroupingTest {
                 "color" -> colors
                 else -> return null
             }
-            return object : SortedDocValues() {
-                private var d = -1
-                override fun docID(): Int = d
-                override fun nextDoc(): Int {
-                    d++
-                    while (d < arr.size && arr[d] == null) d++
-                    if (d >= arr.size) d = NO_MORE_DOCS
-                    return d
-                }
-                override fun advance(target: Int): Int { d = target - 1; return nextDoc() }
-                override fun advanceExact(target: Int): Boolean { d = target; return target in arr.indices && arr[target] != null }
-                override fun stringValue(): String = arr[d]!!
-                override fun cost(): Long = arr.size.toLong()
-            }
+            return arr.indices.filter { arr[it] != null }.toIntArray().let { docs -> ArraySortedDocValues(docs, docs.map { arr[it]!! }) }
         }
 
         override fun sortedSetDocValues(field: String): SortedSetDocValues? {
             if (field != "tags") return null
-            return object : SortedSetDocValues() {
-                private var d = -1
-                override fun docID(): Int = d
-                override fun nextDoc(): Int {
-                    d++
-                    while (d < tagSets.size && tagSets[d].isEmpty()) d++
-                    if (d >= tagSets.size) d = NO_MORE_DOCS
-                    return d
-                }
-                override fun advance(target: Int): Int { d = target - 1; return nextDoc() }
-                override fun advanceExact(target: Int): Boolean { d = target; return target in tagSets.indices && tagSets[target].isNotEmpty() }
-                override fun stringValues(): List<String> = tagSets[d]
-                override fun cost(): Long = tagSets.size.toLong()
-            }
+            return tagSets.indices.filter { tagSets[it].isNotEmpty() }.toIntArray().let { docs -> ArraySortedSetDocValues(docs, docs.map { tagSets[it] }) }
         }
     }
 

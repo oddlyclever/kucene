@@ -161,6 +161,7 @@ class ClassificationTest {
                 textFieldName = "body",
             )
             assertEquals(8, cm.numberOfEvaluatedDocs)
+            assertTrue(cm.getAvgClassificationTime() >= 0.0)
             assertTrue(cm.getAccuracy() > 0.5)
             assertTrue(cm.getPrecision("technology") > 0.5)
             assertTrue(cm.getRecall("politics") > 0.5)

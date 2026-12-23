@@ -899,6 +899,17 @@ public class HumanReadableQuery(
     public val wrappedQuery: Query,
     public val description: String,
 ) : Query {
+    /** Scores as the wrapped query; the description only labels it. */
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        searcher.createWeight(wrappedQuery, scoreMode, boost)
+
+    /** The wrapped query, as Lucene's `HumanReadableQuery.rewrite` returns it: the description is dropped. */
+    override fun rewrite(searcher: IndexSearcher): Query = wrappedQuery
+
+    /** Visits the wrapped query, as Lucene's `HumanReadableQuery.visit` does. */
+    override fun visit(visitor: QueryVisitor): Unit = wrappedQuery.visit(visitor)
+
+
     override fun toString(): String = "$description:$wrappedQuery"
 
     override fun equals(other: Any?): Boolean =
@@ -1034,28 +1045,30 @@ public class MemoryAccountingBitsetCollector(
 public class MemoryAccountingBitsetCollectorManager(
     /** Shared tracker bounded by `memoryLimit` bytes. */
     public val tracker: CollectorMemoryTracker,
-) : CollectorManager<MemoryAccountingBitsetCollector, FixedBitSet> {
+) : CollectorManager<MemoryAccountingBitsetCollector, MemoryAccountingBitsetCollectorManager.Result> {
     override fun newCollector(): MemoryAccountingBitsetCollector =
         MemoryAccountingBitsetCollector(tracker)
 
-    override fun reduce(collectors: Collection<MemoryAccountingBitsetCollector>): FixedBitSet {
-        if (collectors.isEmpty()) return FixedBitSet(0)
-        if (collectors.size == 1) return collectors.single().bitSet
-        val maxBit = collectors.maxOf { c ->
-            if (c.highestSetBit < 0) -1 else c.minDocBase + c.highestSetBit
-        }
-        if (maxBit < 0) return FixedBitSet(0)
-        val merged = FixedBitSet(maxBit + 1)
-        for (c in collectors) {
-            if (c.highestSetBit < 0) continue
-            var b = c.bitSet.nextSetBit(0)
-            while (b != -1) {
-                merged.set(c.minDocBase + b)
-                b = c.bitSet.nextSetBit(b + 1)
-            }
-        }
-        return merged
+    /**
+     * Merges the collectors' bits into one set sized to the highest match (at least one bit), charging it to
+     * [tracker], as Lucene's `MemoryAccountingBitsetCollectorManager.reduce` does.
+     */
+    override fun reduce(collectors: Collection<MemoryAccountingBitsetCollector>): Result {
+        var size = 0
+        for (c in collectors) if (c.highestSetBit >= 0) size = maxOf(size, c.minDocBase + c.highestSetBit + 1)
+        val merged = FixedBitSet(maxOf(1, size))
+        tracker.updateBytes(40L + (((merged.numBits + 63) ushr 6).toLong() * 8L))
+        for (c in collectors) if (c.highestSetBit >= 0) FixedBitSet.orRange(c.bitSet, 0, merged, c.minDocBase, c.highestSetBit + 1)
+        return Result(merged, tracker.getBytes())
     }
+
+    /** The merged matches and the tracker's total bytes after merging, like Lucene's `MemoryAccountingBitsetCollectorManager.Result`. */
+    public data class Result(
+        /** Every matching document, by global doc ID. */
+        public val bitSet: FixedBitSet,
+        /** Bytes the tracker had accounted once the merged set was charged. */
+        public val totalBytesUsed: Long,
+    )
 }
 
 /**

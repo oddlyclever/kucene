@@ -4,6 +4,9 @@ package com.oddlyclever.kucene.analysis
  * Character filter that strips HTML tags, comments, processing instructions, CDATA wrappers,
  * `<script>`/`<style>` blocks, and HTML character references while preserving accurate original
  * character offsets, matching Apache Lucene's `HTMLStripCharFilter`.
+ *
+ * Lucene's `java.io.Reader`-based `read(char[], int, int)` streaming API is intentionally omitted
+ * because Kucene operates on [String] values via [filter] (RAD-0002).
  */
 public class HTMLStripCharFilter(
     escapedTags: Set<String>? = null,

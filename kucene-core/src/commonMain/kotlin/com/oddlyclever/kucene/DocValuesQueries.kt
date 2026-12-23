@@ -16,6 +16,10 @@ public class SortedNumericDocValuesSetQuery(
     public val field: String,
     numbers: Collection<Long>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.sortedNumericDocValuesSetLeafDocs(this))
+
+
     /** Creates a query matching any document with a value in [numbers]. */
     public constructor(field: String, vararg numbers: Long) : this(field, numbers.toList())
 
@@ -46,6 +50,10 @@ public class SortedDocValuesSetQuery(
     public val field: String,
     values: Collection<String>,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.sortedDocValuesSetLeafDocs(this))
+
+
     /** Creates a query matching any document with a value in [values]. */
     public constructor(field: String, vararg values: String) : this(field, values.toList())
 
@@ -78,6 +86,10 @@ public class BinaryRangeFieldRangeQuery(
     public val bytesPerDim: Int,
     public val relation: RangeRelation = RangeRelation.Intersects,
 ) : Query {
+    override fun createWeight(searcher: IndexSearcher, scoreMode: ScoreMode, boost: Float): Weight =
+        constantLeafWeight(this, boost, searcher.binaryRangeFieldRangeLeafDocs(this))
+
+
     /** Defensive copy of the packed query range (`2 * dimensions * bytesPerDim` bytes). */
     public val packedRange: ByteArray = packedRange.copyOf()
 
