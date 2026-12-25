@@ -2,8 +2,9 @@
 #
 # Publishes to Maven Central when master is updated, which under gitflow is when a release branch is finished. The version
 # is versionName in gradle/libs.versions.toml, so it must be bumped on the release branch. A push to master that does not
-# carry a new version is skipped, not failed. Nothing is published unless the tests pass, and the GitHub release is
-# created last, so it never announces a version that did not reach Central.
+# carry a new version is skipped, not failed. Nothing is published unless the version has a CHANGELOG.md section and the
+# tests pass. The GitHub release is created last, with that section as its notes, so it never announces a version that
+# did not reach Central.
 
 name: Publish
 
@@ -50,7 +51,8 @@ jobs:
           case "$STATUS" in
             200) echo "::notice::$VERSION is already on Maven Central. Skipping."
                  echo "publish=false" >> "$GITHUB_OUTPUT" ;;
-            404) echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            404) .github/release-notes.sh "$VERSION" > /dev/null
+                 echo "publish=true" >> "$GITHUB_OUTPUT" ;;
             *)   echo "::error::Maven Central answered $STATUS for $URL"; exit 1 ;;
           esac
 
@@ -107,11 +109,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release view "v$VERSION" > /dev/null 2>&1 ||
-            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Kucene $VERSION" --generate-notes
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::notice::The v$VERSION release already exists. Leaving it as it is."
+            exit 0
+          fi
+          .github/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Kucene $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

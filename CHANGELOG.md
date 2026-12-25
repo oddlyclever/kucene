@@ -28,6 +28,7 @@ The first version published to Maven Central.
 - `Lucene10LeafReader.termVectors()` returns the segment's term vectors instead of an empty reader, so highlighters can use them.
 - `NativeIndexWriter` indexes the `KnnFloatVectorField`s and `KnnByteVectorField`s of a document, which it used to drop, and the native reader returns byte vectors as bytes.
 - `QueryParser`, `StandardQueryParser` and the classic parser can be created in a Web Worker and in Node, where they used to throw because the platform reports no locale. They read dates as `en-US` there until `locale` is set.
+- `NOTICE` names the copyright holder as Oddly Clever Inc.
 
 ## [0.1.0] - 2026-12-23
 
