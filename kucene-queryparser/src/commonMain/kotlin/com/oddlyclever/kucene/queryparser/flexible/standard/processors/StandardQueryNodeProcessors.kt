@@ -4,7 +4,7 @@ import com.oddlyclever.kucene.DateTools
 import com.oddlyclever.kucene.lowercaseLikeLucene
 import com.oddlyclever.kucene.queryparser.endOfDay
 import com.oddlyclever.kucene.queryparser.parseShortDate
-import io.github.aughtone.types.locale.Locale
+import com.oddlyclever.kucene.queryparser.defaultLocale
 import kotlinx.datetime.TimeZone
 import com.oddlyclever.kucene.queryparser.PointsType
 import com.oddlyclever.kucene.queryparser.analyzerFoldsCase
@@ -363,7 +363,7 @@ public open class TermRangeQueryNodeProcessor : QueryNodeProcessorImpl() {
             val fieldStr = node.getField()?.toString()
             val fieldConfig = fieldStr?.let { config?.getFieldConfig(it) }
             val dateRes = fieldConfig?.get(ConfigurationKeys.DATE_RESOLUTION)
-            val locale = config?.get(ConfigurationKeys.LOCALE) ?: Locale.current
+            val locale = config?.get(ConfigurationKeys.LOCALE) ?: defaultLocale()
             val timeZone = config?.get(ConfigurationKeys.TIMEZONE) ?: TimeZone.currentSystemDefault()
             val lower = node.getLowerBound() ?: return node
             val upper = node.getUpperBound() ?: return node

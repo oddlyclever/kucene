@@ -48,11 +48,11 @@ Significant design decisions are recorded as ADRs and research as RADs in [docs/
 
 Releases follow gitflow, and maintainers make them. A push to `master` publishes `versionName` from `gradle/libs.versions.toml` to Maven Central, and then creates the GitHub release. A version that is already tagged on another commit or already on Maven Central is skipped.
 
-1. On the release branch, bump `versionName`, the `version` in each module's `SKILL.md`, the README status, and cut the CHANGELOG section.
+1. On the release branch, bump `versionName`, the `version` in each module's `SKILL.md`, the README status and installation example, and cut the CHANGELOG section.
 2. Check the publications with `./gradlew publishToMavenLocal`. This never signs or uploads anything.
 3. Finish the release into `master` and push it with its `v<version>` tag.
 
-A version published to Maven Central can't be changed or removed, so a mistake needs a new version. The workflow reads the repository secrets `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`, `SIGNING_KEY_ID`, `SIGNING_PASSWORD` and `GPG_KEY_CONTENTS`.
+A version published to Maven Central can't be changed or removed, so a mistake needs a new version. The workflow reads these GitHub Actions secrets, set on the repository or shared with it by the organization: `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`, `SIGNING_KEY_ID`, `SIGNING_PASSWORD` and `GPG_KEY_CONTENTS`.
 
 ## Commit messages
 

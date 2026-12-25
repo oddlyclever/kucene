@@ -10,7 +10,7 @@ description: >-
   simple, complex-phrase, surround, XML and the flexible StandardQueryParser.
 license: Apache-2.0
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
   repository: https://github.com/oddlyclever/kucene
 ---
 
@@ -50,7 +50,7 @@ val hits = index.search(query, topN = 10)
 
 **Wildcard, prefix and range terms are not analyzed, only lowercased,** as in Lucene. `Run*` becomes `run*`, but it is not stemmed.
 
-**Date ranges need a date resolution.** Set `dateResolution` (or `setDateResolution(field, resolution)` on `QueryParser`, `dateResolutionMap` on `StandardQueryParser`) and range bounds written as dates in the parser's `locale` short format (`[1/2/2002 TO 2/28/2002]` in `en-US`, `[02.01.2002 TO 28.02.2002]` in `de-DE`) become `DateTools` strings at that resolution, the inclusive upper bound running to the end of its day in `timeZone`, exactly as Lucene does. `locale` defaults to the current one, as in Lucene, so set it explicitly (`localeFor("en-US")!!`, from `io.github.aughtone.types.locale`) when queries come from somewhere other than the device user. Index the field with `DateTools.timeToString` at the same resolution. Without a resolution, bounds stay as typed.
+**Date ranges need a date resolution.** Set `dateResolution` (or `setDateResolution(field, resolution)` on `QueryParser`, `dateResolutionMap` on `StandardQueryParser`) and range bounds written as dates in the parser's `locale` short format (`[1/2/2002 TO 2/28/2002]` in `en-US`, `[02.01.2002 TO 28.02.2002]` in `de-DE`) become `DateTools` strings at that resolution, the inclusive upper bound running to the end of its day in `timeZone`, exactly as Lucene does. `locale` defaults to the current one, as in Lucene, or to `en-US` in a Web Worker or Node, where the platform reports none, so set it explicitly (`localeFor("en-US")!!`, from `io.github.aughtone.types.locale`) when queries come from somewhere other than the device user. Index the field with `DateTools.timeToString` at the same resolution. Without a resolution, bounds stay as typed.
 
 ## What moved, and what it used to be called
 

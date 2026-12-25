@@ -9,11 +9,11 @@
 
 Kucene is a full-text search library for **Kotlin Multiplatform**, modelled on Apache Lucene®. It is split into modules so that a small, dependency-free core can run on mobile, desktop native, the JVM and the browser, and richer features are separate libraries you opt into.
 
-Kucene is compatible with Apache Lucene® indexes: it can read and write Apache Lucene 10.x and 9.12 index files. Behaviour that mirrors Apache Lucene is checked by differential tests that run the same input through Apache Lucene and Kucene and compare the results.
+Kucene is compatible with Apache Lucene® indexes: it reads the indexes of every Apache Lucene 9.x and 10.x release, and writes Lucene 10.6 and 9.12 index files. Behaviour that mirrors Apache Lucene is checked by differential tests that run the same input through Apache Lucene and Kucene and compare the results.
 
 Kucene is an independent, open-source community project. It is not tied to any product, and contributions are welcome.
 
-> **Status: 0.1.0, not yet published.** Nothing is on Maven Central yet, and the API may still change before 1.0.
+> **Status: 0.1.1.** This is the first version on Maven Central. The API may still change before 1.0.
 
 ## Quick start
 
@@ -36,13 +36,13 @@ for (hit in hits.scoreDocs) {
 
 ## Installation
 
-Once the first version is on Maven Central, add the modules you need to `commonMain`:
+Kucene is on Maven Central. Add the modules you need to `commonMain`:
 
 ```kotlin
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("com.oddlyclever.kucene:kucene-core:<version>")
+            implementation("com.oddlyclever.kucene:kucene-core:0.1.1")
         }
     }
 }
@@ -74,7 +74,7 @@ All modules share the group `com.oddlyclever.kucene`. [docs/modules.md](docs/mod
 | `kucene-lucene-api` | Lucene-named aliases (`Term`, `BytesRef`, `SortField.Type`, `IOContext`) to port Lucene code with fewer edits; see `docs/lucene-migration.md`. |
 | `kucene-compat-lucene` | The Lucene file formats shared by Lucene 9 and 10, read and written byte-compatibly, plus alternate codecs. |
 | `kucene-compat-lucene10` | Reading and writing Apache Lucene 10 indexes. |
-| `kucene-compat-lucene9` | Reading and writing Apache Lucene 9.12 indexes. |
+| `kucene-compat-lucene9` | Reading Apache Lucene 9.0 to 9.12 indexes, and writing 9.12 ones without doc values, points or term vectors. |
 | `kucene-native` | A version-independent single-file segment container (`.kseg`). |
 | `kucene-native-v1` | The v1 codec for the native `.kseg` format. |
 

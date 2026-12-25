@@ -408,8 +408,11 @@ public abstract class QueryParserBase(
     public fun getDateResolution(fieldName: String): com.oddlyclever.kucene.DateTools.Resolution? =
         fieldDateResolutions[fieldName] ?: dateResolution
 
-    /** The locale date range bounds are read in, like Lucene's `setLocale`; the current locale by default. */
-    public var locale: io.github.aughtone.types.locale.Locale = io.github.aughtone.types.locale.Locale.current
+    /**
+     * The locale date range bounds are read in, like Lucene's `setLocale`; the current locale by default, or `en-US`
+     * where the platform reports none (a Web Worker or Node).
+     */
+    public var locale: io.github.aughtone.types.locale.Locale = com.oddlyclever.kucene.queryparser.defaultLocale()
 
     /** The time zone inclusive upper date bounds end their day in, like Lucene's `setTimeZone`. */
     public var timeZone: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.currentSystemDefault()

@@ -15,7 +15,7 @@ description: >-
   by factory name.
 license: Apache-2.0
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
   repository: https://github.com/oddlyclever/kucene
 ---
 
