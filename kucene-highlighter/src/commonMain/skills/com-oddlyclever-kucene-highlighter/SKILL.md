@@ -50,4 +50,4 @@ This is the first release. The simple entry point is `com.oddlyclever.kucene.hig
 
 ## What it is not for
 
-It does not search. Run the query with `com.oddlyclever:kucene-core` and highlight only the hits you display.
+It does not search. Run the query with `com.oddlyclever.kucene:kucene-core` and highlight only the hits you display.

@@ -7,8 +7,8 @@ description: >-
   vectors and vector (HNSW) formats shared by Lucene 9 and 10, plus Lucene's
   alternate codecs (SimpleText, BlockTreeOrds, BlockTerms, FST50, Direct and
   Bloom filter postings). The codec layer underneath
-  com.oddlyclever:kucene-compat-lucene10 and
-  com.oddlyclever:kucene-compat-lucene9. Applications that just want to open
+  com.oddlyclever.kucene:kucene-compat-lucene10 and
+  com.oddlyclever.kucene:kucene-compat-lucene9. Applications that just want to open
   or write a Lucene index use those modules, and come here only to implement
   or customize a codec or postings format.
 license: Apache-2.0
@@ -27,20 +27,20 @@ Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no Jav
 
 ## How it is meant to be used
 
-Most code should not use this module directly. To open or write a Lucene 10 index, use `Lucene10IndexReader` and `Lucene10IndexWriter` from `com.oddlyclever:kucene-compat-lucene10`, and for Lucene 9.12 use `com.oddlyclever:kucene-compat-lucene9`.
+Most code should not use this module directly. To open or write a Lucene 10 index, use `Lucene10IndexReader` and `Lucene10IndexWriter` from `com.oddlyclever.kucene:kucene-compat-lucene10`, and for Lucene 9.12 use `com.oddlyclever.kucene:kucene-compat-lucene9`.
 
 Use this module when you write or select a format. It provides `CodecUtil` BE/header/footer verification (`readIndexHeader`, `readFooter`, `verifyAndCopyIndexHeader`, `checkHeaderNoMagic`) with `IndexFormatTooOldException`/`IndexFormatTooNewException` resource/version metadata, `IndexFileNames` parsing/extension helpers (`matchesExtension`, `stripSegmentName`, `stripExtension`, `getExtension`, `parseGeneration`), `SegmentInfo` mutators/codec/attributes, `SegmentCommitInfo` (`hasDeletions`, `hasFieldUpdates`, `getNext*Gen`, `files`, `sizeInBytes`), `SegmentInfos` (`Iterable<SegmentCommitInfo>`, `getCommitLuceneVersion`, `getMinSegmentLuceneVersion`, `getLastGeneration`, `setNextWriteGeneration`, `updateGeneration`), `FieldInfo`/`FieldInfos` (`IndexOptions.subsumes`, aggregate flags), `CompoundDirectory` (`FileEntry`, `checkIntegrity`), segment readers with `checkIntegrity()` / `getMergeInstance()` / `finishMerge()`, `DocValuesConsumer` (`isSingleValued`, `singletonView`, merge helpers), `KnnVectorsReader`/`KnnVectorsWriter` (`search`, `getVectorCount`, `getOffHeapByteSize`, `mergeOffHeapByteSizeMaps`, `DenseOffHeapVectorValues`, `Lucene99`/`Lucene104` vector readers/scorers, and `KnnVectorsWriter.MergedVectorValues` helpers `hasVectorValues`/`mergeFloatVectorValues`/`mergeByteVectorValues`), `PerFieldKnnVectorsFormat.FieldsReader` (`getFieldReader`), plus pure-Kotlin FST (`FstCompiler.Builder`, `Fst.fromFSTReader`, outputs `getSingleton()`, `IntsRefBuilder.copyUTF8Bytes`), `PackedInts` (`Format`, `Encoder`/`Decoder`, `Writer`/`ReaderIterator`, `fastestFormatAndBits`), and `BkdConfig`/`BkdWriter`/`BytesRefBlockPool`/`UnicodeUtil.foldCase` utilities. The alternate postings formats (`BloomFilteringPostingsFormat`, `DirectPostingsFormat`, `FSTPostingsFormat`, `BlockTreeOrdsPostingsFormat`, `BlockTermsReader`/`BlockTermsWriter`, `SimpleTextCodec` including `SimpleTextKnnVectorsReader.search` and `getOffHeapByteSize`) write the same files as their Lucene namesakes, and are tested in both directions against Lucene.
 
 ## Invariants and traps
 
-**Alternate postings formats need the Lucene 10.4 postings registered.** Formats that delegate to the default postings look up `"Lucene104"` by name. `Lucene104PostingsCodec.register()` in `com.oddlyclever:kucene-compat-lucene10` registers it. Without it, opening such a format fails to find the `Lucene104` postings format.
+**Alternate postings formats need the Lucene 10.4 postings registered.** Formats that delegate to the default postings look up `"Lucene104"` by name. `Lucene104PostingsCodec.register()` in `com.oddlyclever.kucene:kucene-compat-lucene10` registers it. Without it, opening such a format fails to find the `Lucene104` postings format.
 
 **Formats are identified by name in the files.** A format's name and version are written into every file header, so a format you implement must not reuse a Lucene name unless it writes Lucene's exact bytes.
 
 ## What moved, and what it used to be called
 
-This is the first release. Packages are `com.oddlyclever.kucene.compat.lucene` and `com.oddlyclever.kucene.compat.lucene.codecs.*`, not `org.apache.lucene.codecs`. The UniformSplit postings formats (`UniformSplitPostingsFormat` and the shared-terms `STUniformSplitPostingsFormat`) live in `com.oddlyclever:kucene-compat-lucene10`, package `com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit`, because they are built on the Lucene 10.4 postings. `lucene-backward-codecs` (formats older than Lucene 9) is not ported in this release.
+This is the first release. Packages are `com.oddlyclever.kucene.compat.lucene` and `com.oddlyclever.kucene.compat.lucene.codecs.*`, not `org.apache.lucene.codecs`. The UniformSplit postings formats (`UniformSplitPostingsFormat` and the shared-terms `STUniformSplitPostingsFormat`) live in `com.oddlyclever.kucene:kucene-compat-lucene10`, package `com.oddlyclever.kucene.compat.lucene.codecs.uniformsplit`, because they are built on the Lucene 10.4 postings. `lucene-backward-codecs` (formats older than Lucene 9) is not ported in this release.
 
 ## What it is not for
 
-It is not a search API. Queries and searching are in `com.oddlyclever:kucene-core`.
+It is not a search API. Queries and searching are in `com.oddlyclever.kucene:kucene-core`.

@@ -8,7 +8,7 @@ description: >-
   boundary rules, Penn Treebank POS tagging, noun/verb phrase chunkers, or
   POS-aware lemmatizers when migrating from Apache Lucene's
   lucene-analysis-opennlp module. For general language stemming, stop words,
-  synonyms, or phonetic analysis, use com.oddlyclever:kucene-analysis.
+  synonyms, or phonetic analysis, use com.oddlyclever.kucene:kucene-analysis.
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -23,7 +23,7 @@ Statistical NLP pipelines in Apache Lucene® pair a binary OpenNLP sentence dete
 
 ## How it is meant to be used
 
-Load your OpenNLP `.bin` models and optional lemma dictionaries into a `ClasspathResourceLoader` (from `com.oddlyclever:kucene-store`) and assemble an `OpenNLPAnalyzer` pipeline:
+Load your OpenNLP `.bin` models and optional lemma dictionaries into a `ClasspathResourceLoader` (from `com.oddlyclever.kucene:kucene-store`) and assemble an `OpenNLPAnalyzer` pipeline:
 
 ```kotlin
 val analyzer = OpenNLPAnalyzer.builder(loader)
@@ -59,4 +59,4 @@ OpenNLP model and predictor classes (`SentenceModel`, `TokenizerModel`, `POSMode
 
 ## What it is not for
 
-It does not bundle OpenNLP `.bin` models or lemma dictionaries, train new statistical models, or run ONNX/neural (`opennlp-dl`) or pre-ZIP plain-text OpenNLP 1.x models. Custom Java class names in `manifest.properties` `factory=` or `generator.featuregen` outside the built-in OpenNLP catalog are refused with `IllegalArgumentException`. General stemming, stop-word lists, synonyms, and phonetic filters live in `com.oddlyclever:kucene-analysis` (`com.oddlyclever.kucene.analysis`).
+It does not bundle OpenNLP `.bin` models or lemma dictionaries, train new statistical models, or run ONNX/neural (`opennlp-dl`) or pre-ZIP plain-text OpenNLP 1.x models. Custom Java class names in `manifest.properties` `factory=` or `generator.featuregen` outside the built-in OpenNLP catalog are refused with `IllegalArgumentException`. General stemming, stop-word lists, synonyms, and phonetic filters live in `com.oddlyclever.kucene:kucene-analysis` (`com.oddlyclever.kucene.analysis`).

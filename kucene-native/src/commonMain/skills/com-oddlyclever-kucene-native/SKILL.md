@@ -7,7 +7,7 @@ description: >-
   vector sections. Use when you want a portable on-device search index file
   that does not depend on any Apache Lucene® version, instead of a directory
   of many Lucene files. The container and codec framework; the actual v1 codec
-  is com.oddlyclever:kucene-native-v1.
+  is com.oddlyclever.kucene:kucene-native-v1.
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -24,7 +24,7 @@ Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no Jav
 
 ## How it is meant to be used
 
-This module is the container (`KsegWriter`, `KsegReader`) and the codec framework (`NativeIndexWriter`, `NativeIndexReader`, `NativeCodecRegistry`, `NativeVectorSectionCodec`). To actually write and read indexes, use the v1 codec's helpers in `com.oddlyclever:kucene-native-v1`, which configure a writer and reader with that codec.
+This module is the container (`KsegWriter`, `KsegReader`) and the codec framework (`NativeIndexWriter`, `NativeIndexReader`, `NativeCodecRegistry`, `NativeVectorSectionCodec`). To actually write and read indexes, use the v1 codec's helpers in `com.oddlyclever.kucene:kucene-native-v1`, which configure a writer and reader with that codec.
 
 ## Invariants and traps
 
@@ -38,4 +38,4 @@ This is the first release, and the `.kseg` format is new. It is not a Lucene for
 
 ## What it is not for
 
-It is not for exchanging indexes with Apache Lucene. Use `com.oddlyclever:kucene-compat-lucene10` for that.
+It is not for exchanging indexes with Apache Lucene. Use `com.oddlyclever.kucene:kucene-compat-lucene10` for that.

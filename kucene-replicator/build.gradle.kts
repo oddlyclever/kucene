@@ -4,10 +4,12 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.multiplatformLibrary)
+    alias(libs.plugins.mavenPublish)
 }
 
 group = libs.versions.group.get()
 version = libs.versions.versionName.get()
+description = "Near-real-time replication of a Lucene-format index from a primary writer to replicas, for Kucene."
 
 kotlin {
     explicitApi()

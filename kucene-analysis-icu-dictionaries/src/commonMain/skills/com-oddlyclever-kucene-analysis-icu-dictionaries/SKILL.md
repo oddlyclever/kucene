@@ -16,7 +16,7 @@ metadata:
 
 ## What it solves
 
-Thai, Lao, Khmer and Burmese write words without spaces, and Chinese and Japanese without spaces between words. Lucene's `ICUTokenizer` splits them with ICU's word dictionaries. This artifact carries those dictionaries, ICU 77's `thaidict`, `laodict`, `khmerdict`, `burmesedict` and `cjdict`, so `com.oddlyclever:kucene-analysis-icu` tokenizes them exactly as Lucene 10.6 does. It is a separate artifact because the data is about 3 MB, 2 MB of it for Chinese and Japanese.
+Thai, Lao, Khmer and Burmese write words without spaces, and Chinese and Japanese without spaces between words. Lucene's `ICUTokenizer` splits them with ICU's word dictionaries. This artifact carries those dictionaries, ICU 77's `thaidict`, `laodict`, `khmerdict`, `burmesedict` and `cjdict`, so `com.oddlyclever.kucene:kucene-analysis-icu` tokenizes them exactly as Lucene 10.6 does. It is a separate artifact because the data is about 3 MB, 2 MB of it for Chinese and Japanese.
 
 ## How it is meant to be used
 

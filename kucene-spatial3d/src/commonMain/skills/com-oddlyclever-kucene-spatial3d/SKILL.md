@@ -25,7 +25,7 @@ Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no Jav
 
 ## How it is meant to be used
 
-Points are packed into 3D coordinates for indexing, and queries are `Query` objects for `com.oddlyclever:kucene-core`'s `IndexSearcher`:
+Points are packed into 3D coordinates for indexing, and queries are `Query` objects for `com.oddlyclever.kucene:kucene-core`'s `IndexSearcher`:
 
 ```kotlin
 val packed: ByteArray = Geo3DPoint.packPoint(PlanetModel.WGS84, 37.7749, -122.4194)   // degrees
@@ -43,7 +43,7 @@ val inPolygon: Query = Geo3DPoint.newPolygonQuery("location", PlanetModel.WGS84,
 
 ## What moved, and what it used to be called
 
-This is the first release. Packages are `com.oddlyclever.kucene.spatial3d` and `com.oddlyclever.kucene.spatial3d.geom`, not `org.apache.lucene.spatial3d`. `Geo3DDocValuesField` supports both stateful instances (`setLocationValue`, `toDocValuesField`) and static factories/distance sorts, and `SerializableObject` provides `writeClass`, `writeHomogeneousArray`, `readHomogeneousArray`, and `readHeterogeneousArray` alongside `writeObject`/`readObject`. Flat-earth latitude/longitude points (`LatLonPoint`-style queries) are in `com.oddlyclever:kucene-core`.
+This is the first release. Packages are `com.oddlyclever.kucene.spatial3d` and `com.oddlyclever.kucene.spatial3d.geom`, not `org.apache.lucene.spatial3d`. `Geo3DDocValuesField` supports both stateful instances (`setLocationValue`, `toDocValuesField`) and static factories/distance sorts, and `SerializableObject` provides `writeClass`, `writeHomogeneousArray`, `readHomogeneousArray`, and `readHeterogeneousArray` alongside `writeObject`/`readObject`. Flat-earth latitude/longitude points (`LatLonPoint`-style queries) are in `com.oddlyclever.kucene:kucene-core`.
 
 ## What it is not for
 

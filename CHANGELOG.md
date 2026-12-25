@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Maven Central publishing for every module, run by a GitHub Actions workflow when a new version reaches `master`. Native, JS and Wasm klibs are published as one Kotlin Archive per module, which needs Kotlin 2.5 or later to consume (ADR-0018).
+
+### Changed
+
+- **Breaking:** the Maven group is `com.oddlyclever.kucene` instead of `com.oddlyclever`. Artifact and package names are unchanged.
+
 ## [0.1.0] - 2026-12-23
 
 The first release. Changed and Fixed entries describe changes made while the library was developed, before any release; everything here is new to users of 0.1.0.

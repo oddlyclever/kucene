@@ -9,7 +9,7 @@ description: >-
   primitive collections or finite-state automata (regular expressions,
   Levenshtein automata) without pulling in a search engine. The
   dependency-free base the other Kucene modules build on; most applications
-  use com.oddlyclever:kucene-core instead and only pick a Directory from here.
+  use com.oddlyclever.kucene:kucene-core instead and only pick a Directory from here.
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -26,7 +26,7 @@ Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no Jav
 
 ## How it is meant to be used
 
-Pick a `Directory` and hand it to an index reader or writer, such as `Lucene10IndexWriter` in `com.oddlyclever:kucene-compat-lucene10`:
+Pick a `Directory` and hand it to an index reader or writer, such as `Lucene10IndexWriter` in `com.oddlyclever.kucene:kucene-compat-lucene10`:
 
 ```kotlin
 val onDisk: Directory = openFileSystemDirectory("/path/to/index")   // JVM, Android, native targets
@@ -49,4 +49,4 @@ This is the first release. The package is `com.oddlyclever.kucene.store`, not `o
 
 ## What it is not for
 
-It does not search or analyze text. Queries, scoring and documents are in `com.oddlyclever:kucene-core`.
+It does not search or analyze text. Queries, scoring and documents are in `com.oddlyclever.kucene:kucene-core`.

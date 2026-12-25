@@ -47,12 +47,12 @@ filtered.correctOffset(5)      // offset 5 in filtered.text, mapped back into te
 Normalizer2.NFC.normalize("Å")                     // "Å"
 Normalizer2.getInstance("nfkc_cf", Normalizer2.Mode.Compose).normalize("ＡＢＣ") // "abc"
 
-// Collation keys, with com.oddlyclever:kucene-analysis-icu-collation installed
+// Collation keys, with com.oddlyclever.kucene:kucene-analysis-icu-collation installed
 ICUCollationRootData.install()
 val collator = Collator.getInstance("sv").also { it.setStrength(Collator.SECONDARY) }
 val sortField = ICUCollationDocValuesField("name_sort", collator)   // Lucene's ICUCollationDocValuesField bytes
 
-// Transliteration (`icuTransform`), with com.oddlyclever:kucene-analysis-icu-translit installed for built-in rules
+// Transliteration (`icuTransform`), with com.oddlyclever.kucene:kucene-analysis-icu-translit installed for built-in rules
 ICUTransliterationRules.install()
 val latin = ICUTransformFilterFactory(mapOf("id" to "Any-Latin; NFD; [:Nonspacing Mark:] Remove")).create().filter(tokens)
 val custom = ICUTransformFilter(Transliterator.createFromRules("Custom", "a > b; c { d > e;"))
@@ -64,13 +64,13 @@ val custom = ICUTransformFilter(Transliterator.createFromRules("Custom", "a > b;
 
 **`filter` patterns support literal sets and UCD 16.0.0 property expressions.** `[abc]`, ranges, `^`, nested sets with `&` and `-`, `\u`/`\x{}` escapes, and property expressions (`[:Latin:]`, `[:Nonspacing Mark:]`, `[:^Prop=Value:]`, `\p{L}`, `\P{...}`) all work. `{string}` elements in standalone filter patterns throw `IllegalArgumentException`.
 
-**Thai, Lao, Khmer, Burmese, Chinese and Japanese need the dictionaries.** Add `com.oddlyclever:kucene-analysis-icu-dictionaries` and call `ICUWordDictionaries.install()` once; without them `ICUTokenizer` refuses those scripts with `UnsupportedOperationException` rather than splitting them differently from Lucene.
+**Thai, Lao, Khmer, Burmese, Chinese and Japanese need the dictionaries.** Add `com.oddlyclever.kucene:kucene-analysis-icu-dictionaries` and call `ICUWordDictionaries.install()` once; without them `ICUTokenizer` refuses those scripts with `UnsupportedOperationException` rather than splitting them differently from Lucene.
 
-**Collation needs its data.** Add `com.oddlyclever:kucene-analysis-icu-collation` and call `ICUCollationRootData.install()` once; without it `Collator.getInstance` throws `UnsupportedOperationException`. Keys are byte-identical to ICU4J 77.1. `ICUCollationKeyAnalyzer` indexes the key as lowercase hex, because Kucene's terms are text; hex sorts in the same order as the bytes.
+**Collation needs its data.** Add `com.oddlyclever.kucene:kucene-analysis-icu-collation` and call `ICUCollationRootData.install()` once; without it `Collator.getInstance` throws `UnsupportedOperationException`. Keys are byte-identical to ICU4J 77.1. `ICUCollationKeyAnalyzer` indexes the key as lowercase hex, because Kucene's terms are text; hex sorts in the same order as the bytes.
 
-**Custom `.rbbi` `rulefiles` compile in pure Kotlin.** Pass `rulefiles` (`"Latn:path.rbbi,..."`) to `ICUTokenizerFactory` and call `inform(loader)` (or call `RuleBasedBreakIterator.fromRules(rules)` directly); `\N{...}` Unicode name escapes inside `.rbbi` sets require `ICUTransliterationRules.install()` from `com.oddlyclever:kucene-analysis-icu-translit`.
+**Custom `.rbbi` `rulefiles` compile in pure Kotlin.** Pass `rulefiles` (`"Latn:path.rbbi,..."`) to `ICUTokenizerFactory` and call `inform(loader)` (or call `RuleBasedBreakIterator.fromRules(rules)` directly); `\N{...}` Unicode name escapes inside `.rbbi` sets require `ICUTransliterationRules.install()` from `com.oddlyclever.kucene:kucene-analysis-icu-translit`.
 
-**Built-in transliteration rules and Unicode names need `kucene-analysis-icu-translit`.** Algorithmic transforms (`Null`, `Remove`, `NFC`/`NFD`/`NFKC`/`NFKD`/`FCD`/`FCC`, `Lower`/`Upper`/`Title`/`CaseFold`, `Any-Hex*`/`Hex-Any*`, `Any-BreakInternal`) and custom rules (`Transliterator.createFromRules`) work with `kucene-analysis-icu` alone. Built-in rule IDs (`Traditional-Simplified`, `Latin-ASCII`, `Han-Latin`, `Any-Latin`, etc.), `Any-Name`/`Name-Any`, and `[:Name=...:]` / `\N{...}` require `com.oddlyclever:kucene-analysis-icu-translit` with `ICUTransliterationRules.install()` called once; without it they throw `UnsupportedOperationException`.
+**Built-in transliteration rules and Unicode names need `kucene-analysis-icu-translit`.** Algorithmic transforms (`Null`, `Remove`, `NFC`/`NFD`/`NFKC`/`NFKD`/`FCD`/`FCC`, `Lower`/`Upper`/`Title`/`CaseFold`, `Any-Hex*`/`Hex-Any*`, `Any-BreakInternal`) and custom rules (`Transliterator.createFromRules`) work with `kucene-analysis-icu` alone. Built-in rule IDs (`Traditional-Simplified`, `Latin-ASCII`, `Han-Latin`, `Any-Latin`, etc.), `Any-Name`/`Name-Any`, and `[:Name=...:]` / `\N{...}` require `com.oddlyclever.kucene:kucene-analysis-icu-translit` with `ICUTransliterationRules.install()` called once; without it they throw `UnsupportedOperationException`.
 
 **Folding is not stemming.** `icuFolding` lowercases and strips accents; it does not reduce words to stems. Add a stemmer after it.
 

@@ -1,11 +1,12 @@
 [versions]
-group = "com.oddlyclever"
+group = "com.oddlyclever.kucene"
 versionName = "0.1.0"
 namespace = "com.oddlyclever"
 
 javaVersion = "21"
 kotlin = "2.5.0"
 agp = "9.5.3"
+mavenPublish = "0.37.0"
 
 android-compileSdk = "37"
 android-compileSdkMinor = "2"
@@ -58,3 +59,4 @@ lucene9-backward-codecs = { module = "org.apache.lucene:lucene-backward-codecs",
 [plugins]
 kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 multiplatformLibrary = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
+mavenPublish = { id = "com.vanniktech.maven.publish", version.ref = "mavenPublish" }

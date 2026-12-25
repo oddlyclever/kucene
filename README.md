@@ -11,7 +11,9 @@ Kucene is a full-text search library for **Kotlin Multiplatform**, modelled on A
 
 Kucene is compatible with Apache Lucene® indexes: it can read and write Apache Lucene 10.x and 9.12 index files. Behaviour that mirrors Apache Lucene is checked by differential tests that run the same input through Apache Lucene and Kucene and compare the results.
 
-> **Status: 0.1.0, not yet published.** This is the first release; nothing is on Maven Central yet, and the API may still change before 1.0.
+Kucene is an independent, open-source community project. It is not tied to any product, and contributions are welcome.
+
+> **Status: 0.1.0, not yet published.** Nothing is on Maven Central yet, and the API may still change before 1.0.
 
 ## Quick start
 
@@ -32,9 +34,25 @@ for (hit in hits.scoreDocs) {
 }
 ```
 
+## Installation
+
+Once the first version is on Maven Central, add the modules you need to `commonMain`:
+
+```kotlin
+kotlin {
+    sourceSets {
+        commonMain.dependencies {
+            implementation("com.oddlyclever.kucene:kucene-core:<version>")
+        }
+    }
+}
+```
+
+Native, JavaScript and WebAssembly consumers need Kotlin 2.5 or later, because Kucene is published as a Kotlin Archive (ADR-0018).
+
 ## Modules
 
-All modules share the group `com.oddlyclever`. [docs/modules.md](docs/modules.md) lists what each one contains in detail.
+All modules share the group `com.oddlyclever.kucene`. [docs/modules.md](docs/modules.md) lists what each one contains in detail.
 
 | Module | What it is for |
 | --- | --- |
