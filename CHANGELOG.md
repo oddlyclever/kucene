@@ -4,14 +4,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-25
+
+The first version published to Maven Central.
+
 ### Added
 
 - Maven Central publishing for every module, run by a GitHub Actions workflow when a new version reaches `master`. Native, JS and Wasm klibs are published as one Kotlin Archive per module, which needs Kotlin 2.5 or later to consume (ADR-0018).
+- The JVM and sources jars carry `LICENSE`, `LICENSE-THIRD-PARTY` and `NOTICE`, and each module's sources jars carry its agent skill.
 - The native v1 format stores points and doc values, in Lucene's encoding, so native indexes can be sorted and searched by number, range and location. `NativeIndexWriter` used to leave those fields out without an error. Native indexes written before still open (ADR-0019).
 
 ### Changed
 
-- **Breaking:** the Maven group is `com.oddlyclever.kucene` instead of `com.oddlyclever`. Artifact and package names are unchanged.
+- **Breaking:** the Maven group is `com.oddlyclever.kucene` instead of `com.oddlyclever`. Artifact and package names are unchanged. The agent skills are renamed to match, to `com-oddlyclever-kucene-kucene-<module>`, with their content brought up to date.
 - `Lucene9SegmentCodec` refuses to write a field that declares doc values or term vectors, which it does not write. It used to declare them in the segment without writing the files, and Lucene cannot open such a segment.
 - **Breaking:** `NativeSegmentCodec.writeNativeSegment` takes the segment's points and doc values as a `NativeSegmentValues`.
 - `NativeIndexWriter` refuses a document with a field the index cannot hold: two values for a single-valued doc-values field, or a doc-values type, point shape or vector shape that differs from what the index has for that field.
@@ -22,6 +27,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `Lucene9IndexReader` reads doc values (committed updates included), points, term vectors, byte vectors and the vector formats of Lucene 9.0 to 9.8, and scores quantized vectors as Lucene does. Sorting, range queries and the rest used to run as if the index had none.
 - `Lucene10LeafReader.termVectors()` returns the segment's term vectors instead of an empty reader, so highlighters can use them.
 - `NativeIndexWriter` indexes the `KnnFloatVectorField`s and `KnnByteVectorField`s of a document, which it used to drop, and the native reader returns byte vectors as bytes.
+- `QueryParser`, `StandardQueryParser` and the classic parser can be created in a Web Worker and in Node, where they used to throw because the platform reports no locale. They read dates as `en-US` there until `locale` is set.
 
 ## [0.1.0] - 2026-12-23
 
@@ -349,5 +355,6 @@ The first release. Changed and Fixed entries describe changes made while the lib
 - A UAX#29 standard tokenizer, `DecimalDigitFilter`, `IndicNormalizationFilter`, `FrenchAnalyzer`, `GermanAnalyzer`, `SpanishAnalyzer`, `ItalianAnalyzer`, `PortugueseAnalyzer`, `DutchAnalyzer`, `RussianAnalyzer`, `CJKAnalyzer` (with `CJKWidthFilter` and `CJKBigramFilter`), `SwedishAnalyzer`, `NorwegianAnalyzer`, `DanishAnalyzer`, `FinnishAnalyzer`, `HungarianAnalyzer`, `CzechAnalyzer`, `GreekAnalyzer`, `ArabicAnalyzer`, `CatalanAnalyzer`, `IrishAnalyzer`, `RomanianAnalyzer`, `BulgarianAnalyzer`, `LatvianAnalyzer`, `IndonesianAnalyzer`, `PersianAnalyzer`, and `HindiAnalyzer` in kucene-analysis.
 - `ImpactsEnum` and `.doc` level-0 block impact decoding in kucene-store and kucene-compat-lucene10, plus Block-Max WAND top-k dynamic pruning in `IndexSearcher`.
 
-[Unreleased]: https://github.com/oddlyclever/kucene/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/oddlyclever/kucene/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/oddlyclever/kucene/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/oddlyclever/kucene/releases/tag/v0.1.0

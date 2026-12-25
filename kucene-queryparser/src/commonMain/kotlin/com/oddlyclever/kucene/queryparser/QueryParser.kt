@@ -101,9 +101,9 @@ public open class QueryParser internal constructor(
 
     /**
      * The locale whose short date format range bounds are read in, like Lucene's `setLocale`; the current locale by
-     * default, as in Lucene.
+     * default, as in Lucene, or `en-US` where the platform reports none (a Web Worker or Node).
      */
-    public var locale: Locale = Locale.current
+    public var locale: Locale = defaultLocale()
 
     /**
      * The time zone an inclusive upper date bound runs to the end of its day in, like Lucene's `setTimeZone`; the

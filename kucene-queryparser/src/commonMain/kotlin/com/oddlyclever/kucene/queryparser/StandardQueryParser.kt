@@ -110,8 +110,11 @@ public open class StandardQueryParser(
     /** Per-field date resolutions, overriding [dateResolution], like Lucene's `setDateResolutionMap`. */
     public var dateResolutionMap: Map<String, DateTools.Resolution> = emptyMap()
 
-    /** The locale whose short date format range bounds are read in, like Lucene's `setLocale`; the current locale by default. */
-    public var locale: Locale = Locale.current
+    /**
+     * The locale whose short date format range bounds are read in, like Lucene's `setLocale`; the current locale by
+     * default, or `en-US` where the platform reports none (a Web Worker or Node).
+     */
+    public var locale: Locale = defaultLocale()
 
     /**
      * The time zone an inclusive upper date bound runs to the end of its day in, like Lucene's `setTimeZone`; the

@@ -170,7 +170,7 @@ public open class StandardQueryConfigHandler : QueryConfigHandler() {
         /** Fuzzy query settings ([FuzzyConfig]). */
         public val FUZZY_CONFIG: ConfigurationKey<FuzzyConfig> = ConfigurationKey.newInstance()
 
-        /** Locale whose short date format range bounds are read in ([Locale]); the current locale when unset. */
+        /** Locale whose short date format range bounds are read in ([Locale]); the current locale when unset, or `en-US` where the platform reports none. */
         public val LOCALE: ConfigurationKey<Locale> = ConfigurationKey.newInstance()
 
         /** Time zone inclusive upper date bounds end their day in ([TimeZone]); the system zone when unset. */
