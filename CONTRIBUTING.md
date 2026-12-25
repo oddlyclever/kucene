@@ -46,7 +46,7 @@ Significant design decisions are recorded as ADRs and research as RADs in [docs/
 
 ## Releasing
 
-Releases follow gitflow, and maintainers make them. A push to `master` publishes `versionName` from `gradle/libs.versions.toml` to Maven Central, and then creates the GitHub release. A version that is already tagged on another commit or already on Maven Central is skipped.
+Releases follow gitflow, and maintainers make them. A push to `master` publishes `versionName` from `gradle/libs.versions.toml` to Maven Central, and then creates the GitHub release with the version's CHANGELOG section as its notes. It stops before publishing if that section is missing. A version that is already tagged on another commit or already on Maven Central is skipped.
 
 1. On the release branch, bump `versionName`, the `version` in each module's `SKILL.md`, the README status and installation example, and cut the CHANGELOG section.
 2. Check the publications with `./gradlew publishToMavenLocal`. This never signs or uploads anything.
