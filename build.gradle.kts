@@ -8,6 +8,12 @@ plugins {
 
 // Publishing to Maven Central, shared by every module. Each module sets its own `description`.
 subprojects {
+    // The licences of the work Kucene is derived from ask for their notices to travel with it.
+    val notices = rootProject.files("LICENSE", "LICENSE-THIRD-PARTY", "NOTICE")
+    tasks.withType<org.gradle.jvm.tasks.Jar>().matching { it.name == "jvmJar" || it.name.endsWith("ourcesJar") }.configureEach {
+        from(notices) { into("META-INF") }
+    }
+
     pluginManager.withPlugin("com.vanniktech.maven.publish") {
         extensions.configure<MavenPublishBaseExtension> {
             // Central is a target, and artifacts are signed, only when the project's signing key is passed in, as the

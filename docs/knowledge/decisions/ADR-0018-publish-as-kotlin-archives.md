@@ -26,4 +26,5 @@ Maven Central also limits what an organization may publish in a month, by file c
 
 - Publishing Kotlin Archives is experimental in Kotlin 2.5, so the format or its settings may change. Removing one line in `gradle.properties` returns to the classic layout for later versions.
 - Native, JS and Wasm consumers need Kotlin 2.5 or later.
+- One release is still large: a local publish of 0.1.0 measured 336 files and 87 MB, or about 1,340 files once signatures and checksums are added. Sonatype's published 90th percentile, where its free monthly limits begin, is 1,167 files and 78 MB. A month over the limit starts a grace period rather than a block, and a community project can ask Sonatype for a higher limit.
 - The javadoc jars are empty placeholders, which Maven Central accepts. The sources jars carry the KDoc.
