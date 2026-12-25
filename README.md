@@ -1,5 +1,8 @@
 <h1 align="center">
-  <img src="docs/images/kucene-logo.png" alt="Kucene" width="320">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/kucene-logo-dark.png">
+    <img src="docs/images/kucene-logo.png" alt="Kucene" width="300">
+  </picture>
 </h1>
 
 <p align="center"><strong>Full-text search and indexing for Kotlin Multiplatform</strong><br>JVM · Android · iOS · macOS · Linux · Windows · JavaScript · WebAssembly</p>
