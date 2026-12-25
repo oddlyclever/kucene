@@ -14,6 +14,16 @@ subprojects {
         from(notices) { into("META-INF") }
     }
 
+    // Each module's agent skill travels in its sources jars, so whoever resolves a version gets the guidance for it.
+    tasks.withType<Zip>()
+        .matching { it.name == "sourcesJar" || it.name.endsWith("SourcesJar") }
+        .configureEach {
+            from("src/commonMain/skills") {
+                include("*/SKILL.md", "*/references/**", "*/assets/**")
+                into("commonMain/skills")
+            }
+        }
+
     pluginManager.withPlugin("com.vanniktech.maven.publish") {
         extensions.configure<MavenPublishBaseExtension> {
             // Central is a target, and artifacts are signed, only when the project's signing key is passed in, as the

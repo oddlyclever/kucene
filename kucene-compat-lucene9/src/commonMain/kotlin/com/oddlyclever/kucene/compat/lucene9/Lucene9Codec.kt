@@ -2,6 +2,7 @@ package com.oddlyclever.kucene.compat.lucene9
 
 import com.oddlyclever.kucene.compat.lucene.CodecUtil
 import com.oddlyclever.kucene.compat.lucene.CompoundDirectory
+import com.oddlyclever.kucene.compat.lucene.DocValuesField
 import com.oddlyclever.kucene.compat.lucene.DocValuesSkipIndexType
 import com.oddlyclever.kucene.compat.lucene.DocValuesType as ApacheDocValuesType
 import com.oddlyclever.kucene.compat.lucene.FieldInfo as ApacheFieldInfo
@@ -12,27 +13,40 @@ import com.oddlyclever.kucene.compat.lucene.HnswGraphData
 import com.oddlyclever.kucene.compat.lucene.IndexFileNames
 import com.oddlyclever.kucene.compat.lucene.IndexOptions as ApacheIndexOptions
 import com.oddlyclever.kucene.compat.lucene.Lucene90CompoundFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene90DocValuesFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene90LiveDocsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene90NormsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene90PointsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene90StoredFieldsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene90TermVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene94FieldInfosFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene99FlatVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene99HnswVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene99SegmentInfoFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene9xHnswVectorsFormats
 import com.oddlyclever.kucene.compat.lucene.LuceneVersion
+import com.oddlyclever.kucene.compat.lucene.Lucene99QuantizedFieldVectors
+import com.oddlyclever.kucene.compat.lucene.Lucene99ScalarQuantizedVectorsFormat as SharedScalarQuantizedVectorsFormat
+import com.oddlyclever.kucene.compat.lucene.PointsSource
 import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
 import com.oddlyclever.kucene.compat.lucene.SegmentInfo as ApacheSegmentInfo
 import com.oddlyclever.kucene.compat.lucene.SegmentInfoReader
-import com.oddlyclever.kucene.store.Float16
 import com.oddlyclever.kucene.compat.lucene.SegmentInfos
+import com.oddlyclever.kucene.compat.lucene.SegmentValueReaders
 import com.oddlyclever.kucene.compat.lucene.StoredFieldValue
 import com.oddlyclever.kucene.compat.lucene.StoredFieldsReader
 import com.oddlyclever.kucene.compat.lucene.StoredValue as ApacheStoredValue
+import com.oddlyclever.kucene.compat.lucene.TermVectorsReader
 import com.oddlyclever.kucene.compat.lucene.VectorEncoding as ApacheVectorEncoding
 import com.oddlyclever.kucene.compat.lucene.VectorSimilarityFunction as ApacheVectorSimilarity
 import com.oddlyclever.kucene.store.CorruptIndexException
 import com.oddlyclever.kucene.store.Directory
+import com.oddlyclever.kucene.store.Float16
+import com.oddlyclever.kucene.store.index.BinaryDocValues
 import com.oddlyclever.kucene.store.index.Bits
+import com.oddlyclever.kucene.store.index.ByteVectorValues
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.DocValuesSkipper
 import com.oddlyclever.kucene.store.index.DocValuesType as StoreDocValuesType
 import com.oddlyclever.kucene.store.index.FieldInfo as StoreFieldInfo
 import com.oddlyclever.kucene.store.index.FieldInfos as StoreFieldInfos
@@ -42,13 +56,18 @@ import com.oddlyclever.kucene.store.index.IndexReader
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.LeafReaderContext
 import com.oddlyclever.kucene.store.index.NumericDocValues
+import com.oddlyclever.kucene.store.index.PointValues
 import com.oddlyclever.kucene.store.index.SegmentCodec
 import com.oddlyclever.kucene.store.index.SegmentInfo as StoreSegmentInfo
 import com.oddlyclever.kucene.store.index.SegmentWriteData
+import com.oddlyclever.kucene.store.index.SortedDocValues
+import com.oddlyclever.kucene.store.index.SortedNumericDocValues
+import com.oddlyclever.kucene.store.index.SortedSetDocValues
 import com.oddlyclever.kucene.store.index.StoredDocument
 import com.oddlyclever.kucene.store.index.StoredFieldEntry
 import com.oddlyclever.kucene.store.index.StoredFields
 import com.oddlyclever.kucene.store.index.StoredValue as StoreStoredValue
+import com.oddlyclever.kucene.store.index.TermVectors
 import com.oddlyclever.kucene.store.index.Terms
 import com.oddlyclever.kucene.store.index.VectorEncoding as StoreVectorEncoding
 import com.oddlyclever.kucene.store.index.VectorSimilarityKind
@@ -71,7 +90,16 @@ public class Lucene9SegmentCodec(
 ) : SegmentCodec {
     override val name: String = CODEC_NAME
 
+    /**
+     * Writes [data] as one Lucene 9.12 segment. [SegmentWriteData] carries no doc values or term vectors, so a field
+     * that declares either is refused: its segment would name files that do not exist, which Lucene cannot open.
+     */
     override fun writeSegment(directory: Directory, data: SegmentWriteData): StoreSegmentInfo {
+        for (fi in data.fieldInfos.infos) {
+            require(fi.docValuesType == StoreDocValuesType.NONE && !fi.storeTermVector) {
+                "field '${fi.name}' declares doc values or term vectors, which the Lucene 9 writer does not write"
+            }
+        }
         val segName = data.segmentInfo.name
         val segId = data.segmentInfo.id
         val maxDoc = data.segmentInfo.maxDoc
@@ -282,7 +310,7 @@ public class Lucene9SegmentCodec(
     override fun openReader(directory: Directory, segmentInfo: StoreSegmentInfo, liveDocs: Bits?): LeafReader {
         val si = segmentInfoReader.read(directory, segmentInfo.codecName, segmentInfo.name, segmentInfo.id)
             .copy(codecName = segmentInfo.codecName)
-        return Lucene9LeafReader.open(directory, si, delCount = 0, liveDocs = liveDocs)
+        return Lucene9LeafReader.open(directory, si, delCount = 0, liveDocs = liveDocs, fieldInfosGen = -1L)
     }
 
     private fun buildConnectedLevel0Graph(
@@ -397,7 +425,8 @@ internal object KnnFormatNames {
 public object Lucene9IndexReader {
     /**
      * Opens the latest committed `segments_N` in [directory], loading all leaves, live-docs deletion
-     * bitsets, terms dictionaries, norms, stored fields, and vectors.
+     * bitsets, terms dictionaries, norms, stored fields, doc values (committed doc-values updates
+     * included), points, term vectors, and vectors.
      */
     public fun open(directory: Directory): IndexReader {
         val infos = SegmentInfos.readLatestCommit(
@@ -418,7 +447,7 @@ public object Lucene9IndexReader {
                 } else {
                     null
                 }
-                val leaf = Lucene9LeafReader.open(directory, commitInfo.info, commitInfo.delCount, liveDocs)
+                val leaf = Lucene9LeafReader.open(directory, commitInfo.info, commitInfo.delCount, liveDocs, commitInfo.fieldInfosGen)
                 leaves += LeafReaderContext(leaf, ord, docBase)
                 docBase += leaf.maxDoc
             }
@@ -477,6 +506,8 @@ public object Lucene9IndexWriter {
 
 /**
  * Read-only [LeafReader] over a single Lucene 9.0–9.12 segment (compound or standalone).
+ *
+ * It has no [vectorGraph], so kNN search over it compares every vector: exact, but slower than Lucene's graph search.
  */
 public class Lucene9LeafReader private constructor(
     override val maxDoc: Int,
@@ -489,8 +520,16 @@ public class Lucene9LeafReader private constructor(
     private val normsByField: Map<String, FieldNorms>,
     private val storedFieldsReader: StoredFieldsReader,
     private val vectorsByField: Map<String, FloatVectorValues>,
+    private val byteVectorsByField: Map<String, ByteVectorValues>,
     private val quantizedByField: Map<String, QuantizedFieldVectors>,
+    /** Reads the quantized vectors, by field number, in the form that scores them as Lucene does. */
+    private val readQuantizedScorers: (suffix: String) -> Map<Int, Lucene99QuantizedFieldVectors>,
+    docValues: Map<Int, DocValuesField>,
+    private val points: PointsSource?,
+    private val termVectorsReader: TermVectorsReader?,
 ) : LeafReader() {
+    private val values = SegmentValueReaders(apacheFieldInfos, docValues, points, termVectorsReader)
+    private val quantizedScorers = HashMap<String, Map<Int, Lucene99QuantizedFieldVectors>>()
 
     override fun terms(field: String): Terms? {
         val fi = apacheFieldInfos[field] ?: return null
@@ -518,7 +557,48 @@ public class Lucene9LeafReader private constructor(
         }
     }
 
+    override fun numericDocValues(field: String): NumericDocValues? = values.numericDocValues(field)
+
+    override fun binaryDocValues(field: String): BinaryDocValues? = values.binaryDocValues(field)
+
+    override fun sortedDocValues(field: String): SortedDocValues? = values.sortedDocValues(field)
+
+    override fun sortedSetDocValues(field: String): SortedSetDocValues? = values.sortedSetDocValues(field)
+
+    override fun sortedNumericDocValues(field: String): SortedNumericDocValues? = values.sortedNumericDocValues(field)
+
+    override fun singleValuedNumericDocValues(field: String): NumericDocValues? = values.singleValuedNumericDocValues(field)
+
+    override fun docValuesSkipper(field: String): DocValuesSkipper? = values.docValuesSkipper(field)
+
+    override fun pointValues(field: String): PointValues? = values.pointValues(field)
+
+    override fun longPointRange(field: String, minValue: Long, maxValue: Long): DocIdSetIterator? =
+        values.longPointRange(field, minValue, maxValue)
+
+    override fun doublePointRange(field: String, minValue: Double, maxValue: Double): DocIdSetIterator? =
+        values.doublePointRange(field, minValue, maxValue)
+
+    override fun latLonPoints(field: String, boxes: List<IntArray>, accept: (lat: Int, lon: Int) -> Boolean): DocIdSetIterator? =
+        values.latLonPoints(field, boxes, accept)
+
+    override fun visitPoints(field: String, visit: (docId: Int, packedValue: ByteArray) -> Unit): Boolean =
+        values.visitPoints(field, visit)
+
+    override fun termVectors(): TermVectors = values.termVectors()
+
+    /** Returns [field]'s vectors as floats; the components of a byte vector field are converted one by one. */
     override fun floatVectorValues(field: String): FloatVectorValues? = vectorsByField[field]
+
+    override fun byteVectorValues(field: String): ByteVectorValues? = byteVectorsByField[field]
+
+    override fun floatVectorScorer(field: String, target: FloatArray): ((Int) -> Float)? {
+        if (field !in quantizedByField) return null
+        val info = apacheFieldInfos[field] ?: return null
+        val suffix = "${KnnFormatNames.LUCENE99_HNSW_SCALAR_QUANTIZED}_${info.attributes[Lucene9SegmentCodec.PER_FIELD_VECTORS_SUFFIX_KEY]}"
+        val vectors = quantizedScorers.getOrPut(suffix) { readQuantizedScorers(suffix) }[info.number]
+        return vectors?.takeIf { it.hasQuantizer }?.scorer(target)
+    }
 
     /**
      * Returns scalar-quantized vector data (`.vemq`/`.veq`) for [field] when present, or `null`.
@@ -530,6 +610,8 @@ public class Lucene9LeafReader private constructor(
         val resources = buildList<AutoCloseable> {
             add(storedFieldsReader)
             addAll(blockTreeReaders.values.distinct())
+            points?.let(::add)
+            termVectorsReader?.let(::add)
             compoundDir?.let(::add)
         }
         for (res in resources) {
@@ -548,15 +630,21 @@ public class Lucene9LeafReader private constructor(
             segment: ApacheSegmentInfo,
             delCount: Int,
             liveDocs: Bits?,
+            fieldInfosGen: Long,
         ): Lucene9LeafReader {
             val compound = if (segment.isCompoundFile) Lucene90CompoundFormat.open(directory, segment) else null
             val segDir: Directory = compound ?: directory
             var storedReader: StoredFieldsReader? = null
+            var points: PointsSource? = null
+            var termVectors: TermVectorsReader? = null
             val blockTreeBySuffix = LinkedHashMap<String, Lucene90BlockTreeTermsReader>()
             try {
+                // A doc-values update leaves newer field infos beside the segment, outside any compound file.
+                val infosDir = if (fieldInfosGen == -1L) segDir else directory
+                val infosSuffix = if (fieldInfosGen == -1L) "" else fieldInfosGen.toString(36)
                 val apacheFieldInfos = when (segment.codecName) {
-                    "Lucene90", "Lucene91", "Lucene92" -> Lucene90FieldInfosFormat.read(segDir, segment)
-                    else -> Lucene94FieldInfosFormat.read(segDir, segment)
+                    "Lucene90", "Lucene91", "Lucene92" -> Lucene90FieldInfosFormat.read(infosDir, segment, infosSuffix)
+                    else -> Lucene94FieldInfosFormat.read(infosDir, segment, infosSuffix)
                 }
                 val storeFieldInfos = StoreFieldInfos(apacheFieldInfos.map { it.toStore() })
 
@@ -600,8 +688,17 @@ public class Lucene9LeafReader private constructor(
                     }
                 }
 
-                // Read Lucene 9.9+ flat / scalar-quantized vectors when present.
+                val docValues = Lucene90DocValuesFormat.readFields(directory, segDir, segment, apacheFieldInfos)
+                if (apacheFieldInfos.any { it.pointDimensionCount > 0 }) {
+                    points = Lucene90PointsFormat.open(segDir, segment, apacheFieldInfos)
+                }
+                if (apacheFieldInfos.any { it.storeTermVectors }) {
+                    termVectors = Lucene90TermVectorsFormat.open(segDir, segment, apacheFieldInfos)
+                }
+
+                // Read the vectors of every 9.x format: 9.0-9.8 HNSW, and 9.9+ flat / scalar-quantized.
                 val vectorsByField = LinkedHashMap<String, FloatVectorValues>()
+                val byteVectorsByField = LinkedHashMap<String, ByteVectorValues>()
                 val quantizedByField = LinkedHashMap<String, QuantizedFieldVectors>()
                 val seenVecSuffixes = HashSet<String>()
                 for (fi in apacheFieldInfos) {
@@ -611,6 +708,15 @@ public class Lucene9LeafReader private constructor(
                     val vecSuffix = "${vecFormat}_$suffixIdx"
                     if (!seenVecSuffixes.add(vecSuffix)) continue
                     when (vecFormat) {
+                        in Lucene9xHnswVectorsFormats.FORMAT_NAMES -> {
+                            for ((num, data) in Lucene9xHnswVectorsFormats.read(segDir, segment, vecFormat, vecSuffix)) {
+                                val targetFi = apacheFieldInfos.byNumber(num) ?: continue
+                                vectorsByField[targetFi.name] = ApacheFieldFloatVectorValues(data.vectors)
+                                if (data.vectors.encoding == ApacheVectorEncoding.Byte) {
+                                    byteVectorsByField[targetFi.name] = ApacheFieldByteVectorValues(data.vectors)
+                                }
+                            }
+                        }
                         KnnFormatNames.LUCENE99_HNSW -> {
                             val vemf = IndexFileNames.segmentFileName(segment.name, vecSuffix, Lucene99FlatVectorsFormat.META_EXTENSION)
                             if (fileExists(segDir, vemf)) {
@@ -618,6 +724,9 @@ public class Lucene9LeafReader private constructor(
                                 for ((num, fv) in flatMap) {
                                     val targetFi = apacheFieldInfos.byNumber(num) ?: continue
                                     vectorsByField[targetFi.name] = ApacheFieldFloatVectorValues(fv)
+                                    if (fv.encoding == ApacheVectorEncoding.Byte) {
+                                        byteVectorsByField[targetFi.name] = ApacheFieldByteVectorValues(fv)
+                                    }
                                 }
                             }
                         }
@@ -657,10 +766,17 @@ public class Lucene9LeafReader private constructor(
                     normsByField = normsByField,
                     storedFieldsReader = storedReader,
                     vectorsByField = vectorsByField,
+                    byteVectorsByField = byteVectorsByField,
                     quantizedByField = quantizedByField,
+                    readQuantizedScorers = { suffix -> SharedScalarQuantizedVectorsFormat.read(segDir, segment, suffix) },
+                    docValues = docValues,
+                    points = points,
+                    termVectorsReader = termVectors,
                 )
             } catch (t: Throwable) {
                 runCatching { storedReader?.close() }
+                runCatching { points?.close() }
+                runCatching { termVectors?.close() }
                 for (r in blockTreeBySuffix.values.distinct()) runCatching { r.close() }
                 runCatching { compound?.close() }
                 throw t
@@ -768,6 +884,13 @@ private class ApacheFieldFloatVectorValues(private val fv: FieldVectors) : Float
         }
         ApacheVectorEncoding.Float16 -> Float16.toFloatArray(fv.float16Vectors!![ord])
     }
+    override fun ordToDoc(ord: Int): Int = fv.docs[ord]
+}
+
+private class ApacheFieldByteVectorValues(private val fv: FieldVectors) : ByteVectorValues() {
+    override fun dimension(): Int = fv.dimension
+    override fun size(): Int = fv.docs.size
+    override fun vectorValue(ord: Int): ByteArray = fv.byteVectors!![ord]
     override fun ordToDoc(ord: Int): Int = fv.docs[ord]
 }
 

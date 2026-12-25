@@ -689,7 +689,8 @@ private fun openTermVectorsDelegate(
     )
 }
 
-private class FieldTermVectorTerms(
+/** One document's term vector for one field, as [Terms] over a single document. */
+internal class FieldTermVectorTerms(
     private val vector: FieldTermVector,
 ) : Terms() {
     override fun iterator(): TermsEnum = EntryTermsEnum(vector)

@@ -21,10 +21,16 @@ public interface NativeSegmentCodec : SegmentCodec {
     public fun readSegmentInfo(directory: Directory, segmentName: String, segmentId: ByteArray): ApacheSegmentInfo
 
     /**
-     * Writes an immutable native segment container from [data] into [directory] and returns its
-     * [SegmentCommitInfo] ready for `SegmentInfos`.
+     * Writes an immutable native segment container from [data], with its points and doc values from [values], into
+     * [directory] and returns its [SegmentCommitInfo] ready for `SegmentInfos`.
+     *
+     * A codec stores everything it is given or throws [IllegalArgumentException] before it writes anything.
      */
-    public fun writeNativeSegment(directory: Directory, data: SegmentWriteData): SegmentCommitInfo
+    public fun writeNativeSegment(
+        directory: Directory,
+        data: SegmentWriteData,
+        values: NativeSegmentValues = NativeSegmentValues.NONE,
+    ): SegmentCommitInfo
 
     /** Opens a [LeafReader] over [commit] with optional tombstone bitset [liveDocs]. */
     public fun openLeafReader(directory: Directory, commit: SegmentCommitInfo, liveDocs: Bits?): LeafReader

@@ -22,6 +22,7 @@ import com.oddlyclever.kucene.StoredField
 import com.oddlyclever.kucene.StringField
 import com.oddlyclever.kucene.TextField
 import com.oddlyclever.kucene.XYDocValuesField
+import com.oddlyclever.kucene.compat.lucene.DocValuesField
 import com.oddlyclever.kucene.compat.lucene.IndexFileNames
 import com.oddlyclever.kucene.compat.lucene.LiveDocs
 import com.oddlyclever.kucene.compat.lucene.Lucene90LiveDocsFormat
@@ -34,6 +35,7 @@ import com.oddlyclever.kucene.store.DirectoryLock
 import com.oddlyclever.kucene.store.StoreException
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.DocValuesType
 import com.oddlyclever.kucene.store.index.FieldInfo
 import com.oddlyclever.kucene.store.index.FieldInfos
 import com.oddlyclever.kucene.store.index.IndexOptions
@@ -92,8 +94,13 @@ public class NativeIndexWriter(
     private val bufferedDocTermLengths = LinkedHashMap<String, ArrayList<Int>>()
     private val bufferedStoredDocs = ArrayList<StoredDocument>()
     private val bufferedVectors = LinkedHashMap<String, ArrayList<Pair<Int, FloatArray>>>()
+    private val bufferedDocValues = LinkedHashMap<String, DocValuesBuilder>()
+    private val bufferedPoints = LinkedHashMap<String, ArrayList<Pair<Int, ByteArray>>>()
     private var bufferedDocDeleted = BooleanArray(64)
     private var bufferedDocCount = 0
+
+    // How every field of the index holds its values, buffered documents included; read from the segments when first needed.
+    private var indexFieldShapes: MutableMap<String, FieldShape>? = null
 
     // Deletes queued for previously flushed segments in segmentInfos
     private val pendingSegmentDeletes = ArrayList<Pair<String, String>>()
@@ -117,7 +124,18 @@ public class NativeIndexWriter(
         }
     }
 
-    /** Adds [document] with optional dense float [vectors] to the index, auto-flushing at capacity. */
+    /**
+     * Adds [document] to the index, auto-flushing at capacity. Its [KnnFloatVectorField]s and [KnnByteVectorField]s are
+     * indexed with the similarity each field names; [vectors] adds float vectors beside the document, compared with
+     * [vectorSimilarity], or cosine for a field it does not name.
+     *
+     * Points and doc values are encoded as Lucene encodes them, [LatLonDocValuesField] and [XYDocValuesField] as
+     * sorted-numeric doc values.
+     *
+     * @throws IllegalArgumentException if a field cannot be stored: it has two vectors, or two values of a single-valued
+     * doc-values type, in one document; its vector dimension or encoding, doc-values type or point dimensions differ
+     * from what the index already holds for it; or a value is over Lucene's limits. The document is then not added.
+     */
     public fun addDocument(
         document: Document,
         vectors: Map<String, FloatArray> = emptyMap(),
@@ -126,6 +144,9 @@ public class NativeIndexWriter(
         checkOpen()
         writeLock.ensureValid()
 
+        val documentVectors = collectVectors(document, vectors, vectorSimilarity)
+        val documentValues = DocumentValues().apply { document.fields.forEach(::add) }
+        checkFieldShapes(documentVectors, documentValues)
         val docId = bufferedDocCount
         if (docId >= bufferedDocDeleted.size) {
             bufferedDocDeleted = bufferedDocDeleted.copyOf(bufferedDocDeleted.size * 2)
@@ -210,13 +231,13 @@ public class NativeIndexWriter(
                 is SortedDocValuesField,
                 is SortedSetDocValuesField,
                 is BinaryDocValuesField,
-                // The native format stores neither packed points nor multi-valued/binary doc values.
                 is PackedPointField,
                 is SortedNumericDocValuesField,
                 is LatLonDocValuesField,
                 is XYDocValuesField,
                 is KnnFloatVectorField,
                 is KnnByteVectorField,
+                // Already gathered in documentValues and documentVectors.
                 -> Unit
             }
         }
@@ -233,32 +254,130 @@ public class NativeIndexWriter(
 
         bufferedStoredDocs += StoredDocument(storedEntries)
 
-        for ((fieldName, vec) in vectors) {
-            require(vec.isNotEmpty()) { "Vector for '$fieldName' cannot be empty" }
-            val sim = vectorSimilarity[fieldName] ?: VectorSimilarityKind.COSINE
+        for ((fieldName, vector) in documentVectors) {
             val schema = bufferedFields.getOrPut(fieldName) {
                 MutableFieldSchema(fieldName, bufferedFields.size).apply {
                     this.omitNorms = true
                 }
             }
             if (schema.vectorDimension == 0) {
-                schema.vectorDimension = vec.size
-                schema.vectorEncoding = VectorEncoding.FLOAT32
-                schema.vectorSimilarity = sim
+                schema.vectorDimension = vector.values.size
+                schema.vectorEncoding = vector.encoding
+                schema.vectorSimilarity = vector.similarity
                 if (schema.indexOptions == IndexOptions.NONE) {
                     schema.omitNorms = true
                 }
-            } else {
-                require(schema.vectorDimension == vec.size) {
-                    "Vector dimension mismatch for '$fieldName': expected ${schema.vectorDimension}, got ${vec.size}"
-                }
             }
-            bufferedVectors.getOrPut(fieldName) { ArrayList() } += docId to vec.copyOf()
+            bufferedVectors.getOrPut(fieldName) { ArrayList() } += docId to vector.values
+        }
+
+        for ((fieldName, points) in documentValues.points) {
+            bufferedFields.getOrPut(fieldName) { MutableFieldSchema(fieldName, bufferedFields.size) }.apply {
+                pointNumDims = points.numDims
+                pointNumBytes = points.bytesPerDim
+            }
+            val buffered = bufferedPoints.getOrPut(fieldName) { ArrayList() }
+            for (packedValue in points.packedValues) buffered += docId to packedValue
+        }
+        for ((fieldName, values) in documentValues.docValues) {
+            bufferedFields.getOrPut(fieldName) { MutableFieldSchema(fieldName, bufferedFields.size) }.docValuesType = values.type
+            bufferedDocValues.getOrPut(fieldName) { DocValuesBuilder(values.type) }.add(docId, values)
         }
 
         if (bufferedDocCount >= config.maxBufferedDocs) {
             flush()
         }
+    }
+
+    /**
+     * The vectors of [document] and those passed beside it, by field. Byte vectors are carried as floats, which hold
+     * every byte exactly; the segment stores them as bytes.
+     */
+    private fun collectVectors(
+        document: Document,
+        vectors: Map<String, FloatArray>,
+        vectorSimilarity: Map<String, VectorSimilarityKind>,
+    ): Map<String, DocumentVector> {
+        val out = LinkedHashMap<String, DocumentVector>()
+        fun add(fieldName: String, vector: DocumentVector) {
+            require(vector.values.isNotEmpty()) { "Vector for '$fieldName' cannot be empty" }
+            require(fieldName !in out) { "Field '$fieldName' has more than one vector in the same document" }
+            out[fieldName] = vector
+        }
+        for (field in document.fields) {
+            when (field) {
+                is KnnFloatVectorField ->
+                    add(field.name, DocumentVector(field.vectorValue(), VectorEncoding.FLOAT32, field.fieldType.vectorSimilarityFunction()))
+                is KnnByteVectorField -> {
+                    val bytes = field.vectorValue()
+                    val floats = FloatArray(bytes.size) { bytes[it].toFloat() }
+                    add(field.name, DocumentVector(floats, VectorEncoding.BYTE, field.fieldType.vectorSimilarityFunction()))
+                }
+                else -> Unit
+            }
+        }
+        for ((fieldName, vec) in vectors) {
+            add(fieldName, DocumentVector(vec.copyOf(), VectorEncoding.FLOAT32, vectorSimilarity[fieldName] ?: VectorSimilarityKind.COSINE))
+        }
+        return out
+    }
+
+    /**
+     * Checks a document's vectors, points and doc values against what the index holds for the same fields, then records
+     * the new ones. A segment, and a merge of segments, can hold each field in one shape only.
+     */
+    private fun checkFieldShapes(vectors: Map<String, DocumentVector>, values: DocumentValues) {
+        if (vectors.isEmpty() && values.points.isEmpty() && values.docValues.isEmpty()) return
+        val known = indexFieldShapes ?: readFieldShapes().also { indexFieldShapes = it }
+        val updated = LinkedHashMap<String, FieldShape>()
+        fun shapeOf(fieldName: String) = updated[fieldName] ?: known[fieldName] ?: FieldShape()
+        for ((fieldName, vector) in vectors) {
+            val shape = shapeOf(fieldName)
+            if (shape.vectorDimension != 0) {
+                require(shape.vectorDimension == vector.values.size) {
+                    "Vector dimension mismatch for '$fieldName': expected ${shape.vectorDimension}, got ${vector.values.size}"
+                }
+                require(shape.vectorEncoding == vector.encoding) {
+                    "Vector encoding mismatch for '$fieldName': expected ${shape.vectorEncoding}, got ${vector.encoding}"
+                }
+            }
+            updated[fieldName] = shape.copy(vectorDimension = vector.values.size, vectorEncoding = vector.encoding)
+        }
+        for ((fieldName, points) in values.points) {
+            val shape = shapeOf(fieldName)
+            require(shape.pointNumDims == 0 || (shape.pointNumDims == points.numDims && shape.pointNumBytes == points.bytesPerDim)) {
+                "Point mismatch for '$fieldName': expected ${shape.pointNumDims} dimensions of ${shape.pointNumBytes} bytes, " +
+                    "got ${points.numDims} of ${points.bytesPerDim}"
+            }
+            updated[fieldName] = shape.copy(pointNumDims = points.numDims, pointNumBytes = points.bytesPerDim)
+        }
+        for ((fieldName, docValues) in values.docValues) {
+            val shape = shapeOf(fieldName)
+            require(shape.docValuesType == DocValuesType.NONE || shape.docValuesType == docValues.type) {
+                "Doc values type mismatch for '$fieldName': expected ${shape.docValuesType}, got ${docValues.type}"
+            }
+            updated[fieldName] = shape.copy(docValuesType = docValues.type)
+        }
+        known.putAll(updated)
+    }
+
+    private fun readFieldShapes(): MutableMap<String, FieldShape> {
+        val shapes = HashMap<String, FieldShape>()
+        for (commit in segmentInfos.segments) {
+            config.registry.codecFor(commit.info.codecName).openLeafReader(directory, commit, null).use { leaf ->
+                for (info in leaf.fieldInfos) {
+                    val shape = shapes[info.name] ?: FieldShape()
+                    shapes[info.name] = FieldShape(
+                        vectorDimension = if (shape.vectorDimension != 0) shape.vectorDimension else info.vectorDimension,
+                        vectorEncoding = if (shape.vectorDimension != 0) shape.vectorEncoding else info.vectorEncoding,
+                        pointNumDims = if (shape.pointNumDims != 0) shape.pointNumDims else info.pointDimensionCount,
+                        pointNumBytes = if (shape.pointNumDims != 0) shape.pointNumBytes else info.pointNumBytes,
+                        docValuesType = if (shape.docValuesType != DocValuesType.NONE) shape.docValuesType else info.docValuesType,
+                    )
+                }
+            }
+        }
+        return shapes
     }
 
     /** Marks all documents currently matching exact `(field, term)` as deleted. */
@@ -385,6 +504,7 @@ public class NativeIndexWriter(
         pendingCommitFiles = emptySet()
         clearRamBuffer()
         pendingSegmentDeletes.clear()
+        indexFieldShapes = null
 
         var deletedAny = false
         for (file in uncommittedFiles.toList()) {
@@ -542,6 +662,10 @@ public class NativeIndexWriter(
                 vectorDimension = schema.vectorDimension,
                 vectorEncoding = schema.vectorEncoding,
                 vectorSimilarity = schema.vectorSimilarity,
+                docValuesType = schema.docValuesType,
+                pointDimensionCount = schema.pointNumDims,
+                pointIndexDimensionCount = schema.pointNumDims,
+                pointNumBytes = schema.pointNumBytes,
             )
         }
         val fieldInfos = FieldInfos(fieldInfosList)
@@ -622,6 +746,13 @@ public class NativeIndexWriter(
             if (remapped.isNotEmpty()) vectorsOut[fieldName] = remapped
         }
 
+        val valuesOut = NativeSegmentValues(
+            docValues = bufferedDocValues.mapValues { (_, builder) -> builder.build(docRemap) },
+            points = bufferedPoints.mapValues { (_, pairs) ->
+                pairs.mapNotNull { (oldDoc, packedValue) -> if (docRemap[oldDoc] != -1) docRemap[oldDoc] to packedValue else null }
+            },
+        )
+
         val segName = nextUnusedSegmentName()
         val segId = IndexFileNames.randomId()
         val writeData = SegmentWriteData(
@@ -638,7 +769,7 @@ public class NativeIndexWriter(
             storedDocuments = storedDocsOut,
             vectorsByField = vectorsOut,
         )
-        val commitInfo = config.codec.writeNativeSegment(directory, writeData)
+        val commitInfo = config.codec.writeNativeSegment(directory, writeData, valuesOut)
         uncommittedFiles += commitInfo.info.files
         segmentInfos.segments += commitInfo
         segmentInfos.version++
@@ -700,6 +831,10 @@ public class NativeIndexWriter(
                             vectorDimension = maxOf(prev.vectorDimension, fi.vectorDimension),
                             vectorEncoding = if (fi.vectorDimension > 0) fi.vectorEncoding else prev.vectorEncoding,
                             vectorSimilarity = if (fi.vectorDimension > 0) fi.vectorSimilarity else prev.vectorSimilarity,
+                            docValuesType = if (prev.docValuesType != DocValuesType.NONE) prev.docValuesType else fi.docValuesType,
+                            pointDimensionCount = maxOf(prev.pointDimensionCount, fi.pointDimensionCount),
+                            pointIndexDimensionCount = maxOf(prev.pointIndexDimensionCount, fi.pointIndexDimensionCount),
+                            pointNumBytes = maxOf(prev.pointNumBytes, fi.pointNumBytes),
                         )
                     }
                 }
@@ -814,6 +949,29 @@ public class NativeIndexWriter(
                 if (vecsList.isNotEmpty()) mergedVectors[fi.name] = vecsList
             }
 
+            // Doc values and points, in the new document order
+            val mergedDocValues = LinkedHashMap<String, DocValuesField>()
+            val mergedPoints = LinkedHashMap<String, List<Pair<Int, ByteArray>>>()
+            for (fi in mergedFields) {
+                if (fi.docValuesType != DocValuesType.NONE) {
+                    val builder = DocValuesBuilder(fi.docValuesType)
+                    for (idx in openedLeaves.indices) builder.addAll(openedLeaves[idx].second, fi.name, docMaps[idx])
+                    mergedDocValues[fi.name] = builder.build()
+                }
+                if (fi.pointDimensionCount > 0) {
+                    val points = ArrayList<Pair<Int, ByteArray>>()
+                    for (idx in openedLeaves.indices) {
+                        val map = docMaps[idx]
+                        openedLeaves[idx].second.visitPoints(fi.name) { oldDoc, packedValue ->
+                            if (map[oldDoc] != -1) points += map[oldDoc] to packedValue
+                        }
+                    }
+                    // A point tree is read in value order.
+                    mergedPoints[fi.name] = points.sortedBy { it.first }
+                }
+            }
+            val mergedValues = NativeSegmentValues(mergedDocValues, mergedPoints)
+
             val mergedName = nextUnusedSegmentName()
             val mergedId = IndexFileNames.randomId()
             val mergedWriteData = SegmentWriteData(
@@ -830,7 +988,7 @@ public class NativeIndexWriter(
                 storedDocuments = mergedStored,
                 vectorsByField = mergedVectors,
             )
-            val mergedCommit = config.codec.writeNativeSegment(directory, mergedWriteData)
+            val mergedCommit = config.codec.writeNativeSegment(directory, mergedWriteData, mergedValues)
             uncommittedFiles += mergedCommit.info.files
 
             val srcSet = sources.toSet()
@@ -884,12 +1042,30 @@ public class NativeIndexWriter(
         bufferedDocTermLengths.clear()
         bufferedStoredDocs.clear()
         bufferedVectors.clear()
+        bufferedDocValues.clear()
+        bufferedPoints.clear()
         bufferedDocCount = 0
     }
 
     private fun checkOpen() {
         if (closed) throw StoreException("NativeIndexWriter is closed")
     }
+
+    /** How the index holds one field's vectors, points and doc values; zero dimensions or `NONE` when it has none. */
+    private data class FieldShape(
+        val vectorDimension: Int = 0,
+        val vectorEncoding: VectorEncoding = VectorEncoding.FLOAT32,
+        val pointNumDims: Int = 0,
+        val pointNumBytes: Int = 0,
+        val docValuesType: DocValuesType = DocValuesType.NONE,
+    )
+
+    /** One field's vector in one document. */
+    private class DocumentVector(
+        val values: FloatArray,
+        val encoding: VectorEncoding,
+        val similarity: VectorSimilarityKind,
+    )
 
     private class MutableOccurrence(
         val docId: Int,
@@ -907,6 +1083,9 @@ public class NativeIndexWriter(
         var vectorDimension: Int = 0
         var vectorEncoding: VectorEncoding = VectorEncoding.FLOAT32
         var vectorSimilarity: VectorSimilarityKind = VectorSimilarityKind.EUCLIDEAN
+        var docValuesType: DocValuesType = DocValuesType.NONE
+        var pointNumDims: Int = 0
+        var pointNumBytes: Int = 0
 
         fun upgradeIndexOptions(candidate: IndexOptions, omitNorms: Boolean) {
             if (candidate.ordinal > indexOptions.ordinal) {

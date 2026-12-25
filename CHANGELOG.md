@@ -7,10 +7,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Added
 
 - Maven Central publishing for every module, run by a GitHub Actions workflow when a new version reaches `master`. Native, JS and Wasm klibs are published as one Kotlin Archive per module, which needs Kotlin 2.5 or later to consume (ADR-0018).
+- The native v1 format stores points and doc values, in Lucene's encoding, so native indexes can be sorted and searched by number, range and location. `NativeIndexWriter` used to leave those fields out without an error. Native indexes written before still open (ADR-0019).
 
 ### Changed
 
 - **Breaking:** the Maven group is `com.oddlyclever.kucene` instead of `com.oddlyclever`. Artifact and package names are unchanged.
+- `Lucene9SegmentCodec` refuses to write a field that declares doc values or term vectors, which it does not write. It used to declare them in the segment without writing the files, and Lucene cannot open such a segment.
+- **Breaking:** `NativeSegmentCodec.writeNativeSegment` takes the segment's points and doc values as a `NativeSegmentValues`.
+- `NativeIndexWriter` refuses a document with a field the index cannot hold: two values for a single-valued doc-values field, or a doc-values type, point shape or vector shape that differs from what the index has for that field.
+
+### Fixed
+
+- `InMemoryIndex` copies stored values when a document is added, as Lucene does, so changing and reusing a field no longer changes documents already in the index. `InMemoryIndex.document` returns a copy too.
+- `Lucene9IndexReader` reads doc values (committed updates included), points, term vectors, byte vectors and the vector formats of Lucene 9.0 to 9.8, and scores quantized vectors as Lucene does. Sorting, range queries and the rest used to run as if the index had none.
+- `Lucene10LeafReader.termVectors()` returns the segment's term vectors instead of an empty reader, so highlighters can use them.
+- `NativeIndexWriter` indexes the `KnnFloatVectorField`s and `KnnByteVectorField`s of a document, which it used to drop, and the native reader returns byte vectors as bytes.
 
 ## [0.1.0] - 2026-12-23
 

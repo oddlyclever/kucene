@@ -5,6 +5,10 @@ import com.oddlyclever.kucene.BooleanQuery
 import com.oddlyclever.kucene.Document
 import com.oddlyclever.kucene.InMemoryIndex
 import com.oddlyclever.kucene.IndexSearcher
+import com.oddlyclever.kucene.KnnByteVectorField
+import com.oddlyclever.kucene.KnnByteVectorQuery
+import com.oddlyclever.kucene.KnnFloatVectorField
+import com.oddlyclever.kucene.KnnFloatVectorQuery
 import com.oddlyclever.kucene.Occur
 import com.oddlyclever.kucene.PhraseQuery
 import com.oddlyclever.kucene.PrefixQuery
@@ -30,6 +34,7 @@ import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -240,6 +245,57 @@ class NativeV1EndToEndTest {
             assertEquals(2, r.numDocs)
             val hits = IndexSearcher(r).search(TermQuery("body", "durably"), 10)
             assertEquals(1, hits.totalHits)
+        }
+    }
+
+    @Test
+    fun vectorFieldsOfADocumentAreIndexedAndSurviveAMerge() {
+        val dir = ByteArrayDirectory()
+        NativeV1Index.openWriter(dir, maxBufferedDocs = 2).use { writer ->
+            for (i in 0 until 5) {
+                writer.addDocument(
+                    Document.of(
+                        StringField("id", "$i"),
+                        KnnFloatVectorField("floats", floatArrayOf(i.toFloat(), 1f), VectorSimilarityKind.EUCLIDEAN),
+                        KnnByteVectorField("bytes", byteArrayOf((i * 50 - 100).toByte(), -128, 127), VectorSimilarityKind.EUCLIDEAN),
+                    ),
+                )
+            }
+            writer.commit()
+            writer.forceMerge(1)
+            writer.commit()
+        }
+        NativeV1Index.openReader(dir).use { reader ->
+            val leaf = reader.leaves().single().reader
+            assertEquals(VectorSimilarityKind.EUCLIDEAN, leaf.fieldInfos.fieldInfo("floats")?.vectorSimilarity)
+            assertNull(leaf.byteVectorValues("floats"))
+            val floats = assertNotNull(leaf.floatVectorValues("floats"))
+            val bytes = assertNotNull(leaf.byteVectorValues("bytes"))
+            assertEquals(5, floats.size())
+            assertEquals(5, bytes.size())
+            for (ord in 0 until 5) {
+                val i = leaf.storedFields().document(floats.ordToDoc(ord)).get("id")!!.toInt()
+                assertContentEquals(floatArrayOf(i.toFloat(), 1f), floats.vectorValue(ord))
+                assertContentEquals(byteArrayOf((i * 50 - 100).toByte(), -128, 127), bytes.vectorValue(ord))
+            }
+            val searcher = IndexSearcher(reader)
+            val byFloat = searcher.search(KnnFloatVectorQuery("floats", floatArrayOf(3f, 1f), 1), 1)
+            assertEquals("3", reader.storedFields().document(byFloat.scoreDocs.single().docId).get("id"))
+            val byByte = searcher.search(KnnByteVectorQuery("bytes", byteArrayOf(100, -128, 127), 1), 1)
+            assertEquals("4", reader.storedFields().document(byByte.scoreDocs.single().docId).get("id"))
+        }
+    }
+
+    @Test
+    fun aDocumentWithAnInvalidVectorIsNotAdded() {
+        NativeV1Index.openWriter(ByteArrayDirectory()).use { writer ->
+            writer.addDocument(Document.of(KnnFloatVectorField("v", floatArrayOf(1f, 2f))))
+            assertFailsWith<IllegalArgumentException> { writer.addDocument(Document.of(KnnFloatVectorField("v", floatArrayOf(1f)))) }
+            assertFailsWith<IllegalArgumentException> { writer.addDocument(Document.of(KnnByteVectorField("v", byteArrayOf(1, 2)))) }
+            assertFailsWith<IllegalArgumentException> {
+                writer.addDocument(Document.of(KnnFloatVectorField("v", floatArrayOf(1f, 2f))), vectors = mapOf("v" to floatArrayOf(1f, 2f)))
+            }
+            assertEquals(1, writer.numDocs())
         }
     }
 

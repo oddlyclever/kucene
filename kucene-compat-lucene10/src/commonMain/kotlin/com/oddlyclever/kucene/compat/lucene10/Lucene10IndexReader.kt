@@ -287,7 +287,7 @@ public class Lucene10IndexReader private constructor(
             }
             val liveDocs = liveOverride ?: if (sci.delGen != -1L) Lucene90LiveDocsFormat.read(dir, sci) else null
             val points = if (fieldInfos.any { it.pointDimensionCount > 0 }) Lucene90PointsFormat.open(source, si, fieldInfos) else null
-            val docValues = readDocValues(dir, source, si, fieldInfos)
+            val docValues = Lucene90DocValuesFormat.readFields(dir, source, si, fieldInfos)
             val termVectors = if (fieldInfos.any { it.storeTermVectors }) {
                 Lucene90TermVectorsFormat.open(source, si, fieldInfos)
             } else {
@@ -332,7 +332,7 @@ public class Lucene10IndexReader private constructor(
             }
         }
 
-        /** As [readDocValues], for the `Lucene80` doc-values format of Lucene 8.x segments. */
+        /** As [Lucene90DocValuesFormat.readFields], for the `Lucene80` doc-values format of Lucene 8.x segments. */
         private fun readLucene8DocValues(dir: Directory, source: Directory, si: SegmentInfo, fieldInfos: FieldInfos): Map<Int, DocValuesField> {
             val groups = fieldInfos.filter { it.docValuesType != DocValuesType.None }.groupBy { f ->
                 val format = f.attributes["PerFieldDocValuesFormat.format"] ?: "Lucene80"
@@ -347,30 +347,6 @@ public class Lucene10IndexReader private constructor(
                     Lucene80DocValuesFormat.read(source, si, fieldInfos, "${format}_$suffix")
                 } else {
                     Lucene80DocValuesFormat.read(dir, si, fieldInfos, "${gen.toString(36)}_${format}_$suffix")
-                }
-                for (f in fields) values[f.number]?.let { out[f.number] = it }
-            }
-            return out
-        }
-
-        /**
-         * Reads every doc-values field of [si]: fields never updated from the segment's own files in
-         * [source], and updated fields from the generation files Lucene writes beside the segment in [dir]
-         * (`_N_<gen>_<format>_<suffix>.dvd`), each field from the generation its field info names.
-         */
-        internal fun readDocValues(dir: Directory, source: Directory, si: SegmentInfo, fieldInfos: FieldInfos): Map<Int, DocValuesField> {
-            val groups = fieldInfos.filter { it.docValuesType != DocValuesType.None }.groupBy { f ->
-                val format = f.attributes["PerFieldDocValuesFormat.format"] ?: Lucene90DocValuesFormat.NAME
-                val suffix = f.attributes["PerFieldDocValuesFormat.suffix"] ?: "0"
-                Triple(f.docValuesGen, format, suffix)
-            }
-            val out = LinkedHashMap<Int, DocValuesField>()
-            for ((key, fields) in groups) {
-                val (gen, format, suffix) = key
-                val values = if (gen == -1L) {
-                    Lucene90DocValuesFormat.read(source, si, fieldInfos, "${format}_$suffix")
-                } else {
-                    Lucene90DocValuesFormat.read(dir, si, fieldInfos, "${gen.toString(36)}_${format}_$suffix")
                 }
                 for (f in fields) values[f.number]?.let { out[f.number] = it }
             }

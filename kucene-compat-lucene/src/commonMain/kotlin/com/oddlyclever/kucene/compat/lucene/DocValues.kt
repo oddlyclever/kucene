@@ -707,6 +707,30 @@ public object Lucene90DocValuesFormat {
     // ------------------------------------------------------------------------------------------- read
 
     /**
+     * Reads every doc-values field of [si]: fields never updated from the segment's own files in
+     * [source], and updated fields from the generation files Lucene writes beside the segment in [dir]
+     * (`_N_<gen>_<format>_<suffix>.dvd`), each field from the generation its field info names.
+     */
+    public fun readFields(dir: Directory, source: Directory, si: SegmentInfo, fieldInfos: FieldInfos): Map<Int, DocValuesField> {
+        val groups = fieldInfos.filter { it.docValuesType != DocValuesType.None }.groupBy { f ->
+            val format = f.attributes["PerFieldDocValuesFormat.format"] ?: NAME
+            val suffix = f.attributes["PerFieldDocValuesFormat.suffix"] ?: "0"
+            Triple(f.docValuesGen, format, suffix)
+        }
+        val out = LinkedHashMap<Int, DocValuesField>()
+        for ((key, fields) in groups) {
+            val (gen, format, suffix) = key
+            val values = if (gen == -1L) {
+                read(source, si, fieldInfos, "${format}_$suffix")
+            } else {
+                read(dir, si, fieldInfos, "${gen.toString(36)}_${format}_$suffix")
+            }
+            for (f in fields) values[f.number]?.let { out[f.number] = it }
+        }
+        return out
+    }
+
+    /**
      * Reads every field's doc values for [segment] under [segmentSuffix], keyed by field number.
      * [fieldInfos] says which fields carry a skip index, which the metadata does not record itself.
      *
