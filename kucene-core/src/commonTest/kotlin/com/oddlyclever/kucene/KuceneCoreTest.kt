@@ -330,4 +330,33 @@ class KuceneCoreTest {
             assertEquals(0, phraseHits.totalHits)
         }
     }
+
+    @Test
+    fun addedDocumentsKeepTheirStoredValuesWhenFieldsAreReused() {
+        val index = InMemoryIndex()
+        val id = StringField("id", "1")
+        val body = TextField("body", "first", stored = true)
+        val note = StoredField("note", "a")
+        val document = Document.of(id, body, note)
+        index.addDocument(document)
+        val before = index.asReader()
+
+        id.setStringValue("2")
+        body.setStringValue("second")
+        note.setStringValue("b")
+        index.addDocument(document)
+        document.clear()
+
+        fun values(doc: Document) = listOf(doc.get("id"), doc.get("body"), doc.get("note"))
+        assertEquals(listOf("1", "first", "a"), values(index.document(0)))
+        assertEquals(listOf("2", "second", "b"), values(index.document(1)))
+
+        // A returned document is the caller's own copy.
+        val returned = index.document(0)
+        (returned.fields.first { it.name == "id" } as StringField).setStringValue("changed")
+        returned.clear()
+        assertEquals(listOf("1", "first", "a"), values(index.document(0)))
+        assertEquals("1", before.storedFields().document(0).get("id"))
+        assertEquals("1", index.asReader().storedFields().document(0).get("id"))
+    }
 }

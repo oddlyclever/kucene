@@ -3,6 +3,7 @@ package com.oddlyclever.kucene.queryparser
 import io.github.aughtone.datetime.format.DateTimeStyle
 import io.github.aughtone.datetime.format.format
 import io.github.aughtone.types.locale.Locale
+import io.github.aughtone.types.locale.localeFor
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -15,6 +16,12 @@ import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Instant
+
+/**
+ * The locale the parsers read dates in until one is set: the current locale, as in Lucene, or `en-US` where the platform
+ * reports none, as it does in a Web Worker and in Node, which have no `window`. `Locale.current` throws there.
+ */
+internal fun defaultLocale(): Locale = Locale.currentOrNull ?: checkNotNull(localeFor("en-US"))
 
 /**
  * Reads a range bound as a date the way the `DateFormat.getDateInstance(DateFormat.SHORT, locale)` Lucene's query

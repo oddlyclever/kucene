@@ -5,7 +5,7 @@ public class RawCollationKey(public var bytes: ByteArray = ByteArray(0), public 
 
 /**
  * Where ICU collation data comes from: the root collation (`ucadata.icu`) and locale tailorings. The data ships in the
- * optional `com.oddlyclever:kucene-analysis-icu-collation` artifact; install it once at startup.
+ * optional `com.oddlyclever.kucene:kucene-analysis-icu-collation` artifact; install it once at startup.
  */
 public interface ICUCollationDataSource {
     /** ICU's `coll/ucadata.icu`. */
@@ -136,7 +136,7 @@ public object ICUCollationData {
     internal fun root(): CollationTailoring {
         root?.let { return it }
         val s = source ?: throw UnsupportedOperationException(
-            "ICU collation data is not installed: add com.oddlyclever:kucene-analysis-icu-collation and call ICUCollationRootData.install()",
+            "ICU collation data is not installed: add com.oddlyclever.kucene:kucene-analysis-icu-collation and call ICUCollationRootData.install()",
         )
         val t = CollationTailoring(null)
         CollationDataReader.read(null, s.rootData(), t)

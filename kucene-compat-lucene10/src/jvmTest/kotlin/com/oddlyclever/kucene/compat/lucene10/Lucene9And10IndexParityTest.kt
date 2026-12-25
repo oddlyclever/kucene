@@ -2,7 +2,9 @@ package com.oddlyclever.kucene.compat.lucene10
 
 import com.oddlyclever.kucene.compat.lucene.IndexFormatTooOldException
 import com.oddlyclever.kucene.store.ByteArrayDirectory
+import com.oddlyclever.kucene.compat.lucene9.Lucene9IndexReader
 import com.oddlyclever.kucene.store.index.DocIdSetIterator as KDocIdSetIterator
+import com.oddlyclever.kucene.store.index.LeafReader as KLeafReader
 import com.oddlyclever.kucene.store.index.PostingsEnum as KPostingsEnum
 import com.oddlyclever.kucene.store.index.StoredValue
 import org.apache.lucene.index.DirectoryReader
@@ -218,6 +220,7 @@ class Lucene9And10IndexParityTest {
             if (fi.pointDimensionCount > 0) comparePoints(f, l, k, fi.name)
             if (fi.vectorDimension > 0) compareVectors(f, l, k, fi.name, fi.vectorEncoding)
         }
+        compareTermVectors(where, l, k)
         val lStored = l.storedFields()
         val kStored = k.storedFields()
         val lVectors = l.termVectors()
@@ -255,6 +258,139 @@ class Lucene9And10IndexParityTest {
         }
     }
 
+    /**
+     * `Lucene9IndexReader` reads every 9.x index as Lucene does: terms, norms, stored fields, doc values, points,
+     * vectors and term vectors, and so sorting, range and KNN queries.
+     */
+    @Test
+    fun lucene9ReaderReadsEveryLucene9IndexLikeLucene() {
+        val failures = ArrayList<String>()
+        val names = fixtures.filter { Regex("""\.9\.\d+\.\d+""").containsMatchIn(it) }
+        assertEquals(true, names.any { it.startsWith("dvupdates") } && names.any { it.startsWith("sorted") }, "fixtures: $names")
+        var sorts = 0
+        var ranges = 0
+        var termVectors = 0
+        for (name in names) {
+            val (kucene, lucene) = fixture(name)
+            try {
+                DirectoryReader.open(lucene).use { lReader ->
+                    Lucene9IndexReader.open(kucene).use { kReader ->
+                        assertEquals(lReader.numDocs(), kReader.numDocs, "$name numDocs")
+                        assertEquals(lReader.leaves().size, kReader.leaves().size, "$name leaves")
+                        for ((i, lCtx) in lReader.leaves().withIndex()) {
+                            val l = lCtx.reader()
+                            val k = kReader.leaves()[i].reader
+                            assertEquals(l.maxDoc(), k.maxDoc, "$name maxDoc")
+                            for (doc in 0 until l.maxDoc()) assertEquals(l.liveDocs?.get(doc) ?: true, k.liveDocs?.get(doc) ?: true, "$name live $doc")
+                            for (fi in l.fieldInfos) {
+                                val f = "$name leaf $i ${fi.name}"
+                                if (fi.indexOptions != org.apache.lucene.index.IndexOptions.NONE) compareTerms(f, l, k, fi.name)
+                                if (fi.hasNorms()) compareNorms(f, l, k, fi.name)
+                                if (fi.docValuesType != DocValuesType.NONE) compareDocValues(f, l, k, fi.name, fi.docValuesType)
+                                if (fi.pointDimensionCount > 0) comparePoints(f, l, k, fi.name)
+                                if (fi.vectorDimension > 0) compareVectors(f, l, k, fi.name, fi.vectorEncoding)
+                            }
+                            for (doc in 0 until l.maxDoc()) {
+                                assertEquals(
+                                    l.storedFields().document(doc).fields.map { it.name() to render(it) },
+                                    k.storedFields().document(doc).fields.map { it.name to render(it.value) },
+                                    "$name stored doc $doc",
+                                )
+                            }
+                            termVectors += compareTermVectors("$name leaf $i", l, k)
+                        }
+                        sorts += compareSorts(name, lReader, kReader)
+                        ranges += compareRanges(name, lReader, kReader)
+                        compareKnn(name, lReader, kReader)
+                    }
+                }
+            } catch (t: Throwable) {
+                failures += "$name: ${t::class.simpleName}: ${t.message?.take(300)}"
+            }
+        }
+        assertEquals(emptyList(), failures, failures.joinToString("\n"))
+        assertEquals(true, sorts > 0 && ranges > 0 && termVectors > 0, "compared $sorts sorts, $ranges ranges, $termVectors term vectors")
+    }
+
+    /** Compares the term vectors the store API returns, and returns how many document fields had one. */
+    private fun compareTermVectors(where: String, l: LeafReader, k: KLeafReader): Int {
+        val lVectors = l.termVectors()
+        val kVectors = k.termVectors()
+        var compared = 0
+        for (doc in 0 until l.maxDoc()) {
+            val lFields = lVectors.get(doc)
+            val kFields = kVectors.get(doc)
+            assertEquals(lFields?.toSet().orEmpty(), kFields?.keys.orEmpty(), "$where term vector fields doc $doc")
+            for (field in lFields?.toList().orEmpty()) {
+                val lt = lFields!!.terms(field)
+                val kt = kFields!!.getValue(field)
+                assertEquals(lt.size(), kt.size(), "$where doc $doc $field size")
+                assertEquals(lt.hasPositions(), kt.hasPositions(), "$where doc $doc $field hasPositions")
+                assertEquals(lt.hasOffsets(), kt.hasOffsets(), "$where doc $doc $field hasOffsets")
+                val lte = lt.iterator()
+                val kte = kt.iterator()
+                while (true) {
+                    val term = lte.next()
+                    assertEquals(term?.utf8ToString(), kte.next(), "$where doc $doc $field term")
+                    if (term == null) break
+                    val lp = lte.postings(null, PostingsEnum.ALL.toInt()).also { it.nextDoc() }
+                    val kp = kte.postings(KPostingsEnum.ALL).also { it.nextDoc() }
+                    assertEquals(lp.freq(), kp.freq(), "$where doc $doc $field freq")
+                    if (lt.hasPositions() || lt.hasOffsets()) {
+                        repeat(lp.freq()) {
+                            assertEquals(
+                                listOf(lp.nextPosition(), lp.startOffset(), lp.endOffset()),
+                                listOf(kp.nextPosition(), kp.startOffset(), kp.endOffset()),
+                                "$where doc $doc $field occurrence",
+                            )
+                        }
+                    }
+                }
+                compared++
+            }
+        }
+        return compared
+    }
+
+    /** Sorts by every numeric doc-values field, both ways. */
+    private fun compareSorts(name: String, lReader: DirectoryReader, kReader: com.oddlyclever.kucene.store.index.IndexReader): Int {
+        val fields = lReader.leaves().flatMap { c -> c.reader().fieldInfos.filter { it.docValuesType == DocValuesType.NUMERIC }.map { it.name } }.toSet()
+        for (field in fields) {
+            for (reverse in listOf(false, true)) {
+                val l = org.apache.lucene.search.IndexSearcher(lReader).search(
+                    org.apache.lucene.search.MatchAllDocsQuery(), 50,
+                    org.apache.lucene.search.Sort(org.apache.lucene.search.SortField(field, org.apache.lucene.search.SortField.Type.LONG, reverse).also { it.setMissingValue(0L) }),
+                )
+                val k = com.oddlyclever.kucene.IndexSearcher(kReader).search(
+                    com.oddlyclever.kucene.MatchAllDocsQuery, 50,
+                    com.oddlyclever.kucene.Sort(listOf(com.oddlyclever.kucene.SortField.Numeric(field, reverse))),
+                )
+                assertEquals(l.scoreDocs.map { it.doc }, k.scoreDocs.map { it.docId }, "$name sort by $field reverse=$reverse")
+            }
+        }
+        return fields.size
+    }
+
+    /** Runs a range query over half of each one-dimensional `int` or `long` point field's values. */
+    private fun compareRanges(name: String, lReader: DirectoryReader, kReader: com.oddlyclever.kucene.store.index.IndexReader): Int {
+        val fields = lReader.leaves().flatMap { c ->
+            c.reader().fieldInfos.filter { it.pointDimensionCount == 1 && (it.name.startsWith("int") || it.name.startsWith("long")) }.map { it.name to it.pointNumBytes }
+        }.toSet()
+        for ((field, bytes) in fields) {
+            for ((lo, hi) in listOf(0L to 33L, 10L to 20L, -5L to 1_000_000L)) {
+                val query = if (bytes == 4) {
+                    org.apache.lucene.document.IntPoint.newRangeQuery(field, lo.toInt(), hi.toInt())
+                } else {
+                    org.apache.lucene.document.LongPoint.newRangeQuery(field, lo, hi)
+                }
+                val expected = org.apache.lucene.search.IndexSearcher(lReader).count(query)
+                assertEquals(expected, com.oddlyclever.kucene.IndexSearcher(kReader).count(com.oddlyclever.kucene.LongRangeQuery(field, lo, hi)), "$name $field in $lo..$hi")
+                if (lo < 0) assertEquals(true, expected > 0, "$name $field has values")
+            }
+        }
+        return fields.size
+    }
+
     private fun luceneName(kotlinName: String): String = kotlinName.replace(Regex("([a-z])([A-Z])"), "$1_$2").uppercase()
 
     private fun render(f: org.apache.lucene.index.IndexableField): String = when {
@@ -274,7 +410,7 @@ class Lucene9And10IndexParityTest {
 
     private fun ByteArray.toHex(): String = joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
 
-    private fun compareTerms(f: String, l: LeafReader, k: Lucene10LeafReader, field: String) {
+    private fun compareTerms(f: String, l: LeafReader, k: KLeafReader, field: String) {
         val lTerms = l.terms(field) ?: return assertEquals(null, k.terms(field), "$f terms")
         val kTerms = k.terms(field)!!
         assertEquals(lTerms.size(), kTerms.size(), "$f numTerms")
@@ -318,7 +454,7 @@ class Lucene9And10IndexParityTest {
         }
     }
 
-    private fun compareNorms(f: String, l: LeafReader, k: Lucene10LeafReader, field: String) {
+    private fun compareNorms(f: String, l: LeafReader, k: KLeafReader, field: String) {
         val ln = l.getNormValues(field)
         val kn = k.norms(field)
         for (doc in 0 until l.maxDoc()) {
@@ -329,7 +465,7 @@ class Lucene9And10IndexParityTest {
         }
     }
 
-    private fun compareDocValues(f: String, l: LeafReader, k: Lucene10LeafReader, field: String, type: DocValuesType) {
+    private fun compareDocValues(f: String, l: LeafReader, k: KLeafReader, field: String, type: DocValuesType) {
         when (type) {
             DocValuesType.NUMERIC -> {
                 val lv = l.getNumericDocValues(field)
@@ -394,7 +530,7 @@ class Lucene9And10IndexParityTest {
         }
     }
 
-    private fun comparePoints(f: String, l: LeafReader, k: Lucene10LeafReader, field: String) {
+    private fun comparePoints(f: String, l: LeafReader, k: KLeafReader, field: String) {
         val lp = l.getPointValues(field) ?: return
         val lPoints = ArrayList<String>()
         lp.intersect(object : PointValues.IntersectVisitor {
@@ -413,7 +549,7 @@ class Lucene9And10IndexParityTest {
         assertEquals(lp.maxPackedValue.toHex(), kp.maxPackedValue.toHex(), "$f max")
     }
 
-    private fun compareVectors(f: String, l: LeafReader, k: Lucene10LeafReader, field: String, encoding: org.apache.lucene.index.VectorEncoding) {
+    private fun compareVectors(f: String, l: LeafReader, k: KLeafReader, field: String, encoding: org.apache.lucene.index.VectorEncoding) {
         if (encoding == org.apache.lucene.index.VectorEncoding.FLOAT32) {
             val lv = l.getFloatVectorValues(field)
             val kv = k.floatVectorValues(field)!!

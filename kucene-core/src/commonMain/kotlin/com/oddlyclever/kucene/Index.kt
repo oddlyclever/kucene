@@ -348,11 +348,13 @@ public class InMemoryIndex(
     /** Number of indexed documents. */
     public val numDocs: Int get() = storedDocs.size
 
-    /** Indexes [document] and returns its assigned 0-based document ID. */
+    /**
+     * Indexes [document] and returns its assigned 0-based document ID. The index keeps its own copy of the
+     * stored values, so [document] and its fields can be changed and reused for the next document, as in Lucene.
+     */
     public fun addDocument(document: Document): Int {
         val docId = storedDocs.size
-        val storedFields = document.fields.filter { it.stored }
-        storedDocs.add(Document(storedFields))
+        storedDocs.add(storedCopy(document))
 
         val lengthsByField = mutableMapOf<String, Int>()
         // Every token counts toward the field's total term frequency (and so the average length),
@@ -468,8 +470,20 @@ public class InMemoryIndex(
         return docId
     }
 
-    /** Returns the stored fields of [docId]. */
-    public fun document(docId: Int): Document = storedDocs[docId]
+    /** Returns a new document holding the stored fields of [docId]; changing it does not change the index. */
+    public fun document(docId: Int): Document = storedCopy(storedDocs[docId])
+
+    /** The stored fields of [document], each a new instance, so later changes to a field do not reach the copy. */
+    private fun storedCopy(document: Document): Document = Document(
+        document.fields.filter { it.stored }.map { field ->
+            when (field) {
+                is TextField -> field.copy()
+                is StringField -> field.copy()
+                is StoredField -> field.copy()
+                else -> StoredField(field.name, field.value)
+            }
+        },
+    )
 
     /**
      * Exposes a point-in-time [IndexReader] snapshot over this index so [IndexSearcher] and

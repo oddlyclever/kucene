@@ -1,7 +1,9 @@
 package com.oddlyclever.kucene.compat.lucene10
 
-import com.oddlyclever.kucene.compat.lucene.DocValuesField
+import com.oddlyclever.kucene.compat.lucene.ArrayDocIdSetIterator
+import com.oddlyclever.kucene.compat.lucene.ArrayNumericDocValues
 import com.oddlyclever.kucene.compat.lucene.IndexSortField
+import com.oddlyclever.kucene.compat.lucene.SegmentValueReaders
 import com.oddlyclever.kucene.compat.lucene.Lucene102BinarizedFieldVectors
 import com.oddlyclever.kucene.compat.lucene.Lucene102BinaryQuantizedVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene104HnswScalarQuantizedVectorsFormat
@@ -12,17 +14,17 @@ import com.oddlyclever.kucene.compat.lucene.Lucene99ScalarQuantizedVectorsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene9xHnswVectorsFormats
 import com.oddlyclever.kucene.compat.lucene.FieldVectors
 import com.oddlyclever.kucene.compat.lucene.Lucene99HnswVectorsFormat
-import com.oddlyclever.kucene.compat.lucene.NumericPointUtils
 import com.oddlyclever.kucene.compat.lucene.QuantizedFieldVectors
 import com.oddlyclever.kucene.compat.lucene.SortMissingValue
 import com.oddlyclever.kucene.compat.lucene.SortType
 import com.oddlyclever.kucene.compat.lucene.TrieWriter
-import com.oddlyclever.kucene.store.index.ArraySortedDocValues
-import com.oddlyclever.kucene.store.index.ArraySortedSetDocValues
 import com.oddlyclever.kucene.store.index.BinaryDocValues
 import com.oddlyclever.kucene.store.index.Bits
 import com.oddlyclever.kucene.store.index.ByteVectorValues
 import com.oddlyclever.kucene.store.index.DocIdSetIterator
+import com.oddlyclever.kucene.store.index.DocValuesSkipper
+import com.oddlyclever.kucene.store.index.PointValues
+import com.oddlyclever.kucene.store.index.TermVectors
 import com.oddlyclever.kucene.store.index.Float16VectorValues
 import com.oddlyclever.kucene.store.index.FloatVectorValues
 import com.oddlyclever.kucene.store.index.IndexReader
@@ -68,6 +70,7 @@ public class Lucene10LeafReader internal constructor(internal val segment: Lucen
     /** The segment this reader reads, like Lucene's `SegmentReader.getSegmentInfo`. */
     public fun getSegmentInfo(): com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo = segment.commit
 
+    private val values = SegmentValueReaders(segment.fieldInfos, segment.docValues, segment.points, segment.termVectors)
     private val termsCache = HashMap<String, Terms?>()
     private val vectorsCache = HashMap<String, FloatVectorValues?>()
     private val byteVectorsCache = HashMap<String, ByteVectorValues?>()
@@ -142,114 +145,35 @@ public class Lucene10LeafReader internal constructor(internal val segment: Lucen
         })
     }
 
-    override fun numericDocValues(field: String): NumericDocValues? = when (val dv = segment.docValues(field)) {
-        is DocValuesField.Numeric -> ArrayNumericDocValues(dv.docs, dv.values)
-        is DocValuesField.SortedNumeric -> ArrayNumericDocValues(dv.docs, LongArray(dv.docs.size) { dv.values[it][0] })
-        else -> null
-    }
+    override fun numericDocValues(field: String): NumericDocValues? = values.numericDocValues(field)
 
-    override fun sortedDocValues(field: String): SortedDocValues? = when (val dv = segment.docValues(field)) {
-        is DocValuesField.Sorted -> ArraySortedDocValues(dv.docs, dv.values.map { it.decodeToString() })
-        is DocValuesField.SortedSet -> ArraySortedDocValues(dv.docs, dv.values.map { it[0].decodeToString() })
-        else -> null
-    }
+    override fun sortedDocValues(field: String): SortedDocValues? = values.sortedDocValues(field)
 
-    override fun binaryDocValues(field: String): BinaryDocValues? = when (val dv = segment.docValues(field)) {
-        is DocValuesField.Binary -> ArrayBinaryDocValues(dv.docs, dv.values)
-        else -> null
-    }
+    override fun binaryDocValues(field: String): BinaryDocValues? = values.binaryDocValues(field)
 
-    override fun sortedNumericDocValues(field: String): SortedNumericDocValues? = when (val dv = segment.docValues(field)) {
-        is DocValuesField.SortedNumeric -> ArraySortedNumericDocValues(dv.docs, dv.values)
-        else -> null
-    }
+    override fun sortedNumericDocValues(field: String): SortedNumericDocValues? = values.sortedNumericDocValues(field)
 
-    override fun singleValuedNumericDocValues(field: String): NumericDocValues? = when (val dv = segment.docValues(field)) {
-        is DocValuesField.Numeric -> ArrayNumericDocValues(dv.docs, dv.values)
-        is DocValuesField.SortedNumeric -> if (dv.values.all { it.size <= 1 }) {
-            ArrayNumericDocValues(dv.docs, LongArray(dv.docs.size) { dv.values[it][0] })
-        } else {
-            null
-        }
-        else -> null
-    }
+    override fun singleValuedNumericDocValues(field: String): NumericDocValues? = values.singleValuedNumericDocValues(field)
 
-    override fun sortedSetDocValues(field: String): SortedSetDocValues? = when (val dv = segment.docValues(field)) {
-        is DocValuesField.SortedSet -> ArraySortedSetDocValues(dv.docs, dv.values.map { v -> v.map { it.decodeToString() } })
-        else -> null
-    }
+    override fun sortedSetDocValues(field: String): SortedSetDocValues? = values.sortedSetDocValues(field)
 
-    override fun longPointRange(field: String, minValue: Long, maxValue: Long): DocIdSetIterator? {
-        val points = segment.points?.get(field) ?: return null
-        if (points.config.numIndexDims != 1) return null
-        if (minValue > maxValue) return ArrayDocIdSetIterator(IntArray(0))
-        return when (points.config.bytesPerDim) {
-            8 -> ArrayDocIdSetIterator(points.rangeQuery(NumericPointUtils.encodeLong(minValue), NumericPointUtils.encodeLong(maxValue)))
-            4 -> {
-                if (maxValue < Int.MIN_VALUE || minValue > Int.MAX_VALUE) {
-                    ArrayDocIdSetIterator(IntArray(0))
-                } else {
-                    val lo = minValue.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-                    val hi = maxValue.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-                    ArrayDocIdSetIterator(points.rangeQuery(NumericPointUtils.encodeInt(lo), NumericPointUtils.encodeInt(hi)))
-                }
-            }
-            else -> null
-        }
-    }
+    override fun longPointRange(field: String, minValue: Long, maxValue: Long): DocIdSetIterator? =
+        values.longPointRange(field, minValue, maxValue)
 
-    override fun doublePointRange(field: String, minValue: Double, maxValue: Double): DocIdSetIterator? {
-        val points = segment.points?.get(field) ?: return null
-        if (points.config.numIndexDims != 1 || points.config.bytesPerDim != 8) return null
-        if (minValue.isNaN() || maxValue.isNaN() || minValue.compareTo(maxValue) > 0) {
-            return ArrayDocIdSetIterator(IntArray(0))
-        }
-        return ArrayDocIdSetIterator(points.rangeQuery(NumericPointUtils.encodeDouble(minValue), NumericPointUtils.encodeDouble(maxValue)))
-    }
+    override fun doublePointRange(field: String, minValue: Double, maxValue: Double): DocIdSetIterator? =
+        values.doublePointRange(field, minValue, maxValue)
 
-    override fun pointValues(field: String): com.oddlyclever.kucene.store.index.PointValues? = segment.points?.get(field)
+    override fun pointValues(field: String): PointValues? = values.pointValues(field)
 
-    override fun docValuesSkipper(field: String): com.oddlyclever.kucene.store.index.DocValuesSkipper? =
-        segment.docValues(field)?.skipIndex?.newSkipper()
+    override fun docValuesSkipper(field: String): DocValuesSkipper? = values.docValuesSkipper(field)
 
-    override fun visitPoints(field: String, visit: (docId: Int, packedValue: ByteArray) -> Unit): Boolean {
-        val points = segment.points?.get(field) ?: return false
-        points.intersect(object : com.oddlyclever.kucene.compat.lucene.PointIntersectVisitor {
-            override fun visit(docId: Int) = Unit
+    override fun visitPoints(field: String, visit: (docId: Int, packedValue: ByteArray) -> Unit): Boolean =
+        values.visitPoints(field, visit)
 
-            override fun visit(docId: Int, packedValue: ByteArray) = visit(docId, packedValue.copyOf())
+    override fun latLonPoints(field: String, boxes: List<IntArray>, accept: (lat: Int, lon: Int) -> Boolean): DocIdSetIterator? =
+        values.latLonPoints(field, boxes, accept)
 
-            override fun compare(minPackedValue: ByteArray, maxPackedValue: ByteArray): com.oddlyclever.kucene.compat.lucene.PointRelation =
-                com.oddlyclever.kucene.compat.lucene.PointRelation.CellCrossesQuery
-        })
-        return true
-    }
-
-    override fun latLonPoints(field: String, boxes: List<IntArray>, accept: (lat: Int, lon: Int) -> Boolean): DocIdSetIterator? {
-        val points = segment.points?.get(field) ?: return null
-        if (points.config.numDims != 2 || points.config.bytesPerDim != 4) return null
-        val matched = HashSet<Int>()
-        points.intersect(object : com.oddlyclever.kucene.compat.lucene.PointIntersectVisitor {
-            override fun visit(docId: Int) = Unit
-
-            override fun visit(docId: Int, packedValue: ByteArray) {
-                val lat = NumericPointUtils.sortableBytesToInt(packedValue, 0)
-                val lon = NumericPointUtils.sortableBytesToInt(packedValue, 4)
-                if (boxes.any { lat >= it[0] && lat <= it[1] && lon >= it[2] && lon <= it[3] } && accept(lat, lon)) matched += docId
-            }
-
-            override fun compare(minPackedValue: ByteArray, maxPackedValue: ByteArray): com.oddlyclever.kucene.compat.lucene.PointRelation {
-                val minLat = NumericPointUtils.sortableBytesToInt(minPackedValue, 0)
-                val maxLat = NumericPointUtils.sortableBytesToInt(maxPackedValue, 0)
-                val minLon = NumericPointUtils.sortableBytesToInt(minPackedValue, 4)
-                val maxLon = NumericPointUtils.sortableBytesToInt(maxPackedValue, 4)
-                val overlaps = boxes.any { maxLat >= it[0] && minLat <= it[1] && maxLon >= it[2] && minLon <= it[3] }
-                // Cells are never reported inside: every candidate goes through accept, as Lucene's cross-cell test does.
-                return if (overlaps) com.oddlyclever.kucene.compat.lucene.PointRelation.CellCrossesQuery else com.oddlyclever.kucene.compat.lucene.PointRelation.CellOutsideQuery
-            }
-        })
-        return ArrayDocIdSetIterator(matched.sorted().toIntArray())
-    }
+    override fun termVectors(): TermVectors = values.termVectors()
 
     override fun vectorGraph(field: String): VectorGraph? = graphCache.getOrPut(field) {
         val info = segment.fieldInfos[field] ?: return@getOrPut null
@@ -473,102 +397,6 @@ internal class MaterializedTerms(
 
         override fun impacts(flags: Int): ImpactsEnum = ArrayPostingsEnum(entries[i].second)
     }
-}
-
-private class ArrayDocIdSetIterator(private val docs: IntArray) : DocIdSetIterator() {
-    private var i = -1
-
-    override fun docID(): Int = if (i < 0) -1 else if (i >= docs.size) NO_MORE_DOCS else docs[i]
-
-    override fun nextDoc(): Int {
-        i++
-        return docID()
-    }
-
-    override fun advance(target: Int): Int {
-        while (docID() < target) nextDoc()
-        return docID()
-    }
-
-    override fun cost(): Long = docs.size.toLong()
-}
-
-internal class ArrayNumericDocValues(private val docs: IntArray, private val values: LongArray) : NumericDocValues() {
-    private var i = -1
-
-    override fun docID(): Int = if (i < 0) -1 else if (i >= docs.size) NO_MORE_DOCS else docs[i]
-
-    override fun nextDoc(): Int {
-        i++
-        return docID()
-    }
-
-    override fun advance(target: Int): Int {
-        while (docID() < target) nextDoc()
-        return docID()
-    }
-
-    override fun advanceExact(target: Int): Boolean {
-        val at = docs.binarySearchInts(target)
-        if (at >= 0) i = at
-        return at >= 0
-    }
-
-    override fun longValue(): Long = values[i]
-
-    override fun cost(): Long = docs.size.toLong()
-}
-
-private class ArraySortedNumericDocValues(private val docs: IntArray, private val values: List<LongArray>) : SortedNumericDocValues() {
-    private var i = -1
-
-    override fun docID(): Int = if (i < 0) -1 else if (i >= docs.size) NO_MORE_DOCS else docs[i]
-
-    override fun nextDoc(): Int {
-        i++
-        return docID()
-    }
-
-    override fun advance(target: Int): Int {
-        while (docID() < target) nextDoc()
-        return docID()
-    }
-
-    override fun advanceExact(target: Int): Boolean {
-        val at = docs.binarySearchInts(target)
-        if (at >= 0) i = at
-        return at >= 0
-    }
-
-    override fun longValues(): LongArray = values[i].sortedArray()
-
-    override fun cost(): Long = docs.size.toLong()
-}
-
-private class ArrayBinaryDocValues(private val docs: IntArray, private val values: List<ByteArray>) : BinaryDocValues() {
-    private var i = -1
-
-    override fun docID(): Int = if (i < 0) -1 else if (i >= docs.size) NO_MORE_DOCS else docs[i]
-
-    override fun nextDoc(): Int {
-        i++
-        return docID()
-    }
-
-    override fun advance(target: Int): Int {
-        while (docID() < target) nextDoc()
-        return docID()
-    }
-
-    override fun advanceExact(target: Int): Boolean {
-        val at = docs.binarySearchInts(target)
-        if (at >= 0) i = at
-        return at >= 0
-    }
-
-    override fun binaryValue(): ByteArray = values[i]
-
-    override fun cost(): Long = docs.size.toLong()
 }
 
 private fun IntArray.binarySearchInts(key: Int): Int {

@@ -1,5 +1,6 @@
 package com.oddlyclever.kucene.compat.lucene10
 
+import com.oddlyclever.kucene.compat.lucene.ArrayNumericDocValues
 import com.oddlyclever.kucene.compat.lucene.BkdConfig
 import com.oddlyclever.kucene.compat.lucene.DocValuesField
 import com.oddlyclever.kucene.compat.lucene.DocValuesSkipIndexType

@@ -1,0 +1,117 @@
+# .github/workflows/publish.yml
+#
+# Publishes to Maven Central when master is updated, which under gitflow is when a release branch is finished. The version
+# is versionName in gradle/libs.versions.toml, so it must be bumped on the release branch. A push to master that does not
+# carry a new version is skipped, not failed. Nothing is published unless the tests pass, and the GitHub release is
+# created last, so it never announces a version that did not reach Central.
+
+name: Publish
+
+on:
+  push:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Look for a new version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Compare with the tags and Maven Central
+        id: version
+        run: |
+          VERSION=$(sed -n 's/^versionName = "\(.*\)"$/\1/p' gradle/libs.versions.toml)
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          # A tag on another commit means this version was already released and has not been bumped since.
+          TAGGED=$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}" || true)
+          if [ -n "$TAGGED" ] && [ "$TAGGED" != "$GITHUB_SHA" ]; then
+            echo "::notice::v$VERSION is already tagged on another commit. Skipping."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          URL="https://repo1.maven.org/maven2/com/oddlyclever/kucene/kucene-store/$VERSION/kucene-store-$VERSION.pom"
+          STATUS=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "$URL")
+          case "$STATUS" in
+            200) echo "::notice::$VERSION is already on Maven Central. Skipping."
+                 echo "publish=false" >> "$GITHUB_OUTPUT" ;;
+            404) echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "::error::Maven Central answered $STATUS for $URL"; exit 1 ;;
+          esac
+
+  test:
+    name: Test
+    needs: version
+    if: needs.version.outputs.publish == 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 21
+      - name: Run the JVM and macOS tests
+        run: ./gradlew jvmTest macosArm64Test
+
+  publish:
+    name: Publish to Maven Central
+    needs: [ version, test ]
+    # The Apple targets only build on macOS; every other target cross-compiles from there.
+    runs-on: macos-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 21
+      - name: Check that the signing key is set
+        env:
+          SIGNING_KEY: ${{ secrets.GPG_KEY_CONTENTS }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The GPG_KEY_CONTENTS secret is not set, so nothing can be published."
+            exit 1
+          fi
+      - name: Upload, validate and release
+        run: ./gradlew publishToMavenCentral --no-configuration-cache
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyId: ${{ secrets.SIGNING_KEY_ID }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.GPG_KEY_CONTENTS }}
+
+  github-release:
+    name: Create the GitHub release
+    needs: [ version, publish ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release view "v$VERSION" > /dev/null 2>&1 ||
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Kucene $VERSION" --generate-notes

@@ -10,7 +10,7 @@ The repository is private today and will be made public. Write everything as if 
 
 **Never commit personal details.** Concretely, that means no real names in prose or code comments, no personal email addresses, no machine or hostnames, no absolute home paths, no employer, client or private project names, no names of private tools or internal services, no internal tracker keys or instance URLs, and nothing about the maintainer's business, billing, tax position or working habits. Verbatim quotes from a working conversation are the most common way all of this leaks at once; a design discussion is full of them.
 
-The exceptions are deliberate and narrow: the copyright line in `LICENSE` and `NOTICE`, maintainer attribution in `README.md`, and the published Maven coordinates (`com.oddlyclever:kucene-*`) used in build files and as worked examples. Do not add to that list without being asked, and do not strip what is on it.
+The exceptions are deliberate and narrow: the copyright line in `LICENSE` and `NOTICE`, maintainer attribution in `README.md`, and the published Maven coordinates (`com.oddlyclever.kucene:kucene-*`) used in build files and as worked examples. Do not add to that list without being asked, and do not strip what is on it.
 
 Authorship of the library is fine; identity beyond it is not. A GitHub handle is the right granularity: it is already public, and it is the name the project is known by.
 

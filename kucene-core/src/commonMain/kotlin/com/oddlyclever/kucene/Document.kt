@@ -3,10 +3,10 @@ package com.oddlyclever.kucene
 /**
  * A single field attached to a [Document].
  *
- * Kucene models fields as an immutable sealed hierarchy rather than Lucene Java's mutable
- * `Field` + `IndexableField` class, so setter/stream plumbing (`set*Value`, `readerValue`,
- * `tokenStream`, `tokenStreamValue`, `fieldType`, `invertableType`, `storedValue`) is
- * intentionally omitted.
+ * Kucene models fields as a sealed hierarchy with one class per kind of field, rather than Lucene Java's single
+ * `Field` + `IndexableField` class. A field's value can be changed with its typed setter (`setStringValue`,
+ * `setLongValue` and so on) and the instance reused for the next document, as in Lucene; an index copies the value
+ * when the document is added.
  *
  * - [TextField]: tokenised by an [Analyzer], indexed with positions for BM25 and phrase search, and optionally stored.
  * - [StringField]: indexed as a single un-tokenised exact term (for IDs, levels, or tags), and optionally stored.
@@ -122,12 +122,9 @@ public data class DoublePointField(
 }
 
 /**
- * A 64-bit integer doc-values field stored per document for sorting via [SortField.Numeric].
- */
-/**
  * A point of any dimension count, given as its packed bytes ([bytesPerDim] sortable bytes per dimension), like
  * a Lucene point field of a custom type. Indexed for [PointPredicateQuery] and other point visitors; it is
- * not stored. Kept by [InMemoryIndex]; the native format does not write it.
+ * not stored.
  */
 public open class PackedPointField(
     override val name: String,
@@ -163,7 +160,7 @@ public open class PackedPointField(
 
 /**
  * One value of a multi-valued 64-bit doc-values field, like Lucene's `SortedNumericDocValuesField`: a document
- * may carry several, read back in ascending order. Kept by [InMemoryIndex]; the native format does not write it.
+ * may carry several, read back in ascending order.
  */
 public data class SortedNumericDocValuesField(
     override val name: String,

@@ -2,7 +2,7 @@
 
 Kucene matches Lucene 10.6's behaviour (the same index files, hits, scores and errors, checked by differential tests) but not every one of its signatures. Where Kucene's API is shaped differently, this page names the Lucene API and what replaces it. The decision and the list of what Kucene cannot do are in [ADR-0017](knowledge/decisions/ADR-0017-kotlin-api-shapes-with-lucene-behaviour.md); Lucene API left out on purpose is in [ADR-0007](knowledge/decisions/ADR-0007-lucene-api-left-out.md).
 
-`com.oddlyclever:kucene-lucene-api` (package `com.oddlyclever.kucene.lucene`) adds Lucene-named aliases for the four shape differences, so ported code needs fewer edits. Import them in place of Lucene's classes.
+`com.oddlyclever.kucene:kucene-lucene-api` (package `com.oddlyclever.kucene.lucene`) adds Lucene-named aliases for the four shape differences, so ported code needs fewer edits. Import them in place of Lucene's classes.
 
 ## The four shape differences
 

@@ -2,20 +2,26 @@ package com.oddlyclever.kucene.nativeformat.v1
 
 import com.oddlyclever.kucene.Analyzer
 import com.oddlyclever.kucene.StandardAnalyzer
+import com.oddlyclever.kucene.compat.lucene.BkdConfig
 import com.oddlyclever.kucene.compat.lucene.DocValuesSkipIndexType
 import com.oddlyclever.kucene.compat.lucene.DocValuesType as ApacheDocValuesType
 import com.oddlyclever.kucene.compat.lucene.FieldInfo as ApacheFieldInfo
 import com.oddlyclever.kucene.compat.lucene.FieldInfos as ApacheFieldInfos
 import com.oddlyclever.kucene.compat.lucene.FieldNorms
+import com.oddlyclever.kucene.compat.lucene.FieldPoints
 import com.oddlyclever.kucene.compat.lucene.IndexFileNames
 import com.oddlyclever.kucene.compat.lucene.IndexOptions as ApacheIndexOptions
+import com.oddlyclever.kucene.compat.lucene.Lucene90DocValuesFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene90NormsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene90PointsFormat
+import com.oddlyclever.kucene.compat.lucene.Lucene90PointsReader
 import com.oddlyclever.kucene.compat.lucene.Lucene90StoredFieldsFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene94FieldInfosFormat
 import com.oddlyclever.kucene.compat.lucene.Lucene99SegmentInfoFormat
 import com.oddlyclever.kucene.compat.lucene.LuceneVersion
 import com.oddlyclever.kucene.compat.lucene.SegmentCommitInfo
 import com.oddlyclever.kucene.compat.lucene.SegmentInfo as ApacheSegmentInfo
+import com.oddlyclever.kucene.compat.lucene.SegmentValueReaders
 import com.oddlyclever.kucene.compat.lucene.StoredFieldValue
 import com.oddlyclever.kucene.compat.lucene.StoredFieldsReader
 import com.oddlyclever.kucene.compat.lucene.StoredValue as ApacheStoredValue
@@ -39,21 +45,30 @@ import com.oddlyclever.kucene.nativeformat.NativeIndexReader
 import com.oddlyclever.kucene.nativeformat.NativeIndexWriter
 import com.oddlyclever.kucene.nativeformat.NativeIndexWriterConfig
 import com.oddlyclever.kucene.nativeformat.NativeSegmentCodec
+import com.oddlyclever.kucene.nativeformat.NativeSegmentValues
 import com.oddlyclever.kucene.nativeformat.NativeVectorSectionCodec
 import com.oddlyclever.kucene.nativeformat.TieredMergePolicy
+import com.oddlyclever.kucene.store.CorruptIndexException
 import com.oddlyclever.kucene.store.Directory
+import com.oddlyclever.kucene.store.index.BinaryDocValues
 import com.oddlyclever.kucene.store.index.Bits
+import com.oddlyclever.kucene.store.index.DocIdSetIterator
 import com.oddlyclever.kucene.store.index.DocValuesType as StoreDocValuesType
 import com.oddlyclever.kucene.store.index.FieldInfo as StoreFieldInfo
 import com.oddlyclever.kucene.store.index.FieldInfos as StoreFieldInfos
+import com.oddlyclever.kucene.store.index.ByteVectorValues
 import com.oddlyclever.kucene.store.index.FloatVectorValues
 import com.oddlyclever.kucene.store.index.IndexOptions as StoreIndexOptions
 import com.oddlyclever.kucene.store.index.LeafReader
 import com.oddlyclever.kucene.store.index.NumericDocValues
+import com.oddlyclever.kucene.store.index.PointValues
 import com.oddlyclever.kucene.store.index.PostingsEnum
 import com.oddlyclever.kucene.store.index.SeekStatus
 import com.oddlyclever.kucene.store.index.SegmentInfo as StoreSegmentInfo
 import com.oddlyclever.kucene.store.index.SegmentWriteData
+import com.oddlyclever.kucene.store.index.SortedDocValues
+import com.oddlyclever.kucene.store.index.SortedNumericDocValues
+import com.oddlyclever.kucene.store.index.SortedSetDocValues
 import com.oddlyclever.kucene.store.index.StoredDocument
 import com.oddlyclever.kucene.store.index.StoredFieldEntry
 import com.oddlyclever.kucene.store.index.StoredFields
@@ -69,8 +84,12 @@ import com.oddlyclever.kucene.store.index.VectorSimilarityKind
  * Packs an immutable segment directly into a single 64-byte-aligned `.kseg` container with
  * per-section and TOC CRC-32 checksums, reusing `:kucene-compat-lucene` and Lucene 10.3/10.4 building
  * blocks (`SegmentInfos`, `Lucene94FieldInfosFormat`, `Lucene90StoredFieldsFormat`,
- * `Lucene90NormsFormat`, `Lucene103BlockTreeTerms*`, `Lucene104Postings*`) plus an optional
- * pluggable [NativeVectorSectionCodec].
+ * `Lucene90NormsFormat`, `Lucene103BlockTreeTerms*`, `Lucene104Postings*`, `Lucene90PointsFormat`,
+ * `Lucene90DocValuesFormat`) plus an optional pluggable [NativeVectorSectionCodec].
+ *
+ * A segment has point and doc-values sections only when a field has points or doc values, and its field infos say
+ * which fields those are. A `.kseg` file written before the format had these sections declares no such field, so it
+ * reads as an index without points or doc values, which is what it holds (ADR-0019).
  */
 public class KuceneNativeV1Codec(
     public val vectorCodec: NativeVectorSectionCodec = Lucene99VectorSectionCodec,
@@ -91,6 +110,10 @@ public class KuceneNativeV1Codec(
         }
     }
 
+    /**
+     * Writes [data] as a segment. [SegmentWriteData] carries no points or doc values, so a field that declares either is
+     * refused with [IllegalArgumentException]; [writeNativeSegment] takes them.
+     */
     public override fun writeSegment(directory: Directory, data: SegmentWriteData): StoreSegmentInfo {
         val commit = writeNativeSegment(directory, data)
         return data.segmentInfo.copy(
@@ -100,7 +123,18 @@ public class KuceneNativeV1Codec(
         )
     }
 
-    public override fun writeNativeSegment(directory: Directory, data: SegmentWriteData): SegmentCommitInfo {
+    /**
+     * Writes [data] and [values] as one `.kseg` file.
+     *
+     * @throws IllegalArgumentException if a field declares term vectors, which the format has no section for, or its
+     * declared points or doc values differ from what [values] holds. Nothing is written then.
+     */
+    public override fun writeNativeSegment(
+        directory: Directory,
+        data: SegmentWriteData,
+        values: NativeSegmentValues,
+    ): SegmentCommitInfo {
+        checkStorable(data, values)
         val segName = data.segmentInfo.name
         val segId = data.segmentInfo.id
         val maxDoc = data.segmentInfo.maxDoc
@@ -126,6 +160,10 @@ public class KuceneNativeV1Codec(
                 if (fi.name in activeVectorFields && fi.hasVectors) {
                     attrs[PER_FIELD_VECTORS_FORMAT_KEY] = vectorCodec.name
                     attrs[PER_FIELD_VECTORS_SUFFIX_KEY] = "0"
+                }
+                if (fi.docValuesType != StoreDocValuesType.NONE) {
+                    attrs[PER_FIELD_DOC_VALUES_FORMAT_KEY] = Lucene90DocValuesFormat.NAME
+                    attrs[PER_FIELD_DOC_VALUES_SUFFIX_KEY] = "0"
                 }
                 fi.toApache(attrs)
             },
@@ -260,7 +298,30 @@ public class KuceneNativeV1Codec(
                 )
             }
 
-            // 6. SegmentInfo metadata (.si)
+            // 6. Points (.kdm/.kdi/.kdd)
+            val pointFields = apacheFieldInfos.filter { it.pointDimensionCount > 0 }
+            if (pointFields.isNotEmpty()) {
+                sink.writeMultiSectionGroup { dir ->
+                    Lucene90PointsFormat.write(
+                        dir,
+                        sectionSegmentInfo,
+                        pointFields.map { fi ->
+                            val config = BkdConfig(fi.pointDimensionCount, fi.pointIndexDimensionCount, fi.pointNumBytes)
+                            FieldPoints.fromPairs(fi.number, config, values.points[fi.name].orEmpty())
+                        },
+                    )
+                }
+            }
+
+            // 7. Doc values (.dvm/.dvd/.dvs/.dvp)
+            val docValuesFields = apacheFieldInfos.filter { it.docValuesType != ApacheDocValuesType.None }
+            if (docValuesFields.isNotEmpty()) {
+                sink.writeMultiSectionGroup { dir ->
+                    Lucene90DocValuesFormat.write(dir, sectionSegmentInfo, docValuesFields.map { it to values.docValues.getValue(it.name) })
+                }
+            }
+
+            // 8. SegmentInfo metadata (.si)
             val sectionNames = sink.writtenSections()
                 .map { it.name }
                 .filter { name -> IndexFileNames.parseSegmentName(name) == segName }
@@ -273,6 +334,21 @@ public class KuceneNativeV1Codec(
 
         val externalSegmentInfo = sectionSegmentInfo.copy(files = setOf(ksegFile))
         return SegmentCommitInfo(externalSegmentInfo, id = IndexFileNames.randomId())
+    }
+
+    private fun checkStorable(data: SegmentWriteData, values: NativeSegmentValues) {
+        for (fi in data.fieldInfos) {
+            require(!fi.storeTermVector) { "Field '${fi.name}' declares term vectors, which the native format does not store" }
+            require((fi.docValuesType != StoreDocValuesType.NONE) == (fi.name in values.docValues)) {
+                "Field '${fi.name}' declares ${fi.docValuesType} doc values, but the segment ${if (fi.name in values.docValues) "has some" else "has none"}"
+            }
+            require((fi.pointDimensionCount > 0) == (fi.name in values.points)) {
+                "Field '${fi.name}' declares ${fi.pointDimensionCount} point dimensions, but the segment ${if (fi.name in values.points) "has points" else "has none"}"
+            }
+        }
+        for (name in values.docValues.keys + values.points.keys) {
+            requireNotNull(data.fieldInfos.fieldInfo(name)) { "Field '$name' has values but no field info" }
+        }
     }
 
     public override fun openReader(directory: Directory, segmentInfo: StoreSegmentInfo, liveDocs: Bits?): LeafReader {
@@ -319,6 +395,13 @@ public class KuceneNativeV1Codec(
                 null
             }
 
+            if (apacheFieldInfos.any { it.pointDimensionCount > 0 }) {
+                requireSections(ksegReader, seg.name, "", listOf("kdm", "kdi", "kdd"), "points")
+            }
+            if (apacheFieldInfos.any { it.docValuesType != ApacheDocValuesType.None }) {
+                requireSections(ksegReader, seg.name, "_${Lucene90DocValuesFormat.SUFFIX}", listOf("dvm", "dvd", "dvs", "dvp"), "doc values")
+            }
+
             val vectorsByName = vectorCodec.openVectors(sectionSi, apacheFieldInfos, ksegReader)
 
             val leaf = KuceneNativeV1LeafReader(
@@ -329,6 +412,7 @@ public class KuceneNativeV1Codec(
                 normsByNum = normsByNum,
                 blockTree = blockTreeReader,
                 vectorsByName = vectorsByName,
+                sectionSegmentInfo = sectionSi,
                 liveDocs = liveDocs,
                 delCount = commit.delCount,
                 maxDoc = sectionSi.maxDoc,
@@ -342,6 +426,15 @@ public class KuceneNativeV1Codec(
         }
     }
 
+    private fun requireSections(kseg: KsegReader, segmentName: String, suffix: String, extensions: List<String>, what: String) {
+        for (extension in extensions) {
+            val section = "$segmentName$suffix.$extension"
+            if (section !in kseg.sections) {
+                throw CorruptIndexException("${kseg.fileName} declares fields with $what but has no '$section' section")
+            }
+        }
+    }
+
     public companion object {
         /** Codec identifier recorded in `segments_N` for v1 native segments. */
         public const val CODEC_NAME: String = "KuceneNative1"
@@ -349,6 +442,8 @@ public class KuceneNativeV1Codec(
         private const val POSTINGS_SUFFIX = "${POSTINGS_FORMAT_NAME}_0"
         private const val PER_FIELD_POSTINGS_FORMAT_KEY = "PerFieldPostingsFormat.format"
         private const val PER_FIELD_POSTINGS_SUFFIX_KEY = "PerFieldPostingsFormat.suffix"
+        private const val PER_FIELD_DOC_VALUES_FORMAT_KEY = "PerFieldDocValuesFormat.format"
+        private const val PER_FIELD_DOC_VALUES_SUFFIX_KEY = "PerFieldDocValuesFormat.suffix"
         private const val PER_FIELD_VECTORS_FORMAT_KEY = "PerFieldKnnVectorsFormat.format"
         private const val PER_FIELD_VECTORS_SUFFIX_KEY = "PerFieldKnnVectorsFormat.suffix"
     }
@@ -407,12 +502,28 @@ public class KuceneNativeV1LeafReader internal constructor(
     private val normsByNum: Map<Int, FieldNorms>,
     private val blockTree: Lucene103BlockTreeTermsReader?,
     private val vectorsByName: Map<String, FloatVectorValues>,
+    private val sectionSegmentInfo: ApacheSegmentInfo,
     override val liveDocs: Bits?,
     delCount: Int,
     override val maxDoc: Int,
 ) : LeafReader() {
     override val numDocs: Int = maxDoc - delCount
     private val termsCache = HashMap<String, Terms>()
+
+    // Points and doc values are read when first asked for, so opening a segment for text search does not decode them.
+    private val pointsReader: Lazy<Lucene90PointsReader?> = lazy {
+        if (apacheFieldInfos.any { it.pointDimensionCount > 0 }) {
+            Lucene90PointsFormat.open(ksegReader.asDirectory(), sectionSegmentInfo, apacheFieldInfos)
+        } else {
+            null
+        }
+    }
+    private val pointValues by lazy { SegmentValueReaders(apacheFieldInfos, emptyMap(), pointsReader.value, null) }
+    private val docValues by lazy {
+        val sections = ksegReader.asDirectory()
+        val values = Lucene90DocValuesFormat.readFields(sections, sections, sectionSegmentInfo, apacheFieldInfos)
+        SegmentValueReaders(apacheFieldInfos, values, null, null)
+    }
 
     override fun terms(field: String): Terms? {
         val bt = blockTree ?: return null
@@ -438,11 +549,54 @@ public class KuceneNativeV1LeafReader internal constructor(
         }
     }
 
+    /** Returns [field]'s vectors as floats; the components of a byte vector field are converted one by one. */
     override fun floatVectorValues(field: String): FloatVectorValues? = vectorsByName[field]
+
+    /** Returns [field]'s vectors when they were indexed as bytes, or `null` for a float field or none at all. */
+    override fun byteVectorValues(field: String): ByteVectorValues? {
+        if (apacheFieldInfos[field]?.vectorEncoding != ApacheVectorEncoding.Byte) return null
+        val floats = vectorsByName[field] ?: return null
+        return object : ByteVectorValues() {
+            override fun dimension(): Int = floats.dimension()
+            override fun size(): Int = floats.size()
+            override fun vectorValue(ord: Int): ByteArray {
+                val vector = floats.vectorValue(ord)
+                return ByteArray(vector.size) { vector[it].toInt().toByte() }
+            }
+            override fun ordToDoc(ord: Int): Int = floats.ordToDoc(ord)
+        }
+    }
+
+    override fun numericDocValues(field: String): NumericDocValues? = docValues.numericDocValues(field)
+
+    override fun singleValuedNumericDocValues(field: String): NumericDocValues? = docValues.singleValuedNumericDocValues(field)
+
+    override fun sortedNumericDocValues(field: String): SortedNumericDocValues? = docValues.sortedNumericDocValues(field)
+
+    override fun binaryDocValues(field: String): BinaryDocValues? = docValues.binaryDocValues(field)
+
+    override fun sortedDocValues(field: String): SortedDocValues? = docValues.sortedDocValues(field)
+
+    override fun sortedSetDocValues(field: String): SortedSetDocValues? = docValues.sortedSetDocValues(field)
+
+    override fun pointValues(field: String): PointValues? = pointValues.pointValues(field)
+
+    override fun longPointRange(field: String, minValue: Long, maxValue: Long): DocIdSetIterator? =
+        pointValues.longPointRange(field, minValue, maxValue)
+
+    override fun doublePointRange(field: String, minValue: Double, maxValue: Double): DocIdSetIterator? =
+        pointValues.doublePointRange(field, minValue, maxValue)
+
+    override fun visitPoints(field: String, visit: (docId: Int, packedValue: ByteArray) -> Unit): Boolean =
+        pointValues.visitPoints(field, visit)
+
+    override fun latLonPoints(field: String, boxes: List<IntArray>, accept: (lat: Int, lon: Int) -> Boolean): DocIdSetIterator? =
+        pointValues.latLonPoints(field, boxes, accept)
 
     override fun close() {
         var firstErr: Throwable? = null
         val closeables: List<AutoCloseable> = buildList {
+            if (pointsReader.isInitialized()) pointsReader.value?.let { add(it) }
             blockTree?.let { add(it) }
             add(storedReader)
             add(ksegReader)
@@ -782,6 +936,9 @@ private fun StoreFieldInfo.toApache(attributes: Map<String, String>): ApacheFiel
     docValuesSkipIndex = DocValuesSkipIndexType.None,
     docValuesGen = -1L,
     attributes = attributes,
+    pointDimensionCount = pointDimensionCount,
+    pointIndexDimensionCount = pointIndexDimensionCount,
+    pointNumBytes = pointNumBytes,
     vectorDimension = vectorDimension,
     vectorEncoding = when (vectorEncoding) {
         StoreVectorEncoding.BYTE -> ApacheVectorEncoding.Byte
@@ -830,6 +987,9 @@ private fun ApacheFieldInfo.toStore(): StoreFieldInfo = StoreFieldInfo(
         ApacheVectorSimilarity.MaximumInnerProduct -> VectorSimilarityKind.MAXIMUM_INNER_PRODUCT
     },
     attributes = attributes,
+    pointDimensionCount = pointDimensionCount,
+    pointIndexDimensionCount = pointIndexDimensionCount,
+    pointNumBytes = pointNumBytes,
 )
 
 private fun StoreStoredValue.toApache(): ApacheStoredValue = when (this) {

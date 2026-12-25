@@ -374,4 +374,28 @@ class Lucene9RoundTripTest {
             com.oddlyclever.kucene.compat.lucene.SegmentInfos.readCommit(dir, "segments_999", Lucene9SegmentCodec.segmentInfoReader)
         }
     }
+
+    @Test
+    fun writerRefusesFieldsItWouldOnlyDeclare() {
+        val declared = listOf(
+            com.oddlyclever.kucene.store.index.FieldInfo("f", 0, docValuesType = com.oddlyclever.kucene.store.index.DocValuesType.NUMERIC),
+            com.oddlyclever.kucene.store.index.FieldInfo("f", 0, storeTermVector = true),
+        )
+        for (info in declared) {
+            val directory = ByteArrayDirectory()
+            kotlin.test.assertFailsWith<IllegalArgumentException> {
+                Lucene9SegmentCodec().writeSegment(
+                    directory,
+                    com.oddlyclever.kucene.store.index.SegmentWriteData(
+                        segmentInfo = com.oddlyclever.kucene.store.index.SegmentInfo(name = "_0", id = ByteArray(16), maxDoc = 1, codecName = "Lucene912"),
+                        fieldInfos = com.oddlyclever.kucene.store.index.FieldInfos(listOf(info)),
+                        termsByField = emptyMap(),
+                        normsByField = emptyMap(),
+                        storedDocuments = listOf(com.oddlyclever.kucene.store.index.StoredDocument()),
+                    ),
+                )
+            }
+            assertEquals(0, directory.listAll().size)
+        }
+    }
 }

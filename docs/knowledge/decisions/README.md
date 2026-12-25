@@ -21,3 +21,5 @@ One hard-to-reverse choice per record, with the forces behind it and the alterna
 | [ADR-0015](ADR-0015-lucene-tiered-merge-policy-by-default.md) | Merge with Lucene's TieredMergePolicy by default | accepted |
 | [ADR-0016](ADR-0016-flush-by-ram-like-lucene.md) | Flush by a platform-independent RAM estimate, with Lucene's defaults | accepted |
 | [ADR-0017](ADR-0017-kotlin-api-shapes-with-lucene-behaviour.md) | Keep Kotlin API shapes where they differ from Lucene's, and test the behaviour | accepted |
+| [ADR-0018](ADR-0018-publish-as-kotlin-archives.md) | Publish under com.oddlyclever.kucene as Kotlin Archives | accepted |
+| [ADR-0019](ADR-0019-points-and-doc-values-in-native-v1.md) | Store points and doc values in the native v1 format, in Lucene's encoding | accepted |

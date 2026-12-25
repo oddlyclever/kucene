@@ -24,7 +24,7 @@ The two or three patterns that cover most callers, with a short example each. En
 
 ## Invariants and traps
 
-What compiles, looks reasonable, and is wrong. One short paragraph per trap, each naming the wrong code, the right one, and the symptom the caller sees.
+What compiles, looks reasonable, and is wrong. One short paragraph per trap, each naming the wrong code, the right one, and the symptom the caller sees. In a multiplatform library, every platform difference that affects common code goes here, not in a reference file.
 
 ## What moved, and what it used to be called
 
