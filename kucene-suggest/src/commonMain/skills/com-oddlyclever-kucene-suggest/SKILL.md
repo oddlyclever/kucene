@@ -49,4 +49,4 @@ This is the first release. Entries are `SuggestEntry(key, weight)` and lookups r
 
 ## What it is not for
 
-It does not do full-text search over documents. Use `com.oddlyclever:kucene-core` for that.
+It does not do full-text search over documents. Use `com.oddlyclever.kucene:kucene-core` for that.

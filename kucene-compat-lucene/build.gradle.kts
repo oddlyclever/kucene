@@ -4,10 +4,12 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.multiplatformLibrary)
+    alias(libs.plugins.mavenPublish)
 }
 
 group = libs.versions.group.get()
 version = libs.versions.versionName.get()
+description = "The index file formats shared by Apache Lucene 9 and 10, read and written by Kucene."
 
 kotlin {
     explicitApi()

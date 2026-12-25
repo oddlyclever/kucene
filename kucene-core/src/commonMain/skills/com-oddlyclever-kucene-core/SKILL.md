@@ -11,8 +11,8 @@ description: >-
   port of Apache Lucene®'s search API (queries, IndexSearcher, TopDocs,
   similarities, collectors, facets, grouping, joins) with an in-memory index;
   reading or writing Lucene index files on disk is
-  com.oddlyclever:kucene-compat-lucene10, and language-specific analyzers are
-  com.oddlyclever:kucene-analysis.
+  com.oddlyclever.kucene:kucene-compat-lucene10, and language-specific analyzers are
+  com.oddlyclever.kucene:kucene-analysis.
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -54,13 +54,13 @@ val query = BooleanQuery.of(
 val sorted = index.search(query, topN = 20, sort = Sort.of(SortField.Numeric("price"), SortField.Score()))
 ```
 
-**Search any index through `IndexSearcher`.** `IndexSearcher(reader)` searches an `IndexReader`: `index.asReader()` for the in-memory index, or a reader over Lucene index files from `com.oddlyclever:kucene-compat-lucene10`. It adds `count`, `explain`, `searchAfter` paging, collectors, a `similarity` parameter and query timeouts.
+**Search any index through `IndexSearcher`.** `IndexSearcher(reader)` searches an `IndexReader`: `index.asReader()` for the in-memory index, or a reader over Lucene index files from `com.oddlyclever.kucene:kucene-compat-lucene10`. It adds `count`, `explain`, `searchAfter` paging, collectors, a `similarity` parameter and query timeouts.
 
-For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryParser` from `com.oddlyclever:kucene-queryparser`.
+For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryParser` from `com.oddlyclever.kucene:kucene-queryparser`.
 
 **Write your own query type as in Lucene.** Implement `Query` and override `createWeight(searcher, scoreMode, boost)` to return a `Weight` whose `scorerSupplier(context)` gives a `Scorer` per segment; override `rewrite` if it simplifies into other queries and `visit` if it holds terms or child queries. Get a child query's weight with `searcher.createWeight(child, scoreMode, boost)`. Your query nests inside `BooleanQuery`, `BoostQuery` and the rest, and built-in queries nest inside yours.
 
-**Join, group, monitor and facet queries** mirror Lucene's high-level modules in `com.oddlyclever:kucene-core`: `ToParentBlockJoinQuery`/`ToChildBlockJoinQuery` with `ToParentBlockJoinSortField`, `GroupingSearch` with stateful `GroupSelector.State` collectors and `GroupedFacetResult`, `Monitor` with `MonitorConfiguration`, `CustomQueryHandler.wrapTermStream` and `QueryCacheStats`, and `Facets.getTopDims`, `FacetsConfig.DrillDownTermsIndexing`, `FacetsCollectorManager.search`/`searchAfter` (`MatchingDocs.bits`), `RandomSamplingFacetsCollector.createManager`, and `LongRange`/`DoubleRange.getQuery`. Search utilities also include `BooleanQuery`/`DisjunctionMaxQuery`/`LogOddsFusionQuery` iterators, `PhraseQuery.Builder`, `PrefixQuery`/`WildcardQuery`/`TermRangeQuery`/`FuzzyQuery` automaton helpers, `TermInSetQuery` (`getBytesRefIterator`, `newIndexOrDocValuesQuery`), `FieldExistsQuery.getDocValuesDocIdSetIterator`, `IndexOrDocValuesQuery.getRandomAccessQuery`, `PointInSetQuery.getNumDims`, `KnnFloatVectorQuery`/`KnnByteVectorQuery` `getTargetCopy`, `RescoreTopNQuery.createFullPrecisionRescorerQuery`, `LRUQueryCache.getSkipCacheFactor`/`setSkipCacheFactor`, `SortField.rewrite`, `Sort.rewrite`/`getPrimarySortField`, `TopFieldCollector.isEarlyTerminated`/`populateScores`, `IndexSearcher.getTopReaderContext`/`getDefault*`, `DoubleValuesSource` (`fromField`, `fromScorer`, `rewrite`, `explain`, `toLongValuesSource`, `toSortableLongDoubleValuesSource`), `LongValuesSource` (`needsScores`, `toDoubleValuesSource`, `getSortField`), and `MultiRangeQuery.rewrite`.
+**Join, group, monitor and facet queries** mirror Lucene's high-level modules in `com.oddlyclever.kucene:kucene-core`: `ToParentBlockJoinQuery`/`ToChildBlockJoinQuery` with `ToParentBlockJoinSortField`, `GroupingSearch` with stateful `GroupSelector.State` collectors and `GroupedFacetResult`, `Monitor` with `MonitorConfiguration`, `CustomQueryHandler.wrapTermStream` and `QueryCacheStats`, and `Facets.getTopDims`, `FacetsConfig.DrillDownTermsIndexing`, `FacetsCollectorManager.search`/`searchAfter` (`MatchingDocs.bits`), `RandomSamplingFacetsCollector.createManager`, and `LongRange`/`DoubleRange.getQuery`. Search utilities also include `BooleanQuery`/`DisjunctionMaxQuery`/`LogOddsFusionQuery` iterators, `PhraseQuery.Builder`, `PrefixQuery`/`WildcardQuery`/`TermRangeQuery`/`FuzzyQuery` automaton helpers, `TermInSetQuery` (`getBytesRefIterator`, `newIndexOrDocValuesQuery`), `FieldExistsQuery.getDocValuesDocIdSetIterator`, `IndexOrDocValuesQuery.getRandomAccessQuery`, `PointInSetQuery.getNumDims`, `KnnFloatVectorQuery`/`KnnByteVectorQuery` `getTargetCopy`, `RescoreTopNQuery.createFullPrecisionRescorerQuery`, `LRUQueryCache.getSkipCacheFactor`/`setSkipCacheFactor`, `SortField.rewrite`, `Sort.rewrite`/`getPrimarySortField`, `TopFieldCollector.isEarlyTerminated`/`populateScores`, `IndexSearcher.getTopReaderContext`/`getDefault*`, `DoubleValuesSource` (`fromField`, `fromScorer`, `rewrite`, `explain`, `toLongValuesSource`, `toSortableLongDoubleValuesSource`), `LongValuesSource` (`needsScores`, `toDoubleValuesSource`, `getSortField`), and `MultiRangeQuery.rewrite`.
 
 ## Invariants and traps
 
@@ -70,7 +70,7 @@ For parsing a user's query string ("brown AND fox", `title:kotlin`), use `QueryP
 
 **`StringField` is one exact, case-sensitive term.** It is not tokenized or lowercased: `StringField("id", "ABC-1")` matches only `TermQuery("id", "ABC-1")`.
 
-**This module's `StandardAnalyzer` is not Lucene's `StandardAnalyzer`.** It is a small object that splits on anything that is not a letter or digit and lowercases. It splits `don't` and `3.14` into two tokens. For Lucene's UAX#29 tokenizer use `UnicodeStandardAnalyzer` from `com.oddlyclever:kucene-analysis`, and use the same analyzer when indexing and when querying.
+**This module's `StandardAnalyzer` is not Lucene's `StandardAnalyzer`.** It is a small object that splits on anything that is not a letter or digit and lowercases. It splits `don't` and `3.14` into two tokens. For Lucene's UAX#29 tokenizer use `UnicodeStandardAnalyzer` from `com.oddlyclever.kucene:kucene-analysis`, and use the same analyzer when indexing and when querying.
 
 **`InMemoryIndex` is not thread-safe.** Synchronize concurrent `addDocument` and `search` calls yourself.
 
@@ -87,7 +87,7 @@ This is the first release (`0.1.0`), so nothing has moved within Kucene. The sha
 - Lucene `new TermQuery(new Term("body", "brown"))` is Kucene `TermQuery("body", "brown")`. Queries take plain strings, not `Term` or `BytesRef`.
 - Lucene `BooleanQuery.Builder().add(q, BooleanClause.Occur.MUST).build()` is Kucene `BooleanQuery.of(BooleanClause(q, Occur.Must))`. `Occur` members are `Must`, `Filter`, `Should` and `MustNot`, not upper case.
 - Lucene `ScoreDoc.doc` is Kucene `ScoreDoc.docId`; the score is a `Float` in both. `TopDocs.totalHits` is an `Int`, with `totalHitsRelation` beside it, not a `TotalHits` object.
-- Lucene `IndexWriter` with `IndexWriterConfig` and `searcher.storedFields().document(id)` become `InMemoryIndex.addDocument` and `InMemoryIndex.document(id)` here. On-disk Lucene indexes use `Lucene10IndexWriter` and `Lucene10IndexReader` from `com.oddlyclever:kucene-compat-lucene10`.
+- Lucene `IndexWriter` with `IndexWriterConfig` and `searcher.storedFields().document(id)` become `InMemoryIndex.addDocument` and `InMemoryIndex.document(id)` here. On-disk Lucene indexes use `Lucene10IndexWriter` and `Lucene10IndexReader` from `com.oddlyclever.kucene:kucene-compat-lucene10`.
 - `Sort(new SortField("price", SortField.Type.LONG))` is `Sort.of(SortField.Numeric("price"))`.
 
 ## What it is not for
@@ -96,4 +96,4 @@ It is a search library, not a search server: there is no network API, clustering
 
 ## Coming from Lucene
 
-Where this module names or shapes an API differently from Apache Lucene, `docs/lucene-migration.md` in the repository names the Lucene class or method each Kucene API replaces, and `com.oddlyclever:kucene-lucene-api` offers Lucene-named aliases (`Term`, `BytesRef`, `SortField.Type`, `IOContext`). ADR-0017 lists what Kucene cannot do.
+Where this module names or shapes an API differently from Apache Lucene, `docs/lucene-migration.md` in the repository names the Lucene class or method each Kucene API replaces, and `com.oddlyclever.kucene:kucene-lucene-api` offers Lucene-named aliases (`Term`, `BytesRef`, `SortField.Type`, `IOContext`). ADR-0017 lists what Kucene cannot do.

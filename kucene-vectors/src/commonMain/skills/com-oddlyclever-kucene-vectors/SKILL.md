@@ -47,7 +47,7 @@ Use the same doc ids in the vector index and the text index, for example the id 
 
 ## What moved, and what it used to be called
 
-This is the first release. In-memory vector search is `HnswVectorIndex` here. KNN queries over a Lucene index (`KnnFloatVectorQuery`, `KnnByteVectorQuery`) are in `com.oddlyclever:kucene-core`.
+This is the first release. In-memory vector search is `HnswVectorIndex` here. KNN queries over a Lucene index (`KnnFloatVectorQuery`, `KnnByteVectorQuery`) are in `com.oddlyclever.kucene:kucene-core`.
 
 ## What it is not for
 

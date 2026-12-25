@@ -1,4 +1,56 @@
+import com.vanniktech.maven.publish.MavenPublishBaseExtension
+
 plugins {
     alias(libs.plugins.kotlinMultiplatform) apply false
     alias(libs.plugins.multiplatformLibrary) apply false
+    alias(libs.plugins.mavenPublish) apply false
+}
+
+// Publishing to Maven Central, shared by every module. Each module sets its own `description`.
+subprojects {
+    pluginManager.withPlugin("com.vanniktech.maven.publish") {
+        extensions.configure<MavenPublishBaseExtension> {
+            // Central is a target, and artifacts are signed, only when the project's signing key is passed in, as the
+            // release workflow does (ORG_GRADLE_PROJECT_signingInMemoryKey). A `signing.*` key or Central token that a
+            // developer keeps in ~/.gradle/gradle.properties for other projects is therefore never used by accident.
+            if (providers.gradleProperty("signingInMemoryKey").isPresent) {
+                // Releases the deployment as soon as Central has validated it. A released version can't be withdrawn.
+                publishToMavenCentral(automaticRelease = true)
+                signAllPublications()
+            }
+
+            pom {
+                name.set(project.name)
+                description.set(
+                    provider {
+                        "${project.description} Part of Kucene, an independent, open-source community port of " +
+                            "Apache Lucene to Kotlin Multiplatform."
+                    },
+                )
+                inceptionYear.set("2026")
+                url.set("https://github.com/oddlyclever/kucene")
+                licenses {
+                    license {
+                        name.set("Apache-2.0")
+                        url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                        distribution.set("repo")
+                    }
+                }
+                developers {
+                    developer {
+                        id.set("bpappin")
+                        name.set("bpappin")
+                        url.set("https://github.com/bpappin")
+                        organization.set("Oddly Clever")
+                        organizationUrl.set("https://github.com/oddlyclever")
+                    }
+                }
+                scm {
+                    url.set("https://github.com/oddlyclever/kucene")
+                    connection.set("scm:git:https://github.com/oddlyclever/kucene.git")
+                    developerConnection.set("scm:git:ssh://git@github.com/oddlyclever/kucene.git")
+                }
+            }
+        }
+    }
 }

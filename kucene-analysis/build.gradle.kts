@@ -4,10 +4,12 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.multiplatformLibrary)
+    alias(libs.plugins.mavenPublish)
 }
 
 group = libs.versions.group.get()
 version = libs.versions.versionName.get()
+description = "Language analysis for Kucene: Lucene's common analyzers, plus Japanese, Korean, Chinese, Polish, phonetic and Morfologik support."
 
 kotlin {
     explicitApi()

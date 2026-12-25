@@ -29,7 +29,7 @@ Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no Jav
 
 ## How it is meant to be used
 
-**Read and search** a Lucene index through `com.oddlyclever:kucene-core`'s `IndexSearcher`:
+**Read and search** a Lucene index through `com.oddlyclever.kucene:kucene-core`'s `IndexSearcher`:
 
 ```kotlin
 Lucene10IndexReader.open(directory).asStoreReader().use { reader ->
@@ -47,7 +47,7 @@ IndexWriter(directory, IndexWriterConfig().apply { setAnalyzer(StandardAnalyzer)
 }
 ```
 
-**Write** at the lower level with `Lucene10IndexWriter`, which takes already-tokenized fields, so analyze text yourself (for example with an analyzer from `com.oddlyclever:kucene-core` or `com.oddlyclever:kucene-analysis`) and pass the tokens with their positions:
+**Write** at the lower level with `Lucene10IndexWriter`, which takes already-tokenized fields, so analyze text yourself (for example with an analyzer from `com.oddlyclever.kucene:kucene-core` or `com.oddlyclever.kucene:kucene-analysis`) and pass the tokens with their positions:
 
 ```kotlin
 Lucene10IndexWriter(directory).use { writer ->
@@ -61,7 +61,7 @@ Lucene10IndexWriter(directory).use { writer ->
 }
 ```
 
-`deleteDocuments(Term("id", "doc-1"))`, `updateDocuments`, `softUpdateDocument`/`softUpdateDocuments`, `updateDocValues`, `forceMergeDeletes`, and `deleteUnusedFiles` manage updates and deletions; `IndexWriter`/`IndexWriterConfig`/`LiveIndexWriterConfig`, `MergePolicy`/`TieredMergePolicy`/`LogMergePolicy`/`NoMergePolicy`/`SoftDeletesRetentionMergePolicy`, and `CheckIndex` (`Level`, `Options`, `Status`, `VerifyPointsVisitor`, `doCheck`, `exorciseIndex`) mirror Lucene's writer, merge policy, and integrity check APIs (`Analyzer` and `Similarity` remain in `com.oddlyclever:kucene-core`, and `MergeScheduler` omits JVM `Executor` hooks).
+`deleteDocuments(Term("id", "doc-1"))`, `updateDocuments`, `softUpdateDocument`/`softUpdateDocuments`, `updateDocValues`, `forceMergeDeletes`, and `deleteUnusedFiles` manage updates and deletions; `IndexWriter`/`IndexWriterConfig`/`LiveIndexWriterConfig`, `MergePolicy`/`TieredMergePolicy`/`LogMergePolicy`/`NoMergePolicy`/`SoftDeletesRetentionMergePolicy`, and `CheckIndex` (`Level`, `Options`, `Status`, `VerifyPointsVisitor`, `doCheck`, `exorciseIndex`) mirror Lucene's writer, merge policy, and integrity check APIs (`Analyzer` and `Similarity` remain in `com.oddlyclever.kucene:kucene-core`, and `MergeScheduler` omits JVM `Executor` hooks).
 
 `Lucene10IndexWriter` merges with Lucene's default `TieredMergePolicy` (8 segments per tier, 16 MB floor, 5 GB maximum merged segment) and merges small segments on commit, as Lucene's `IndexWriter` does, so the same flushed segments merge the same way. Tune it with `Lucene10IndexWriterConfig(mergePolicy = TieredMergePolicy().setSegmentsPerTier(...))`, or pass `NoMergePolicy.INSTANCE` to keep every flushed segment. It flushes as Lucene's does, when buffered documents reach `ramBufferSizeMB` (16 by default) or, if set, `maxBufferedDocs` (disabled by default); its memory estimate is the same on every platform but not Lucene's JVM figure, so tests that need Lucene's exact segment boundaries set `maxBufferedDocs` on both sides.
 
@@ -85,7 +85,7 @@ For taxonomy faceting, `DirectoryTaxonomyWriter` (with `DiskOrdinalMap`, `Writer
 
 ## What moved, and what it used to be called
 
-This is the first release. Lucene's `IndexWriter(dir, IndexWriterConfig(analyzer))` with `Document`/`TextField` becomes `Lucene10IndexWriter(dir, Lucene10IndexWriterConfig())` with `Lucene10Document` and pre-tokenized `IndexableField`s. Lucene's `DirectoryReader.open(dir)` becomes `Lucene10IndexReader.open(dir)`, and `asStoreReader()` gives the `IndexReader` that `IndexSearcher` takes. Lucene 9.x indexes older than 9.9 are read through `com.oddlyclever:kucene-compat-lucene9`.
+This is the first release. Lucene's `IndexWriter(dir, IndexWriterConfig(analyzer))` with `Document`/`TextField` becomes `Lucene10IndexWriter(dir, Lucene10IndexWriterConfig())` with `Lucene10Document` and pre-tokenized `IndexableField`s. Lucene's `DirectoryReader.open(dir)` becomes `Lucene10IndexReader.open(dir)`, and `asStoreReader()` gives the `IndexReader` that `IndexSearcher` takes. Lucene 9.x indexes older than 9.9 are read through `com.oddlyclever.kucene:kucene-compat-lucene9`.
 
 ## What it is not for
 
@@ -93,4 +93,4 @@ It is not a replacement for a Lucene-based server. It reads and writes the files
 
 ## Coming from Lucene
 
-Where this module names or shapes an API differently from Apache Lucene, `docs/lucene-migration.md` in the repository names the Lucene class or method each Kucene API replaces, and `com.oddlyclever:kucene-lucene-api` offers Lucene-named aliases (`Term`, `BytesRef`, `SortField.Type`, `IOContext`). ADR-0017 lists what Kucene cannot do.
+Where this module names or shapes an API differently from Apache Lucene, `docs/lucene-migration.md` in the repository names the Lucene class or method each Kucene API replaces, and `com.oddlyclever.kucene:kucene-lucene-api` offers Lucene-named aliases (`Term`, `BytesRef`, `SortField.Type`, `IOContext`). ADR-0017 lists what Kucene cannot do.

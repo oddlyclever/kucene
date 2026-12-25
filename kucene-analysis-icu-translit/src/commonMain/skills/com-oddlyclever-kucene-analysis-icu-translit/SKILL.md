@@ -19,7 +19,7 @@ metadata:
 
 ## What it solves
 
-Lucene's `ICUTransformFilter` transliterates with ICU's built-in rule sets, such as `Traditional-Simplified` for Chinese search or `Any-Latin; Latin-ASCII` to fold scripts to ASCII. This artifact carries those rule sets, ICU 77.1's 1,007 rule and alias entries, and the Unicode 16.0.0 character names behind `Any-Name`, `Name-Any`, `[:Name=...:]` and `\N{...}`, so `com.oddlyclever:kucene-analysis-icu` transliterates exactly as Lucene 10.6 does. It is separate because the data is about 600 KB (RAD-0007).
+Lucene's `ICUTransformFilter` transliterates with ICU's built-in rule sets, such as `Traditional-Simplified` for Chinese search or `Any-Latin; Latin-ASCII` to fold scripts to ASCII. This artifact carries those rule sets, ICU 77.1's 1,007 rule and alias entries, and the Unicode 16.0.0 character names behind `Any-Name`, `Name-Any`, `[:Name=...:]` and `\N{...}`, so `com.oddlyclever.kucene:kucene-analysis-icu` transliterates exactly as Lucene 10.6 does. It is separate because the data is about 600 KB (RAD-0007).
 
 ## How it is meant to be used
 

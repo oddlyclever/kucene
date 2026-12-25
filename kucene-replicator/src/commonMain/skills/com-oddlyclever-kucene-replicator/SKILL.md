@@ -7,11 +7,11 @@ metadata:
   repository: "https://github.com/oddlyclever/kucene"
 ---
 
-# Using com.oddlyclever:kucene-replicator
+# Using com.oddlyclever.kucene:kucene-replicator
 
 ## What it solves
 
-One node indexes; others search copies that follow it within moments. A `PrimaryNode` wraps the Lucene-format `IndexWriter` from `com.oddlyclever:kucene-compat-lucene10`, publishes each near-real-time point (the serialized segment infos plus each file's header, footer, length and checksum), and keeps that point's files alive while replicas copy them. A `ReplicaNode` copies only the files it lacks, verifies their checksums, switches its searcher to the new point and commits on its own. Merged segments can be copied to replicas before the primary publishes them, so a large merge does not stall the next point. It is a port of Lucene 10.6's `org.apache.lucene.replicator.nrt` (ADR-0011).
+One node indexes; others search copies that follow it within moments. A `PrimaryNode` wraps the Lucene-format `IndexWriter` from `com.oddlyclever.kucene:kucene-compat-lucene10`, publishes each near-real-time point (the serialized segment infos plus each file's header, footer, length and checksum), and keeps that point's files alive while replicas copy them. A `ReplicaNode` copies only the files it lacks, verifies their checksums, switches its searcher to the new point and commits on its own. Merged segments can be copied to replicas before the primary publishes them, so a large merge does not stall the next point. It is a port of Lucene 10.6's `org.apache.lucene.replicator.nrt` (ADR-0011).
 
 ## How it is meant to be used
 

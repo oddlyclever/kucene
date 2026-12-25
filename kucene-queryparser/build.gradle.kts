@@ -4,10 +4,12 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.multiplatformLibrary)
+    alias(libs.plugins.mavenPublish)
 }
 
 group = libs.versions.group.get()
 version = libs.versions.versionName.get()
+description = "Query parsers for Kucene: classic, complex-phrase, simple, surround, XML and flexible."
 
 kotlin {
     explicitApi()

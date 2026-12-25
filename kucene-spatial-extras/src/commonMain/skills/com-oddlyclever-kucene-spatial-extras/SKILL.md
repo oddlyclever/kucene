@@ -7,7 +7,7 @@ metadata:
   repository: "https://github.com/oddlyclever/kucene"
 ---
 
-# Using com.oddlyclever:kucene-spatial-extras
+# Using com.oddlyclever.kucene:kucene-spatial-extras
 
 ## What it solves
 

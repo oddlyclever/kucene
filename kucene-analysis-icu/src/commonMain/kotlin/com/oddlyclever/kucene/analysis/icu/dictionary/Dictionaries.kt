@@ -244,7 +244,7 @@ public interface ICUDictionarySource {
 
 /**
  * Where ICU dictionary break engines find their dictionaries, like ICU's `DictionaryData.loadDictionaryFor`. The data
- * ships in the optional `com.oddlyclever:kucene-analysis-icu-dictionaries` artifact; call [register] with its source
+ * ships in the optional `com.oddlyclever.kucene:kucene-analysis-icu-dictionaries` artifact; call [register] with its source
  * once at startup. Without it, [loadDictionaryFor] returns null and the tokenizer refuses text that needs a dictionary.
  */
 public object ICUDictionaries {

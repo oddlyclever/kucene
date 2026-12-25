@@ -6,7 +6,7 @@ description: >-
   vectors packed into one file per segment, readable on any Kotlin target
   without Apache Lucene®. Use to build a portable on-device or downloadable
   search index, through NativeV1Index.openWriter and its reader helpers. The
-  concrete codec for the container format in com.oddlyclever:kucene-native.
+  concrete codec for the container format in com.oddlyclever.kucene:kucene-native.
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -17,7 +17,7 @@ metadata:
 
 ## What it solves
 
-The first concrete codec for Kucene's `.kseg` single-file segments. It stores Lucene 10-style block-tree terms and postings, norms, stored fields and, optionally, vectors inside the container from `com.oddlyclever:kucene-native`.
+The first concrete codec for Kucene's `.kseg` single-file segments. It stores Lucene 10-style block-tree terms and postings, norms, stored fields and, optionally, vectors inside the container from `com.oddlyclever.kucene:kucene-native`.
 
 Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no JavaScript (`@JsExport`) or Swift/Objective-C framework surface, so call it from Kotlin code even on JS and Apple targets.
 
@@ -35,4 +35,4 @@ This is the first release, and v1 is the first native codec.
 
 ## What it is not for
 
-It does not produce Lucene-compatible files. Use `com.oddlyclever:kucene-compat-lucene10` for that.
+It does not produce Lucene-compatible files. Use `com.oddlyclever.kucene:kucene-compat-lucene10` for that.

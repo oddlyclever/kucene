@@ -19,7 +19,7 @@ metadata:
 
 ## What it solves
 
-Users type queries as text. This module parses Lucene's familiar query syntax (terms, `field:value`, quoted phrases with `~slop`, `+`/`-`, `AND`/`OR`/`NOT`, wildcards, fuzzy terms, ranges, boosts, parentheses, escapes) into `Query` objects from `com.oddlyclever:kucene-core`, analyzing each term with the analyzer you give it.
+Users type queries as text. This module parses Lucene's familiar query syntax (terms, `field:value`, quoted phrases with `~slop`, `+`/`-`, `AND`/`OR`/`NOT`, wildcards, fuzzy terms, ranges, boosts, parentheses, escapes) into `Query` objects from `com.oddlyclever.kucene:kucene-core`, analyzing each term with the analyzer you give it.
 
 Called from Kotlin only (JVM, Android and Kotlin Multiplatform). There is no JavaScript (`@JsExport`) or Swift/Objective-C framework surface, so call it from Kotlin code even on JS and Apple targets.
 
@@ -59,4 +59,4 @@ This is the first release. The classic parser is `com.oddlyclever.kucene.querypa
 
 ## What it is not for
 
-It parses queries. It does not execute them; that is `IndexSearcher` and `InMemoryIndex` in `com.oddlyclever:kucene-core`.
+It parses queries. It does not execute them; that is `IndexSearcher` and `InMemoryIndex` in `com.oddlyclever.kucene:kucene-core`.

@@ -16,7 +16,7 @@ metadata:
 
 ## What it solves
 
-Language-aware sorting ("ä" after "z" in Swedish, beside "ae" in German phonebook order, accents and case as secondary and tertiary differences) needs the Unicode Collation Algorithm's weights and each locale's tailoring. This artifact carries ICU 77's `ucadata.icu` and the prebuilt binary of every locale tailoring, so `com.oddlyclever:kucene-analysis-icu`'s `Collator` produces sort keys byte for byte identical to ICU4J 77.1, the ICU behind Lucene 10.6. It is a separate artifact because the data is about 3.5 MB.
+Language-aware sorting ("ä" after "z" in Swedish, beside "ae" in German phonebook order, accents and case as secondary and tertiary differences) needs the Unicode Collation Algorithm's weights and each locale's tailoring. This artifact carries ICU 77's `ucadata.icu` and the prebuilt binary of every locale tailoring, so `com.oddlyclever.kucene:kucene-analysis-icu`'s `Collator` produces sort keys byte for byte identical to ICU4J 77.1, the ICU behind Lucene 10.6. It is a separate artifact because the data is about 3.5 MB.
 
 ## How it is meant to be used
 
